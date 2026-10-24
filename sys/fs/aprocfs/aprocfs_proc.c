@@ -1127,11 +1127,12 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 	uintmax_t ino, offset;
 	ssize_t start;
 	u_int devmaj, devmin;
-	bool cow, shared;
+	bool cow, named, shared;
 
 	sb = mc->mc_out;
 	name = "";
 	cow = (kve->kve_flags & KVME_FLAG_COW) != 0;
+	named = false;
 	shared = false;
 	offset = 0;
 	ino = 0;
@@ -1158,6 +1159,7 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 		if (mc->mc_shp != 0 && kve->kve_start == mc->mc_shp)
 			name = "[vdso]";
 		break;
+	case KVME_TYPE_NONE:
 	case KVME_TYPE_SWAP:
 	case KVME_TYPE_DEFAULT:
 		if ((kve->kve_flags &
@@ -1165,6 +1167,10 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 			name = kve->kve_path;
 			shared = !cow;
 			offset = kve->kve_offset;
+		} else if ((kve->kve_flags & KVME_FLAG_NAMED) != 0) {
+			/* A name that mname(2) gave, as Linux shows it. */
+			name = kve->kve_path;
+			named = true;
 		}
 		break;
 	default:
@@ -1184,6 +1190,8 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 		while (sbuf_len(sb) - start < APROCFS_MAPS_NAMECOL)
 			sbuf_putc(sb, ' ');
 		sbuf_putc(sb, ' ');
+		if (named)
+			sbuf_cat(sb, "[anon:");
 		/* Linux shows a newline in a path as \012. */
 		for (s = name; *s != '\0'; s++) {
 			if (*s == '\n')
@@ -1191,6 +1199,8 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 			else
 				sbuf_putc(sb, *s);
 		}
+		if (named)
+			sbuf_putc(sb, ']');
 	}
 	sbuf_putc(sb, '\n');
 }

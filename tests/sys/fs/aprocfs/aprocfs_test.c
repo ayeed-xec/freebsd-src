@@ -513,6 +513,38 @@ ATF_TC_BODY(maps, tc)
 	free(path);
 }
 
+APROCFS_TC(maps_name, "maps shows a name of mname(2) as [anon:name]");
+ATF_TC_BODY(maps_name, tc)
+{
+	char buf[65536], *line, *next;
+	struct mapline ml;
+	size_t pg;
+	char *p;
+	bool found;
+
+	mount_aprocfs();
+	pg = getpagesize();
+	p = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	ATF_REQUIRE_EQ(0, mname(p, pg, "scudo:primary"));
+	read_node(MNT "/self/maps", buf, sizeof(buf));
+	found = false;
+	for (line = buf; *line != '\0'; line = next) {
+		next = strchr(line, '\n');
+		ATF_REQUIRE(next != NULL);
+		*next++ = '\0';
+		parse_mapline(line, &ml);
+		if (ml.start == (unsigned long)p) {
+			ATF_CHECK_EQ((unsigned long)(p + pg), ml.end);
+			ATF_CHECK_STREQ("[anon:scudo:primary]", ml.name);
+			found = true;
+		} else if (ml.start == (unsigned long)(p + pg))
+			ATF_CHECK_STREQ("", ml.name);
+	}
+	ATF_CHECK_MSG(found, "no maps line starts at %p", (void *)p);
+}
+
 APROCFS_TC(cmdline, "cmdline is the kern.proc.args value");
 ATF_TC_BODY(cmdline, tc)
 {
@@ -1209,6 +1241,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, task);
 	ATF_TP_ADD_TC(tp, status);
 	ATF_TP_ADD_TC(tp, maps);
+	ATF_TP_ADD_TC(tp, maps_name);
 	ATF_TP_ADD_TC(tp, cmdline);
 	ATF_TP_ADD_TC(tp, comm);
 	ATF_TP_ADD_TC(tp, exe);

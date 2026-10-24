@@ -532,6 +532,7 @@ struct kinfo_lockf {
 #define	KVME_FLAG_USER_WIRED	0x00000040
 #define	KVME_FLAG_SYSVSHM	0x00000080
 #define	KVME_FLAG_POSIXSHM	0x00000100
+#define	KVME_FLAG_NAMED		0x00000200	/* kve_path is a name */
 
 #if defined(__amd64__)
 #define	KINFO_OVMENTRY_SIZE	1168

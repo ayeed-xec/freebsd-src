@@ -154,9 +154,13 @@ for a private one, the offset, the device, the inode number and the
 path.
 The path column shows
 .Ql [stack]
-for the stack and
+for the stack,
 .Ql [vdso]
-for the shared page.
+for the shared page and
+.Ql [anon:name]
+for anonymous memory that
+.Xr mname 2
+named.
 .It Pa stat
 One line of 52 fields, in the order of the Linux
 .Pa stat

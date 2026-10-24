@@ -2730,6 +2730,12 @@ kern_proc_vmmap_out(struct proc *p, struct sbuf *sb, ssize_t maxlen, int flags)
 			kve->kve_flags |= KVME_FLAG_GROWS_DOWN;
 		if (entry->eflags & MAP_ENTRY_USER_WIRED)
 			kve->kve_flags |= KVME_FLAG_USER_WIRED;
+		/* Copy the name now; the entry can change after the unlock. */
+		if (entry->name != NULL) {
+			kve->kve_flags |= KVME_FLAG_NAMED;
+			strlcpy(kve->kve_path, entry->name->vmn_name,
+			    sizeof(kve->kve_path));
+		}
 
 		guard = (entry->eflags & MAP_ENTRY_GUARD) != 0;
 
