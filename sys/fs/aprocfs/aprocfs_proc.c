@@ -33,6 +33,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/capsicum.h>
 #include <sys/cpuset.h>
 #include <sys/exec.h>
 #include <sys/file.h>
@@ -362,18 +363,39 @@ aprocfs_do_exe(struct thread *td, const struct aprocfs_key *key,
 }
 
 /*
- * Decide the vnode type of fd/<n> at lookup.  A file with a path is a
- * symbolic link to that path.  Every other descriptor is a node that
- * readlink(2) reads and that open(2) duplicates, as fdescfs(5) does.
+ * Tell a lookup of fd/<n> whether the descriptor has a path.  An entry
+ * with a path is a symbolic link to it.  For a lookup that follows the
+ * entry, every other descriptor is a node that open(2) duplicates, as
+ * fdescfs(5) does.
+ *
+ * vpp is set for a lookup that follows fd/<n> of the caller's own process.
+ * A vnode with no path then comes back referenced in *vpp, so the lookup
+ * reaches the open file, as Linux does.  A descriptor with limited rights
+ * or with UF_RESOLVE_BENEATH keeps the node: the lookup must not give more
+ * than the descriptor allows.  So does a directory: one with no path is
+ * removed or outside the reader's root, and ".." from it could leave that
+ * root.
+ *
  * The caller holds the process; it is not locked.
  */
 int
-aprocfs_fd_anon(struct thread *td, struct proc *p, int fd, bool *anonp)
+aprocfs_fd_anon(struct thread *td, struct proc *p, int fd, bool *anonp,
+    struct vnode **vpp)
 {
+	struct filecaps fcaps;
 	char *fullpath, *freepath;
 	struct file *fp;
+	int error;
+	uint8_t fflags;
 
-	if (fget_remote(td, p, fd, &fp) != 0)
+	if (vpp != NULL) {
+		MPASS(p == td->td_proc);
+		*vpp = NULL;
+		fflags = 0;
+		error = fget_cap(td, fd, &cap_no_rights, &fflags, &fp, &fcaps);
+	} else
+		error = fget_remote(td, p, fd, &fp);
+	if (error != 0)
 		return (ENOENT);
 	*anonp = true;
 	if ((fp->f_type == DTYPE_VNODE || fp->f_type == DTYPE_FIFO) &&
@@ -382,6 +404,16 @@ aprocfs_fd_anon(struct thread *td, struct proc *p, int fd, bool *anonp)
 		if (vn_fullpath(fp->f_vnode, &fullpath, &freepath) == 0)
 			*anonp = false;
 		free(freepath, M_TEMP);
+	}
+	if (vpp != NULL) {
+		if (*anonp && fp->f_type == DTYPE_VNODE &&
+		    fp->f_vnode != NULL && fp->f_vnode->v_type != VDIR &&
+		    (fflags & UF_RESOLVE_BENEATH) == 0 &&
+		    filecaps_full(&fcaps)) {
+			vref(fp->f_vnode);
+			*vpp = fp->f_vnode;
+		}
+		filecaps_free(&fcaps);
 	}
 	fdrop(fp, td);
 	return (0);

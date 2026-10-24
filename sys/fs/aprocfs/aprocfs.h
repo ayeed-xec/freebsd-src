@@ -80,7 +80,7 @@ struct aprocfs_node {
 extern struct vop_vector aprocfs_vnodeops;
 
 int	aprocfs_fd_anon(struct thread *td, struct proc *p, int fd,
-	    bool *anonp);
+	    bool *anonp, struct vnode **vpp);
 int	aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb, off_t limit);
 int	aprocfs_getproc(struct thread *td, const struct aprocfs_key *key,

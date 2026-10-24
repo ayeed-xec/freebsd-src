@@ -31,6 +31,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/capsicum.h>
 #include <sys/jail.h>
 #include <sys/linker.h>
 #include <sys/mman.h>
@@ -60,28 +61,36 @@
 #include <unistd.h>
 
 #define	MNT	"mnt"
+#define	TMPMNT	"tmp"
 
 static void
-mount_aprocfs(void)
+mount_fs(const char *fstype, const char *path)
 {
 	struct iovec *iov;
 	char errmsg[256];
 	int error, iovlen;
 
-	ATF_REQUIRE_EQ(0, mkdir(MNT, 0755));
+	ATF_REQUIRE_EQ(0, mkdir(path, 0755));
 	iov = NULL;
 	iovlen = 0;
 	build_iovec(&iov, &iovlen, __DECONST(char *, "fstype"),
-	    __DECONST(char *, "aprocfs"), (size_t)-1);
+	    __DECONST(char *, fstype), (size_t)-1);
 	build_iovec(&iov, &iovlen, __DECONST(char *, "fspath"),
-	    __DECONST(char *, MNT), (size_t)-1);
+	    __DECONST(char *, path), (size_t)-1);
 	build_iovec(&iov, &iovlen, __DECONST(char *, "errmsg"), errmsg,
 	    sizeof(errmsg));
 	errmsg[0] = '\0';
 	error = nmount(iov, iovlen, 0);
-	ATF_REQUIRE_MSG(error == 0, "nmount: %s",
+	ATF_REQUIRE_MSG(error == 0, "nmount %s: %s", fstype,
 	    errmsg[0] != '\0' ? errmsg : strerror(errno));
 	free_iovec(&iov, &iovlen);
+}
+
+static void
+mount_aprocfs(void)
+{
+
+	mount_fs("aprocfs", MNT);
 }
 
 /* Read a whole node; return its length.  The buffer ends with a NUL. */
@@ -243,6 +252,7 @@ proc_path(char *buf, size_t size, pid_t pid, const char *node)
 	ATF_TC_CLEANUP(name, tc)					\
 	{								\
 		(void)unmount(MNT, MNT_FORCE);				\
+		(void)unmount(TMPMNT, MNT_FORCE);			\
 	}
 
 APROCFS_TC(root, "The root lists self, sys, version and the processes");
@@ -597,9 +607,14 @@ ATF_TC_BODY(fd, tc)
 	ATF_CHECK_MSG(n > 10 && strcmp(buf + n - 10, " (deleted)") == 0,
 	    "%s", buf);
 
-	/* A pipe: open(2) of the node gives a duplicate. */
+	/*
+	 * A pipe: the entry is a link for lstat(2), as ls(1) shows it, and
+	 * open(2) of the entry gives a duplicate.
+	 */
 	ATF_REQUIRE_EQ(0, pipe(p));
 	snprintf(path, sizeof(path), MNT "/self/fd/%d", p[1]);
+	ATF_REQUIRE_EQ(0, lstat(path, &sb));
+	ATF_CHECK(S_ISLNK(sb.st_mode));
 	n = readlink(path, buf, sizeof(buf) - 1);
 	ATF_REQUIRE(n > 0);
 	buf[n] = '\0';
@@ -632,12 +647,12 @@ ATF_TC_BODY(tmpfile_path, tc)
 	ATF_REQUIRE(n > 0);
 	buf[n] = '\0';
 	ATF_CHECK_STREQ(want, buf);
+	/* The lookup reaches the file: a new open file, with its own offset. */
 	other = open(path, O_RDWR);
 	ATF_REQUIRE_MSG(other >= 0, "open: %s", strerror(errno));
 	ATF_REQUIRE_EQ(5, write(fd, "hello", 5));
-	ATF_REQUIRE_EQ(5, lseek(other, 0, SEEK_CUR));
-	ATF_REQUIRE_EQ(0, lseek(other, 0, SEEK_SET));
-	ATF_REQUIRE_EQ(5, read(fd, buf, 5));
+	ATF_REQUIRE_EQ(0, lseek(other, 0, SEEK_CUR));
+	ATF_REQUIRE_EQ(5, read(other, buf, 5));
 	ATF_CHECK_EQ(0, memcmp(buf, "hello", 5));
 	ATF_REQUIRE_EQ(0, close(other));
 	ATF_REQUIRE_EQ(0, close(fd));
@@ -687,6 +702,215 @@ ATF_TC_BODY(tmpfile_suffix, tc)
 	ATF_CHECK_STREQ(want, buf);
 	ATF_REQUIRE_EQ(0, close(fd));
 	ATF_REQUIRE_EQ(0, close(dirfd));
+}
+
+/*
+ * The steps of bionic's fcntl.open_O_TMPFILE_mode and of tombstoned, in dir,
+ * through the fd entries of the caller.  Returns 0, or the number of the
+ * step that failed.
+ */
+static int
+follow_steps(const char *dir)
+{
+	char buf[4], name[PATH_MAX], path[64];
+	struct statfs fs;
+	struct stat sb, sb2;
+	int error, fd, fd2;
+
+	fd = open(dir, O_TMPFILE | O_RDWR, 0600);
+	if (fd < 0)
+		return (1);
+	if (fstat(fd, &sb) != 0 || (sb.st_mode & ALLPERMS) != 0600)
+		return (2);
+	if (write(fd, "abc", 3) != 3)
+		return (3);
+	snprintf(path, sizeof(path), MNT "/self/fd/%d", fd);
+
+	/* lstat(2) gets the entry, a link; stat(2) follows it to the file. */
+	if (lstat(path, &sb2) != 0 || !S_ISLNK(sb2.st_mode))
+		return (4);
+	if (stat(path, &sb2) != 0 || sb2.st_dev != sb.st_dev ||
+	    sb2.st_ino != sb.st_ino)
+		return (5);
+
+	/* tombstoned makes its file readable for all in this way. */
+	if (fchmodat(AT_FDCWD, path, 0644, 0) != 0)
+		return (6);
+	if (fstat(fd, &sb2) != 0 || (sb2.st_mode & ALLPERMS) != 0644)
+		return (7);
+
+	/* open(2) makes a new open file, with its own offset. */
+	fd2 = open(path, O_RDONLY);
+	if (fd2 < 0)
+		return (8);
+	if (lseek(fd2, 0, SEEK_CUR) != 0 || read(fd2, buf, 3) != 3 ||
+	    memcmp(buf, "abc", 3) != 0)
+		return (9);
+	close(fd2);
+
+	snprintf(name, sizeof(name), "%s/named", dir);
+	if (linkat(AT_FDCWD, path, AT_FDCWD, name, AT_SYMLINK_FOLLOW) != 0)
+		return (10);
+	if (stat(name, &sb2) != 0 || sb2.st_ino != sb.st_ino ||
+	    sb2.st_nlink != 1)
+		return (11);
+	close(fd);
+
+	/* An O_EXCL tmpfile and a removed file cannot get a name. */
+	fd = open(dir, O_TMPFILE | O_RDWR | O_EXCL, 0600);
+	if (fd < 0)
+		return (12);
+	snprintf(path, sizeof(path), MNT "/self/fd/%d", fd);
+	snprintf(name, sizeof(name), "%s/excl", dir);
+	if (linkat(AT_FDCWD, path, AT_FDCWD, name, AT_SYMLINK_FOLLOW) != -1 ||
+	    errno != ENOENT)
+		return (13);
+	close(fd);
+	snprintf(name, sizeof(name), "%s/gone", dir);
+	fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	if (fd < 0 || unlink(name) != 0)
+		return (14);
+	snprintf(path, sizeof(path), MNT "/self/fd/%d", fd);
+	/*
+	 * A removed file keeps the rule of its file system, as with
+	 * AT_EMPTY_PATH: UFS refuses a new name, tmpfs gives one.
+	 */
+	if (fstatfs(fd, &fs) != 0)
+		return (15);
+	error = linkat(AT_FDCWD, path, AT_FDCWD, name, AT_SYMLINK_FOLLOW);
+	if (strcmp(fs.f_fstypename, "tmpfs") == 0 ? error != 0 :
+	    error != -1 || errno != ENOENT)
+		return (15);
+	close(fd);
+	return (0);
+}
+
+/*
+ * ln(1) gives a tmpfile a name as an unprivileged user, through its own
+ * descriptor 3, as tombstoned does.  exec(2) clears P_SUGID, so ln owns its
+ * fd entries.  The paths are relative: the work directory is searchable.
+ */
+static void
+follow_ln(const char *dir)
+{
+	char name[PATH_MAX], udir[PATH_MAX];
+	struct stat sb, sb2;
+	pid_t child;
+	int fd, status;
+
+	snprintf(udir, sizeof(udir), "%s/u", dir);
+	snprintf(name, sizeof(name), "%s/named", udir);
+	ATF_REQUIRE_EQ(0, mkdir(udir, 0755));
+	ATF_REQUIRE_EQ(0, chown(udir, 65534, 65534));
+	fd = open(udir, O_TMPFILE | O_RDWR, 0600);
+	ATF_REQUIRE_MSG(fd >= 0, "open: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, fchown(fd, 65534, 65534));
+	ATF_REQUIRE_EQ(0, fstat(fd, &sb));
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		if (dup2(fd, 3) != 3 || setgid(65534) != 0 ||
+		    setuid(65534) != 0)
+			_exit(10);
+		execl("/bin/ln", "ln", "-L", MNT "/self/fd/3", name,
+		    (char *)NULL);
+		_exit(11);
+	}
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "ln status %#x", status);
+	ATF_REQUIRE_EQ(0, stat(name, &sb2));
+	ATF_CHECK_EQ(sb.st_ino, sb2.st_ino);
+	ATF_CHECK_EQ(1, sb2.st_nlink);
+	close(fd);
+}
+
+APROCFS_TC(fd_follow, "A following lookup of fd/<n> reaches a tmpfile");
+ATF_TC_BODY(fd_follow, tc)
+{
+
+	mount_aprocfs();
+	ATF_CHECK_EQ(0, follow_steps("."));
+	follow_ln(".");
+}
+
+APROCFS_TC(fd_follow_tmpfs, "A following lookup of fd/<n> on tmpfs");
+ATF_TC_BODY(fd_follow_tmpfs, tc)
+{
+
+	mount_aprocfs();
+	mount_fs("tmpfs", TMPMNT);
+	ATF_CHECK_EQ(0, follow_steps(TMPMNT));
+	follow_ln(TMPMNT);
+}
+
+APROCFS_TC(fd_follow_limited, "fd/<n> with limited rights is not followed");
+ATF_TC_BODY(fd_follow_limited, tc)
+{
+	cap_rights_t rights;
+	char path[64];
+	int fd;
+
+	mount_aprocfs();
+	fd = open(".", O_TMPFILE | O_RDWR, 0600);
+	ATF_REQUIRE_MSG(fd >= 0, "open: %s", strerror(errno));
+	cap_rights_init(&rights, CAP_READ, CAP_WRITE, CAP_FSTAT);
+	if (cap_rights_limit(fd, &rights) != 0) {
+		if (errno == ENOSYS)
+			atf_tc_skip("the kernel has no Capsicum");
+		atf_tc_fail("cap_rights_limit: %s", strerror(errno));
+	}
+	snprintf(path, sizeof(path), MNT "/self/fd/%d", fd);
+	ATF_CHECK_ERRNO(EXDEV, linkat(AT_FDCWD, path, AT_FDCWD, "named",
+	    AT_SYMLINK_FOLLOW) == -1);
+	close(fd);
+}
+
+APROCFS_TC(fd_follow_other, "fd/<n> of another process is not followed");
+ATF_TC_BODY(fd_follow_other, tc)
+{
+	char path[64];
+	pid_t child, parent;
+	int fd, status;
+
+	mount_aprocfs();
+	fd = open(".", O_TMPFILE | O_RDWR, 0600);
+	ATF_REQUIRE_MSG(fd >= 0, "open: %s", strerror(errno));
+	parent = getpid();
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		snprintf(path, sizeof(path), MNT "/%d/fd/%d", (int)parent, fd);
+		if (open(path, O_RDONLY) != -1 || errno != EOPNOTSUPP)
+			_exit(10);
+		if (linkat(AT_FDCWD, path, AT_FDCWD, "named",
+		    AT_SYMLINK_FOLLOW) != -1 || errno != EXDEV)
+			_exit(11);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	close(fd);
+}
+
+APROCFS_TC(blksize, "Each node has st_blksize 1024, as Linux procfs");
+ATF_TC_BODY(blksize, tc)
+{
+	static const char *const paths[] = {
+		MNT, MNT "/version", MNT "/self", MNT "/self/fd",
+		MNT "/self/fd/0", MNT "/self/stat"
+	};
+	struct stat sb;
+	size_t i;
+
+	mount_aprocfs();
+	for (i = 0; i < nitems(paths); i++) {
+		ATF_REQUIRE_MSG(lstat(paths[i], &sb) == 0, "lstat %s: %s",
+		    paths[i], strerror(errno));
+		ATF_CHECK_EQ_MSG(1024, sb.st_blksize, "%s: %d", paths[i],
+		    (int)sb.st_blksize);
+	}
 }
 
 APROCFS_TC(fsync, "fsync(2) and fdatasync(2) give EINVAL");
@@ -845,6 +1069,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, comm);
 	ATF_TP_ADD_TC(tp, exe);
 	ATF_TP_ADD_TC(tp, fd);
+	ATF_TP_ADD_TC(tp, fd_follow);
+	ATF_TP_ADD_TC(tp, fd_follow_tmpfs);
+	ATF_TP_ADD_TC(tp, fd_follow_limited);
+	ATF_TP_ADD_TC(tp, fd_follow_other);
+	ATF_TP_ADD_TC(tp, blksize);
 	ATF_TP_ADD_TC(tp, fsync);
 	ATF_TP_ADD_TC(tp, readonly);
 	ATF_TP_ADD_TC(tp, jail);

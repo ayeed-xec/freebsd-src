@@ -62,6 +62,11 @@
 
 #include <fs/aprocfs/aprocfs.h>
 
+/*
+ * The st_blksize of every node, as Linux procfs gives it.  stdio buffers
+ * are sized from it.
+ */
+#define	APROCFS_BLKSIZE		1024
 /* Names are pids, tids, descriptor numbers and the fixed names. */
 #define	APROCFS_NAMELEN		16
 #define	APROCFS_DIRENTSZ	_GENERIC_DIRLEN(APROCFS_NAMELEN)
@@ -123,10 +128,11 @@ static vop_read_t	aprocfs_read;
 static vop_readdir_t	aprocfs_readdir;
 static vop_readlink_t	aprocfs_readlink;
 static vop_reclaim_t	aprocfs_reclaim;
+static vop_stat_t	aprocfs_stat;
 
 static int	aprocfs_child(struct thread *td,
 		    const struct aprocfs_key *dkey, const char *name,
-		    size_t len, struct aprocfs_key *key);
+		    size_t len, struct aprocfs_key *key, struct vnode **vpp);
 static int	aprocfs_check(enum aprocfs_type type);
 static bool	aprocfs_dirent(struct aprocfs_dirctx *dc, const char *name,
 		    uint8_t type, ino_t fileid);
@@ -159,6 +165,7 @@ struct vop_vector aprocfs_vnodeops = {
 	.vop_readdir =		aprocfs_readdir,
 	.vop_readlink =		aprocfs_readlink,
 	.vop_reclaim =		aprocfs_reclaim,
+	.vop_stat =		aprocfs_stat,
 };
 VFS_VOP_VECTOR_REGISTER(aprocfs_vnodeops);
 
@@ -348,11 +355,13 @@ aprocfs_id(const char *name, size_t len, int *idp)
 
 /*
  * Find the key of the entry "name" in the directory dkey.  The caller has
- * checked that the reader may search the directory.
+ * checked that the reader may search the directory.  vpp is set for a
+ * lookup that follows the entry, and for fd/<n> *vpp may come back with
+ * the vnode of the descriptor in place of the entry (aprocfs_fd_anon()).
  */
 static int
 aprocfs_child(struct thread *td, const struct aprocfs_key *dkey,
-    const char *name, size_t len, struct aprocfs_key *key)
+    const char *name, size_t len, struct aprocfs_key *key, struct vnode **vpp)
 {
 	const struct aprocfs_ent *ae;
 	struct thread *td2;
@@ -409,16 +418,23 @@ aprocfs_child(struct thread *td, const struct aprocfs_key *dkey,
 			return (error);
 		_PHOLD(p);
 		PROC_UNLOCK(p);
-		error = aprocfs_fd_anon(td, p, id, &anon);
+		error = aprocfs_fd_anon(td, p, id, &anon,
+		    p == td->td_proc ? vpp : NULL);
 		PRELE(p);
 		if (error != 0)
 			return (error);
+		/*
+		 * Without a following lookup (lstat(2), readlink(2)) every
+		 * entry is a link.  A following lookup of a descriptor with
+		 * no path that did not come back in *vpp gets the node that
+		 * open(2) duplicates.
+		 */
 		key->ak_type = APROCFS_FD;
 		key->ak_pid = dkey->ak_pid;
 		key->ak_tid = dkey->ak_tid;
 		key->ak_fd = id;
 		key->ak_flags = (dkey->ak_flags & APROCFS_KF_TASK) |
-		    (anon ? APROCFS_KF_ANON : 0);
+		    (anon && vpp != NULL ? APROCFS_KF_ANON : 0);
 		return (0);
 	default:
 		return (ENOENT);
@@ -430,12 +446,14 @@ aprocfs_lookup(struct vop_lookup_args *ap)
 {
 	struct componentname *cnp;
 	struct aprocfs_key dkey, key;
-	struct vnode *dvp;
+	struct vnode *dvp, *fvp;
 	int error, locked;
+	bool follow;
 
 	cnp = ap->a_cnp;
 	dvp = ap->a_dvp;
 	*ap->a_vpp = NULL;
+	follow = (cnp->cn_flags & (ISLASTCN | FOLLOW)) != ISLASTCN;
 	if (dvp->v_type != VDIR)
 		return (ENOTDIR);
 	if ((cnp->cn_flags & ISLASTCN) != 0 &&
@@ -458,21 +476,34 @@ aprocfs_lookup(struct vop_lookup_args *ap)
 	dkey = VTOAPN(dvp)->an_key;
 	if (dkey.ak_type != APROCFS_FDDIR) {
 		error = aprocfs_child(curthread, &dkey, cnp->cn_nameptr,
-		    cnp->cn_namelen, &key);
+		    cnp->cn_namelen, &key, NULL);
 	} else {
 		/*
 		 * The descriptor table lock is not taken under a vnode lock,
-		 * so look the descriptor up with the directory unlocked.
+		 * so look the descriptor up with the directory unlocked.  A
+		 * vnode of the descriptor is locked before the directory, as
+		 * vn_vget_ino_gen() does.
 		 */
+		fvp = NULL;
 		locked = VOP_ISLOCKED(dvp);
 		vhold(dvp);
 		VOP_UNLOCK(dvp);
 		error = aprocfs_child(curthread, &dkey, cnp->cn_nameptr,
-		    cnp->cn_namelen, &key);
+		    cnp->cn_namelen, &key, follow ? &fvp : NULL);
+		if (fvp != NULL)
+			vn_lock(fvp, cnp->cn_lkflags | LK_RETRY);
 		vn_lock(dvp, locked | LK_RETRY);
 		vdrop(dvp);
 		if (error == 0 && VN_IS_DOOMED(dvp))
 			error = ENOENT;
+		if (fvp != NULL) {
+			if (error != 0) {
+				vput(fvp);
+				return (error);
+			}
+			*ap->a_vpp = fvp;
+			return (0);
+		}
 	}
 	if (error != 0)
 		return (error);
@@ -503,7 +534,7 @@ aprocfs_getattr(struct vop_getattr_args *ap)
 	vap->va_fsid = vp->v_mount->mnt_stat.f_fsid.val[0];
 	vap->va_fileid = aprocfs_fileid(key);
 	vap->va_size = 0;
-	vap->va_blocksize = PAGE_SIZE;
+	vap->va_blocksize = APROCFS_BLKSIZE;
 	vap->va_bytes = 0;
 	vap->va_gen = 0;
 	vap->va_flags = 0;
@@ -546,6 +577,18 @@ aprocfs_getattr(struct vop_getattr_args *ap)
 	}
 	vap->va_atime = vap->va_ctime = vap->va_birthtime = vap->va_mtime;
 	return (0);
+}
+
+/* vop_stdstat() makes st_blksize at least a page. */
+static int
+aprocfs_stat(struct vop_stat_args *ap)
+{
+	int error;
+
+	error = VOP_STAT_APV(&default_vnodeops, ap);
+	if (error == 0)
+		ap->a_sb->st_blksize = APROCFS_BLKSIZE;
+	return (error);
 }
 
 static int
