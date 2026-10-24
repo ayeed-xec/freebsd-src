@@ -1,0 +1,75 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 24, 2026
+.Dt PMAP_PAGE_MAPCOUNT 9
+.Os
+.Sh NAME
+.Nm pmap_page_mapcount
+.Nd count the mappings of a physical page
+.Sh SYNOPSIS
+.In sys/param.h
+.In vm/vm.h
+.In vm/pmap.h
+.Ft int
+.Fn pmap_page_mapcount "vm_page_t m"
+.Sh DESCRIPTION
+The
+.Fn pmap_page_mapcount
+function returns the number of virtual mappings of the physical page
+.Fa m
+in all physical maps.
+A physical map that maps the page at two addresses counts two times.
+A superpage mapping that contains the page counts as one mapping.
+.Pp
+The caller should hold the lock of the object of the page, so that the
+page is not freed or moved to another object during the call.
+The count can change as soon as the function returns.
+.Pp
+The function exists only when
+.In machine/pmap.h
+defines
+.Dv PMAP_HAS_PAGE_MAPCOUNT .
+.Sh IMPLEMENTATION NOTES
+The count is the number of PV entries of the page and of the superpage
+that contains it.
+The function holds the PV list lock of the page and no physical map lock.
+.Sh RETURN VALUES
+The
+.Fn pmap_page_mapcount
+function returns the number of mappings of the page, or 0 for an
+unmanaged page.
+.Sh SEE ALSO
+.Xr pmap 9 ,
+.Xr pmap_page_exists_quick 9
+.Sh HISTORY
+The
+.Fn pmap_page_mapcount
+function first appeared in the freebsd-android-native fork of
+.Fx 15.1 .
+It is available on arm64.
+.Sh AUTHORS
+.An Ayeed Shaikh Aq Mt Ayeed.AI10@race.reva.edu.in

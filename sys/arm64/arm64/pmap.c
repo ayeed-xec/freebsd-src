@@ -7099,6 +7099,32 @@ restart:
 }
 
 /*
+ * Returns the number of mappings of the given page in all pmaps.  A
+ * 2mpage mapping that contains the page counts as one mapping.
+ */
+int
+pmap_page_mapcount(vm_page_t m)
+{
+	struct rwlock *lock;
+	pv_entry_t pv;
+	int count;
+
+	if ((m->oflags & VPO_UNMANAGED) != 0)
+		return (0);
+	count = 0;
+	lock = VM_PAGE_TO_PV_LIST_LOCK(m);
+	rw_rlock(lock);
+	TAILQ_FOREACH(pv, &m->md.pv_list, pv_next)
+		count++;
+	if ((m->flags & PG_FICTITIOUS) == 0) {
+		TAILQ_FOREACH(pv, &page_to_pvh(m)->pv_list, pv_next)
+			count++;
+	}
+	rw_runlock(lock);
+	return (count);
+}
+
+/*
  * Returns true if the given page is mapped individually or as part of
  * a 2mpage.  Otherwise, returns false.
  */

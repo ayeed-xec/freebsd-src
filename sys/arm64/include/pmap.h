@@ -126,6 +126,7 @@ extern bool		pmap_lpa_enabled;
 })
 
 #define	PMAP_WANT_ACTIVE_CPUS_NAIVE
+#define	PMAP_HAS_PAGE_MAPCOUNT
 
 extern vm_offset_t virtual_avail;
 extern vm_offset_t virtual_end;
