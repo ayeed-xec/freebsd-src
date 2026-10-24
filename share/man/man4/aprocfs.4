@@ -71,6 +71,9 @@ only where it is mounted.
 .Pp
 The top level directory contains:
 .Bl -tag -width "sys/kernel/pid_max"
+.It Pa mounts
+A symbolic link to
+.Pa self/mounts .
 .It Pa net/unix
 A header line, then one line for each
 .Ux
@@ -161,6 +164,31 @@ for the shared page and
 for anonymous memory that
 .Xr mname 2
 named.
+.It Pa mounts
+One line for each mount that the process can see, as
+.Xr getfsstat 2
+gives them to it, so only the mounts below the root of its jail, with
+paths relative to that root:
+the source, the mount point, the
+.Fx
+file system type, the options and two zeros.
+The options are
+.Ql ro
+or
+.Ql rw ,
+then
+.Ql nosuid ,
+.Ql noexec ,
+.Ql sync
+and
+.Ql noatime
+when they apply.
+A space, a tab, a newline or a backslash in a field shows as its octal
+escape, for example
+.Ql \e040 ,
+as the
+.Fn getmntent
+function of the Linux and Android C libraries expects.
 .It Pa stat
 One line of 52 fields, in the order of the Linux
 .Pa stat
@@ -300,6 +328,7 @@ on any node fail with
 .Er EINVAL .
 .Sh FILES
 .Bl -tag -width "/proc/self/status" -compact
+.It Pa /proc/mounts
 .It Pa /proc/net/unix
 .It Pa /proc/version
 .It Pa /proc/sys/kernel/pid_max

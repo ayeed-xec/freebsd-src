@@ -69,6 +69,8 @@
 #include <vm/pmap.h>
 #include <vm/vm_map.h>
 
+#include <security/mac/mac_framework.h>
+
 #include <fs/aprocfs/aprocfs.h>
 
 /* bionic-freebsd counts clock ticks in Android's HZ. */
@@ -135,6 +137,8 @@ static int	aprocfs_do_fd(struct thread *td,
 static int	aprocfs_do_maps(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb,
 		    off_t limit);
+static int	aprocfs_do_mounts(struct thread *td,
+		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_netlink(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_netunix(struct thread *td, struct sbuf *sb);
@@ -147,6 +151,7 @@ static int	aprocfs_do_version(struct thread *td, struct sbuf *sb);
 static int	aprocfs_maps_drain(void *arg, const char *data, int len);
 static void	aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 		    const struct kinfo_vmentry *kve);
+static void	aprocfs_mntfield(struct sbuf *sb, const char *s);
 static int	aprocfs_pinfo_get(struct thread *td,
 		    const struct aprocfs_key *key, struct aprocfs_pinfo *pi);
 static void	aprocfs_sched(const struct kinfo_proc *ki, int *prio,
@@ -217,6 +222,8 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_status(td, key, sb));
 	case APROCFS_NETUNIX:
 		return (aprocfs_do_netunix(td, sb));
+	case APROCFS_MOUNTS:
+		return (aprocfs_do_mounts(td, key, sb));
 	/*
 	 * The CPUs that run threads.  FreeBSD has no CPU hot plug, so the
 	 * present CPUs are the same.  bionic-freebsd counts them through
@@ -249,6 +256,9 @@ aprocfs_link(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_fd(td, key, sb));
 	case ASYSFS_NETLINK:
 		return (aprocfs_do_netlink(td, key, sb));
+	case APROCFS_MOUNTSLINK:
+		sbuf_cat(sb, "self/mounts");
+		return (0);
 	default:
 		return (EINVAL);
 	}
@@ -298,6 +308,85 @@ aprocfs_do_netlink(struct thread *td, const struct aprocfs_key *key,
 		return (ENOENT);
 	sbuf_printf(sb, "../../devices/virtual/net/%s", ifname);
 	return (0);
+}
+
+/*
+ * mounts: the mounts that the process sees, as getfsstat(2) gives them to
+ * it: the jail check, the MAC check and the paths below the jail root.  One
+ * line each, "source mountpoint type options 0 0" as in proc_mounts(5),
+ * with the FreeBSD type names.
+ */
+static int
+aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
+    struct sbuf *sb)
+{
+	struct mount *mp, *nmp;
+	struct statfs *sp;
+	struct ucred *cred;
+	struct proc *p;
+	int error;
+
+	error = aprocfs_getproc(td, key, 0, &p);
+	if (error != 0)
+		return (error);
+	cred = crhold(p->p_ucred);
+	PROC_UNLOCK(p);
+	sp = malloc(sizeof(*sp), M_APROCFS, M_WAITOK);
+	mtx_lock(&mountlist_mtx);
+	for (mp = TAILQ_FIRST(&mountlist); mp != NULL; mp = nmp) {
+		if (prison_canseemount(cred, mp) != 0) {
+			nmp = TAILQ_NEXT(mp, mnt_list);
+			continue;
+		}
+#ifdef MAC
+		if (mac_mount_check_stat(cred, mp) != 0) {
+			nmp = TAILQ_NEXT(mp, mnt_list);
+			continue;
+		}
+#endif
+		/* On success this drops the mount list lock. */
+		if (vfs_busy(mp, MBF_NOWAIT | MBF_MNTLSTLOCK) != 0) {
+			nmp = TAILQ_NEXT(mp, mnt_list);
+			continue;
+		}
+		*sp = mp->mnt_stat;
+		prison_enforce_statfs(cred, mp, sp);
+		aprocfs_mntfield(sb, sp->f_mntfromname);
+		sbuf_putc(sb, ' ');
+		aprocfs_mntfield(sb, sp->f_mntonname);
+		sbuf_putc(sb, ' ');
+		aprocfs_mntfield(sb, sp->f_fstypename);
+		sbuf_cat(sb, (sp->f_flags & MNT_RDONLY) != 0 ? " ro" : " rw");
+		if ((sp->f_flags & MNT_NOSUID) != 0)
+			sbuf_cat(sb, ",nosuid");
+		if ((sp->f_flags & MNT_NOEXEC) != 0)
+			sbuf_cat(sb, ",noexec");
+		if ((sp->f_flags & MNT_SYNCHRONOUS) != 0)
+			sbuf_cat(sb, ",sync");
+		if ((sp->f_flags & MNT_NOATIME) != 0)
+			sbuf_cat(sb, ",noatime");
+		sbuf_cat(sb, " 0 0\n");
+		mtx_lock(&mountlist_mtx);
+		nmp = TAILQ_NEXT(mp, mnt_list);
+		vfs_unbusy(mp);
+	}
+	mtx_unlock(&mountlist_mtx);
+	free(sp, M_APROCFS);
+	crfree(cred);
+	return (0);
+}
+
+/* A field of mounts, with the octal escapes that getmntent(3) undoes. */
+static void
+aprocfs_mntfield(struct sbuf *sb, const char *s)
+{
+
+	for (; *s != '\0'; s++) {
+		if (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\\')
+			sbuf_printf(sb, "\\%03o", (u_char)*s);
+		else
+			sbuf_putc(sb, *s);
+	}
 }
 
 /*

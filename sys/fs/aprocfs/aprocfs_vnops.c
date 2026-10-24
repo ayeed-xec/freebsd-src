@@ -86,6 +86,7 @@ struct aprocfs_ent {
 };
 
 static const struct aprocfs_ent aprocfs_root_ents[] = {
+	{ "mounts",	APROCFS_MOUNTSLINK },
 	{ "net",	APROCFS_NET },
 	{ "self",	APROCFS_SELF },
 	{ "sys",	APROCFS_SYS },
@@ -115,6 +116,7 @@ static const struct aprocfs_ent aprocfs_proc_ents[] = {
 	{ "exe",	APROCFS_EXE },
 	{ "fd",		APROCFS_FDDIR },
 	{ "maps",	APROCFS_MAPS },
+	{ "mounts",	APROCFS_MOUNTS },
 	{ "stat",	APROCFS_STAT },
 	{ "status",	APROCFS_STATUS },
 	{ "task",	APROCFS_TASKDIR },
@@ -254,6 +256,7 @@ aprocfs_vtype(const struct aprocfs_key *key)
 		return (VDIR);
 	case APROCFS_SELF:
 	case APROCFS_EXE:
+	case APROCFS_MOUNTSLINK:
 	case ASYSFS_NETLINK:
 		return (VLNK);
 	case APROCFS_FD:

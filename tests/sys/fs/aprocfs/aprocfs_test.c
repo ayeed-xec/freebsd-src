@@ -64,7 +64,7 @@
 #include <unistd.h>
 
 #define	MNT	"mnt"
-#define	TMPMNT	"tmp"
+#define	TMPMNT	"tmp dir"	/* a space, for the escape of mounts */
 
 static void
 mount_fs(const char *fstype, const char *path)
@@ -1087,6 +1087,56 @@ ATF_TC_BODY(net_unix, tc)
 	free(buf);
 }
 
+APROCFS_TC(mounts, "mounts lists the mounts as proc_mounts(5) does");
+ATF_TC_BODY(mounts, tc)
+{
+	char buf[65536], cwd[PATH_MAX], link[64], want[PATH_MAX + 64];
+	pid_t child;
+	ssize_t n;
+	int jid, status;
+
+	mount_aprocfs();
+	mount_fs("tmpfs", TMPMNT);
+	n = readlink(MNT "/mounts", link, sizeof(link) - 1);
+	ATF_REQUIRE(n > 0);
+	link[n] = '\0';
+	ATF_CHECK_STREQ("self/mounts", link);
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	read_node(MNT "/mounts", buf, sizeof(buf));
+	snprintf(want, sizeof(want), "aprocfs %s/" MNT " aprocfs rw 0 0\n",
+	    cwd);
+	ATF_CHECK_MSG(strstr(buf, want) != NULL, "no line %s", want);
+	snprintf(want, sizeof(want), "tmpfs %s/tmp\\040dir tmpfs rw 0 0\n",
+	    cwd);
+	ATF_CHECK_MSG(strstr(buf, want) != NULL, "no line %s", want);
+
+	/*
+	 * With enforce_statfs 1, a jailed process sees the mounts below its
+	 * root, with jail paths; with the default 2 it sees its root only.
+	 */
+	jid = jail_setv(JAIL_CREATE, "path", cwd, "enforce_statfs", "1",
+	    "persist", "true", NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		if (jail_attach(jid) != 0)
+			_exit(10);
+		read_node("/" MNT "/self/mounts", buf, sizeof(buf));
+		if (strstr(buf, "aprocfs /" MNT " aprocfs rw 0 0\n") == NULL)
+			_exit(11);
+		if (strstr(buf, "tmpfs /tmp\\040dir tmpfs rw 0 0\n") == NULL)
+			_exit(12);
+		if (strstr(buf, cwd) != NULL)
+			_exit(13);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	(void)jail_remove(jid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+}
+
 APROCFS_TC(fsync, "fsync(2) and fdatasync(2) give EINVAL");
 ATF_TC_BODY(fsync, tc)
 {
@@ -1252,6 +1302,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fd_follow_other);
 	ATF_TP_ADD_TC(tp, blksize);
 	ATF_TP_ADD_TC(tp, net_unix);
+	ATF_TP_ADD_TC(tp, mounts);
 	ATF_TP_ADD_TC(tp, fsync);
 	ATF_TP_ADD_TC(tp, readonly);
 	ATF_TP_ADD_TC(tp, jail);

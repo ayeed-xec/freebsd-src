@@ -59,6 +59,8 @@ enum aprocfs_type {
 	APROCFS_STATUS,		/* status */
 	APROCFS_NET,		/* /net */
 	APROCFS_NETUNIX,	/* /net/unix */
+	APROCFS_MOUNTSLINK,	/* /mounts */
+	APROCFS_MOUNTS,		/* mounts */
 	ASYSFS_ROOT,		/* asysfs / */
 	ASYSFS_CLASS,		/* /class */
 	ASYSFS_CLASSNET,	/* /class/net */
