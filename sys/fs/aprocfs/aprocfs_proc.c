@@ -57,6 +57,10 @@
 #include <sys/user.h>
 #include <sys/vnode.h>
 
+#include <net/if.h>
+#include <net/if_var.h>
+#include <net/vnet.h>
+
 #include <vm/vm.h>
 #include <vm/pmap.h>
 #include <vm/vm_map.h>
@@ -127,6 +131,8 @@ static int	aprocfs_do_fd(struct thread *td,
 static int	aprocfs_do_maps(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb,
 		    off_t limit);
+static int	aprocfs_do_netlink(struct thread *td,
+		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_pidmax(struct thread *td, struct sbuf *sb);
 static int	aprocfs_do_stat(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
@@ -202,6 +208,18 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_stat(td, key, sb));
 	case APROCFS_STATUS:
 		return (aprocfs_do_status(td, key, sb));
+	/*
+	 * The CPUs that run threads.  FreeBSD has no CPU hot plug, so the
+	 * present CPUs are the same.  bionic-freebsd counts them through
+	 * AT_NCPUS.
+	 */
+	case ASYSFS_ONLINE:
+	case ASYSFS_PRESENT:
+		aprocfs_cpulist(sb, &all_cpus);
+		return (0);
+	case ASYSFS_POSSIBLE:
+		sbuf_printf(sb, "0-%u\n", mp_maxid);
+		return (0);
 	default:
 		return (EINVAL);
 	}
@@ -220,9 +238,57 @@ aprocfs_link(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_exe(td, key, sb));
 	case APROCFS_FD:
 		return (aprocfs_do_fd(td, key, sb));
+	case ASYSFS_NETLINK:
+		return (aprocfs_do_netlink(td, key, sb));
 	default:
 		return (EINVAL);
 	}
+}
+
+/*
+ * Find the index of interface "name" in the vnet of the reader's jail.  An
+ * interface node of asysfs is keyed by that index.
+ */
+int
+aprocfs_ifindex(struct thread *td, const char *name, size_t len, u_int *idxp)
+{
+	char ifname[IFNAMSIZ];
+	if_t ifp;
+
+	if (len == 0 || len >= sizeof(ifname))
+		return (ENOENT);
+	memcpy(ifname, name, len);
+	ifname[len] = '\0';
+	CURVNET_SET(TD_TO_VNET(td));
+	ifp = ifunit_ref(ifname);
+	CURVNET_RESTORE();
+	if (ifp == NULL)
+		return (ENOENT);
+	*idxp = if_getindex(ifp);
+	if_rele(ifp);
+	return (0);
+}
+
+/* class/net/<if> leads to the directory of the interface, as on Linux. */
+static int
+aprocfs_do_netlink(struct thread *td, const struct aprocfs_key *key,
+    struct sbuf *sb)
+{
+	struct epoch_tracker et;
+	char ifname[IFNAMSIZ];
+	if_t ifp;
+
+	CURVNET_SET(TD_TO_VNET(td));
+	NET_EPOCH_ENTER(et);
+	ifp = ifnet_byindex(key->ak_ifindex);
+	if (ifp != NULL)
+		strlcpy(ifname, if_name(ifp), sizeof(ifname));
+	NET_EPOCH_EXIT(et);
+	CURVNET_RESTORE();
+	if (ifp == NULL)
+		return (ENOENT);
+	sbuf_printf(sb, "../../devices/virtual/net/%s", ifname);
+	return (0);
 }
 
 static int

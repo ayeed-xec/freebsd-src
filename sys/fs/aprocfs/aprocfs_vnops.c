@@ -26,13 +26,14 @@
  */
 
 /*
- * Vnode operations of aprocfs.
+ * Vnode operations of aprocfs and asysfs.
  *
- * A vnode stands for a key (type, pid, tid, descriptor, flags) and holds
- * nothing else.  Vnodes are found through vfs_hash and recycled when they
- * become inactive, so a vnode lives only while someone uses it.  Lookups
- * bypass the name cache: the names under the root and under task/ and fd/
- * come and go with the processes.
+ * A vnode stands for a key (type, pid, tid, descriptor, flags, interface)
+ * and holds nothing else.  Vnodes are found through vfs_hash and recycled
+ * when they become inactive, so a vnode lives only while someone uses it.
+ * Lookups bypass the name cache: the names under the root and under task/
+ * and fd/ come and go with the processes, and the names under class/net
+ * with the interfaces of the reader's vnet.
  *
  * The content operations (read, readdir, readlink) unlock the vnode while
  * they work, as pseudofs does: they take the allproc lock, process locks
@@ -45,6 +46,7 @@
 #include <sys/fcntl.h>
 #include <sys/file.h>
 #include <sys/hash.h>
+#include <sys/jail.h>
 #include <sys/limits.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -54,11 +56,16 @@
 #include <sys/proc.h>
 #include <sys/resourcevar.h>
 #include <sys/sbuf.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/uio.h>
 #include <sys/unistd.h>
 #include <sys/vnode.h>
+
+#include <net/if.h>
+#include <net/if_var.h>
+#include <net/vnet.h>
 
 #include <fs/aprocfs/aprocfs.h>
 
@@ -108,6 +115,40 @@ static const struct aprocfs_ent aprocfs_proc_ents[] = {
 	{ NULL,		APROCFS_NONE }
 };
 
+static const struct aprocfs_ent asysfs_root_ents[] = {
+	{ "class",	ASYSFS_CLASS },
+	{ "devices",	ASYSFS_DEVICES },
+	{ NULL,		APROCFS_NONE }
+};
+
+static const struct aprocfs_ent asysfs_class_ents[] = {
+	{ "net",	ASYSFS_CLASSNET },
+	{ NULL,		APROCFS_NONE }
+};
+
+static const struct aprocfs_ent asysfs_devices_ents[] = {
+	{ "system",	ASYSFS_SYSTEM },
+	{ "virtual",	ASYSFS_VIRTUAL },
+	{ NULL,		APROCFS_NONE }
+};
+
+static const struct aprocfs_ent asysfs_system_ents[] = {
+	{ "cpu",	ASYSFS_CPU },
+	{ NULL,		APROCFS_NONE }
+};
+
+static const struct aprocfs_ent asysfs_cpu_ents[] = {
+	{ "online",	ASYSFS_ONLINE },
+	{ "possible",	ASYSFS_POSSIBLE },
+	{ "present",	ASYSFS_PRESENT },
+	{ NULL,		APROCFS_NONE }
+};
+
+static const struct aprocfs_ent asysfs_virtual_ents[] = {
+	{ "net",	ASYSFS_VIRTNET },
+	{ NULL,		APROCFS_NONE }
+};
+
 /* The window of a readdir call, in entries. */
 struct aprocfs_dirctx {
 	const struct aprocfs_key *dc_key;	/* the directory */
@@ -141,6 +182,7 @@ static int	aprocfs_fd_cb(struct proc *p, int fd, struct file *fp,
 		    void *arg);
 static ino_t	aprocfs_fileid(const struct aprocfs_key *key);
 static int	aprocfs_id(const char *name, size_t len, int *idp);
+static int	aprocfs_if_cb(if_t ifp, void *arg);
 static void	aprocfs_parent(const struct aprocfs_key *key,
 		    struct aprocfs_key *pkey);
 static int	aprocfs_readdir_fill(struct thread *td,
@@ -169,6 +211,18 @@ struct vop_vector aprocfs_vnodeops = {
 };
 VFS_VOP_VECTOR_REGISTER(aprocfs_vnodeops);
 
+/* asysfs: fsync(2) and fdatasync(2) give 0, as Linux sysfs does. */
+struct vop_vector asysfs_vnodeops = {
+	.vop_default =		&aprocfs_vnodeops,
+
+	.vop_fdatasync =	VOP_NULL,
+	.vop_fsync =		VOP_NULL,
+};
+VFS_VOP_VECTOR_REGISTER(asysfs_vnodeops);
+
+/* The type is in the low five bits of a file number. */
+CTASSERT(APROCFS_NTYPES <= 32);
+
 static __enum_uint8(vtype)
 aprocfs_vtype(const struct aprocfs_key *key)
 {
@@ -181,9 +235,19 @@ aprocfs_vtype(const struct aprocfs_key *key)
 	case APROCFS_TASKDIR:
 	case APROCFS_TASK:
 	case APROCFS_FDDIR:
+	case ASYSFS_ROOT:
+	case ASYSFS_CLASS:
+	case ASYSFS_CLASSNET:
+	case ASYSFS_DEVICES:
+	case ASYSFS_SYSTEM:
+	case ASYSFS_CPU:
+	case ASYSFS_VIRTUAL:
+	case ASYSFS_VIRTNET:
+	case ASYSFS_NETDEV:
 		return (VDIR);
 	case APROCFS_SELF:
 	case APROCFS_EXE:
+	case ASYSFS_NETLINK:
 		return (VLNK);
 	case APROCFS_FD:
 		return ((key->ak_flags & APROCFS_KF_ANON) != 0 ? VCHR : VLNK);
@@ -209,18 +273,18 @@ aprocfs_check(enum aprocfs_type type)
 
 /*
  * A stable file number: the owner (thread or process) in the upper half,
- * the descriptor and the type in the lower half.
+ * the descriptor or the interface and the type in the lower half.
  */
 static ino_t
 aprocfs_fileid(const struct aprocfs_key *key)
 {
-	uint64_t owner;
+	uint64_t id, owner;
 
 	owner = key->ak_tid != 0 ? (uint64_t)key->ak_tid :
 	    (uint64_t)key->ak_pid;
-	return ((ino_t)(owner << 32 |
-	    (uint64_t)(key->ak_type == APROCFS_FD ? key->ak_fd : 0) << 5 |
-	    (uint64_t)key->ak_type));
+	id = key->ak_type == APROCFS_FD ? (uint64_t)key->ak_fd :
+	    (uint64_t)key->ak_ifindex;
+	return ((ino_t)(owner << 32 | id << 5 | (uint64_t)key->ak_type));
 }
 
 static const struct aprocfs_ent *
@@ -237,6 +301,18 @@ aprocfs_ents(const struct aprocfs_key *key)
 	case APROCFS_PROC:
 	case APROCFS_TASK:
 		return (aprocfs_proc_ents);
+	case ASYSFS_ROOT:
+		return (asysfs_root_ents);
+	case ASYSFS_CLASS:
+		return (asysfs_class_ents);
+	case ASYSFS_DEVICES:
+		return (asysfs_devices_ents);
+	case ASYSFS_SYSTEM:
+		return (asysfs_system_ents);
+	case ASYSFS_CPU:
+		return (asysfs_cpu_ents);
+	case ASYSFS_VIRTUAL:
+		return (asysfs_virtual_ents);
 	default:
 		return (NULL);
 	}
@@ -250,6 +326,27 @@ aprocfs_parent(const struct aprocfs_key *key, struct aprocfs_key *pkey)
 	switch (key->ak_type) {
 	case APROCFS_SYSKERNEL:
 		pkey->ak_type = APROCFS_SYS;
+		break;
+	case ASYSFS_ROOT:
+	case ASYSFS_CLASS:
+	case ASYSFS_DEVICES:
+		pkey->ak_type = ASYSFS_ROOT;
+		break;
+	case ASYSFS_CLASSNET:
+		pkey->ak_type = ASYSFS_CLASS;
+		break;
+	case ASYSFS_SYSTEM:
+	case ASYSFS_VIRTUAL:
+		pkey->ak_type = ASYSFS_DEVICES;
+		break;
+	case ASYSFS_CPU:
+		pkey->ak_type = ASYSFS_SYSTEM;
+		break;
+	case ASYSFS_VIRTNET:
+		pkey->ak_type = ASYSFS_VIRTUAL;
+		break;
+	case ASYSFS_NETDEV:
+		pkey->ak_type = ASYSFS_VIRTNET;
 		break;
 	case APROCFS_TASKDIR:
 		pkey->ak_type = APROCFS_PROC;
@@ -298,14 +395,17 @@ aprocfs_vget(struct mount *mp, const struct aprocfs_key *key, int lkflags,
 
 	an = malloc(sizeof(*an), M_APROCFS, M_WAITOK | M_ZERO);
 	an->an_key = *key;
-	error = getnewvnode("aprocfs", mp, &aprocfs_vnodeops, &vp);
+	if (APROCFS_ASYSFS(key))
+		error = getnewvnode("asysfs", mp, &asysfs_vnodeops, &vp);
+	else
+		error = getnewvnode("aprocfs", mp, &aprocfs_vnodeops, &vp);
 	if (error != 0) {
 		free(an, M_APROCFS);
 		return (error);
 	}
 	vp->v_data = an;
 	vp->v_type = aprocfs_vtype(key);
-	if (key->ak_type == APROCFS_ROOT)
+	if (key->ak_type == APROCFS_ROOT || key->ak_type == ASYSFS_ROOT)
 		vp->v_vflag |= VV_ROOT;
 	if (vp->v_type == VCHR)
 		vp->v_vflag |= VV_READLINK;
@@ -382,6 +482,17 @@ aprocfs_child(struct thread *td, const struct aprocfs_key *dkey,
 			key->ak_flags = dkey->ak_flags & APROCFS_KF_TASK;
 			return (0);
 		}
+	}
+
+	/* An interface of the reader's vnet, by its name. */
+	if (dkey->ak_type == ASYSFS_CLASSNET ||
+	    dkey->ak_type == ASYSFS_VIRTNET) {
+		error = aprocfs_ifindex(td, name, len, &key->ak_ifindex);
+		if (error != 0)
+			return (error);
+		key->ak_type = dkey->ak_type == ASYSFS_CLASSNET ?
+		    ASYSFS_NETLINK : ASYSFS_NETDEV;
+		return (0);
 	}
 
 	if (aprocfs_id(name, len, &id) != 0)
@@ -534,7 +645,8 @@ aprocfs_getattr(struct vop_getattr_args *ap)
 	vap->va_fsid = vp->v_mount->mnt_stat.f_fsid.val[0];
 	vap->va_fileid = aprocfs_fileid(key);
 	vap->va_size = 0;
-	vap->va_blocksize = APROCFS_BLKSIZE;
+	/* Linux sysfs gives the page size. */
+	vap->va_blocksize = APROCFS_ASYSFS(key) ? PAGE_SIZE : APROCFS_BLKSIZE;
 	vap->va_bytes = 0;
 	vap->va_gen = 0;
 	vap->va_flags = 0;
@@ -579,14 +691,14 @@ aprocfs_getattr(struct vop_getattr_args *ap)
 	return (0);
 }
 
-/* vop_stdstat() makes st_blksize at least a page. */
+/* vop_stdstat() makes st_blksize at least a page, which asysfs keeps. */
 static int
 aprocfs_stat(struct vop_stat_args *ap)
 {
 	int error;
 
 	error = VOP_STAT_APV(&default_vnodeops, ap);
-	if (error == 0)
+	if (error == 0 && !APROCFS_ASYSFS(&VTOAPN(ap->a_vp)->an_key))
 		ap->a_sb->st_blksize = APROCFS_BLKSIZE;
 	return (error);
 }
@@ -750,12 +862,30 @@ aprocfs_fd_cb(struct proc *p, int fd, struct file *fp __unused, void *arg)
 	    0 : ENOSPC);
 }
 
+/* One interface: a link in class/net, a directory in devices/virtual/net. */
+static int
+aprocfs_if_cb(if_t ifp, void *arg)
+{
+	struct aprocfs_dirctx *dc;
+	struct aprocfs_key key;
+	bool link;
+
+	dc = arg;
+	link = dc->dc_key->ak_type == ASYSFS_CLASSNET;
+	memset(&key, 0, sizeof(key));
+	key.ak_type = link ? ASYSFS_NETLINK : ASYSFS_NETDEV;
+	key.ak_ifindex = if_getindex(ifp);
+	return (aprocfs_dirent(dc, if_name(ifp), link ? DT_LNK : DT_DIR,
+	    aprocfs_fileid(&key)) ? 0 : ENOSPC);
+}
+
 static int
 aprocfs_readdir_fill(struct thread *td, const struct aprocfs_key *key,
     struct aprocfs_dirctx *dc)
 {
 	const struct aprocfs_ent *ae;
 	struct aprocfs_key ckey, pkey;
+	struct epoch_tracker et;
 	char name[APROCFS_NAMELEN];
 	struct thread *td2;
 	struct proc *p;
@@ -824,6 +954,15 @@ aprocfs_readdir_fill(struct thread *td, const struct aprocfs_key *key,
 		PRELE(p);
 		/* ENOSPC: the window is full.  ENOENT: no descriptor table. */
 		return (error == ENOSPC || error == ENOENT ? 0 : error);
+	case ASYSFS_CLASSNET:
+	case ASYSFS_VIRTNET:
+		/* The dirent buffer is ready, so nothing sleeps here. */
+		CURVNET_SET(TD_TO_VNET(td));
+		NET_EPOCH_ENTER(et);
+		(void)if_foreach(aprocfs_if_cb, dc);
+		NET_EPOCH_EXIT(et);
+		CURVNET_RESTORE();
+		return (0);
 	default:
 		return (0);
 	}

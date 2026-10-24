@@ -35,6 +35,7 @@
 #include <sys/jail.h>
 #include <sys/linker.h>
 #include <sys/mman.h>
+#include <sys/module.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/sched.h>
@@ -1050,6 +1051,8 @@ ATF_TC_BODY(unload_busy, tc)
 	if (id < 0)
 		atf_tc_skip("aprocfs is not a loaded module");
 	ATF_CHECK_ERRNO(EBUSY, kldunload(id) == -1);
+	/* asysfs is in the same file and stays too. */
+	ATF_CHECK(modfind("asysfs") != -1);
 }
 
 ATF_TP_ADD_TCS(tp)

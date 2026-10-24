@@ -34,8 +34,9 @@ MALLOC_DECLARE(M_APROCFS);
 
 /*
  * Node types.  The vnode of a node is identified by its key: the type, the
- * process, the thread, the descriptor and the flags.  No other state is
- * kept; each operation looks the process up again.
+ * process, the thread, the descriptor, the flags and the interface.  No
+ * other state is kept; each operation looks the process or the interface
+ * up again.  The asysfs nodes use the same code.
  */
 enum aprocfs_type {
 	APROCFS_NONE = 0,
@@ -56,8 +57,24 @@ enum aprocfs_type {
 	APROCFS_MAPS,		/* maps */
 	APROCFS_STAT,		/* stat */
 	APROCFS_STATUS,		/* status */
+	ASYSFS_ROOT,		/* asysfs / */
+	ASYSFS_CLASS,		/* /class */
+	ASYSFS_CLASSNET,	/* /class/net */
+	ASYSFS_NETLINK,		/* /class/net/<if> */
+	ASYSFS_DEVICES,		/* /devices */
+	ASYSFS_SYSTEM,		/* /devices/system */
+	ASYSFS_CPU,		/* /devices/system/cpu */
+	ASYSFS_ONLINE,		/* /devices/system/cpu/online */
+	ASYSFS_POSSIBLE,	/* /devices/system/cpu/possible */
+	ASYSFS_PRESENT,		/* /devices/system/cpu/present */
+	ASYSFS_VIRTUAL,		/* /devices/virtual */
+	ASYSFS_VIRTNET,		/* /devices/virtual/net */
+	ASYSFS_NETDEV,		/* /devices/virtual/net/<if> */
 	APROCFS_NTYPES
 };
+
+/* The asysfs nodes come after the aprocfs nodes. */
+#define	APROCFS_ASYSFS(key)	((key)->ak_type >= ASYSFS_ROOT)
 
 /* ak_flags */
 #define	APROCFS_KF_TASK	0x0001	/* below task/<tid> */
@@ -69,6 +86,7 @@ struct aprocfs_key {
 	lwpid_t			ak_tid;		/* 0 for the process view */
 	int			ak_fd;		/* fd/<n> only */
 	int			ak_flags;
+	u_int			ak_ifindex;	/* an interface (asysfs) */
 };
 
 struct aprocfs_node {
@@ -78,6 +96,7 @@ struct aprocfs_node {
 #define	VTOAPN(vp)	((struct aprocfs_node *)(vp)->v_data)
 
 extern struct vop_vector aprocfs_vnodeops;
+extern struct vop_vector asysfs_vnodeops;
 
 int	aprocfs_fd_anon(struct thread *td, struct proc *p, int fd,
 	    bool *anonp, struct vnode **vpp);
@@ -85,6 +104,8 @@ int	aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb, off_t limit);
 int	aprocfs_getproc(struct thread *td, const struct aprocfs_key *key,
 	    int flags, struct proc **pp);
+int	aprocfs_ifindex(struct thread *td, const char *name, size_t len,
+	    u_int *idxp);
 int	aprocfs_link(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
 int	aprocfs_vget(struct mount *mp, const struct aprocfs_key *key,
