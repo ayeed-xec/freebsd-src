@@ -74,6 +74,9 @@ int vm_phys_find_range(vm_page_t bounds[], int segind, int domain,
 void vm_phys_free_contig(vm_page_t m, int pool, u_long npages);
 void vm_phys_free_pages(vm_page_t m, int pool, int order);
 void vm_phys_init(void);
+#ifdef VM_FREEPOOL_LAZYINIT
+void vm_phys_lazy_init(void);
+#endif
 vm_page_t vm_phys_paddr_to_vm_page(vm_paddr_t pa);
 vm_page_t vm_phys_seg_paddr_to_vm_page(struct vm_phys_seg *seg, vm_paddr_t pa);
 void vm_phys_register_domains(int ndomains, struct mem_affinity *affinity,

@@ -1334,7 +1334,7 @@ out:
 		vm_domain_free_unlock(vmd);
 }
 
-static void
+void
 vm_phys_lazy_init(void)
 {
 	for (int domain = 0; domain < vm_ndomains; domain++)
