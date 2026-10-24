@@ -39,10 +39,12 @@
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/sched.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/thr.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 
@@ -914,6 +916,145 @@ ATF_TC_BODY(blksize, tc)
 	}
 }
 
+/* One net/unix line, with the fields that toybox netstat reads. */
+struct unixline {
+	unsigned long	refs;
+	unsigned long	flags;
+	unsigned long	type;
+	unsigned long	st;
+	unsigned long	inode;
+	char		path[PATH_MAX];
+};
+
+/* Find the net/unix line of a socket. */
+static bool
+unix_line(const char *text, int fd, struct unixline *ul)
+{
+	const char *line, *nl;
+	struct stat sb;
+	int n;
+
+	ATF_REQUIRE_EQ(0, fstat(fd, &sb));
+	line = strchr(text, '\n');
+	ATF_REQUIRE(line != NULL);
+	for (line++; *line != '\0'; line = nl + 1) {
+		nl = strchr(line, '\n');
+		ATF_REQUIRE(nl != NULL);
+		/* Spaces only before the path: a line may have none. */
+		ul->path[0] = '\0';
+		n = sscanf(line, "%*s %lX %*X %lX %lX %lX %lu%*[ ]%1023[^\n]",
+		    &ul->refs, &ul->flags, &ul->type, &ul->st, &ul->inode,
+		    ul->path);
+		ATF_REQUIRE_MSG(n >= 5, "%.*s", (int)(nl - line), line);
+		if (ul->inode == sb.st_ino)
+			return (true);
+	}
+	return (false);
+}
+
+static void
+unix_bind(int s, const char *path, bool conn)
+{
+	struct sockaddr_un sun;
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	strlcpy(sun.sun_path, path, sizeof(sun.sun_path));
+	sun.sun_len = SUN_LEN(&sun);
+	if (conn)
+		ATF_REQUIRE_EQ(0, connect(s, (struct sockaddr *)&sun,
+		    sun.sun_len));
+	else
+		ATF_REQUIRE_EQ(0, bind(s, (struct sockaddr *)&sun,
+		    sun.sun_len));
+}
+
+#define	UNIXBUF	(1024 * 1024)
+
+APROCFS_TC(net_unix, "net/unix shows the UNIX sockets as Linux does");
+ATF_TC_BODY(net_unix, tc)
+{
+	char cwd[PATH_MAX], link[64], net[PATH_MAX + 16], path[64], *buf;
+	struct unixline ul;
+	struct stat sb;
+	ssize_t n;
+	pid_t child;
+	int dc, ds, jid, ls, sp[2], status;
+
+	mount_aprocfs();
+	buf = malloc(UNIXBUF);
+	ATF_REQUIRE(buf != NULL);
+	ls = socket(PF_LOCAL, SOCK_STREAM, 0);
+	ATF_REQUIRE(ls >= 0);
+	unix_bind(ls, "listen.sock", false);
+	ATF_REQUIRE_EQ(0, listen(ls, 5));
+	ds = socket(PF_LOCAL, SOCK_DGRAM, 0);
+	ATF_REQUIRE(ds >= 0);
+	unix_bind(ds, "dgram.sock", false);
+	dc = socket(PF_LOCAL, SOCK_DGRAM, 0);
+	ATF_REQUIRE(dc >= 0);
+	unix_bind(dc, "dgram.sock", true);
+	ATF_REQUIRE_EQ(0, socketpair(PF_LOCAL, SOCK_STREAM, 0, sp));
+	read_node(MNT "/net/unix", buf, UNIXBUF);
+	ATF_CHECK(strncmp(buf,
+	    "Num       RefCount Protocol Flags    Type St Inode Path\n",
+	    56) == 0);
+
+	ATF_REQUIRE(unix_line(buf, ls, &ul));
+	ATF_CHECK_EQ(2, ul.refs);
+	ATF_CHECK_EQ(0x10000, ul.flags);
+	ATF_CHECK_EQ(SOCK_STREAM, ul.type);
+	ATF_CHECK_EQ(1, ul.st);
+	ATF_CHECK_STREQ("listen.sock", ul.path);
+
+	ATF_REQUIRE(unix_line(buf, ds, &ul));
+	ATF_CHECK_EQ(3, ul.refs);
+	ATF_CHECK_EQ(0, ul.flags);
+	ATF_CHECK_EQ(SOCK_DGRAM, ul.type);
+	ATF_CHECK_EQ(3, ul.st);
+	ATF_CHECK_STREQ("dgram.sock", ul.path);
+
+	/* liblog finds its client of logdw by these fields. */
+	ATF_REQUIRE(unix_line(buf, dc, &ul));
+	ATF_CHECK_EQ(2, ul.refs);
+	ATF_CHECK_EQ(SOCK_DGRAM, ul.type);
+	ATF_CHECK_EQ(3, ul.st);
+	ATF_CHECK_STREQ("", ul.path);
+
+	ATF_REQUIRE(unix_line(buf, sp[0], &ul));
+	ATF_CHECK_EQ(3, ul.refs);
+	ATF_CHECK_EQ(SOCK_STREAM, ul.type);
+	ATF_CHECK_EQ(3, ul.st);
+
+	/* The inode is the one of socket:[<inode>] in fd/<n>. */
+	ATF_REQUIRE_EQ(0, fstat(dc, &sb));
+	snprintf(path, sizeof(path), MNT "/self/fd/%d", dc);
+	n = readlink(path, link, sizeof(link) - 1);
+	ATF_REQUIRE(n > 0);
+	link[n] = '\0';
+	snprintf(path, sizeof(path), "socket:[%ju]", (uintmax_t)sb.st_ino);
+	ATF_CHECK_STREQ(path, link);
+
+	/* A jailed reader does not see the sockets of the host. */
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	snprintf(net, sizeof(net), "%s/" MNT "/net/unix", cwd);
+	jid = jail_setv(JAIL_CREATE, "path", "/", "persist", "true", NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		if (jail_attach(jid) != 0)
+			_exit(10);
+		read_node(net, buf, UNIXBUF);
+		_exit(unix_line(buf, ls, &ul) ? 11 : 0);
+	}
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	(void)jail_remove(jid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	free(buf);
+}
+
 APROCFS_TC(fsync, "fsync(2) and fdatasync(2) give EINVAL");
 ATF_TC_BODY(fsync, tc)
 {
@@ -1077,6 +1218,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fd_follow_limited);
 	ATF_TP_ADD_TC(tp, fd_follow_other);
 	ATF_TP_ADD_TC(tp, blksize);
+	ATF_TP_ADD_TC(tp, net_unix);
 	ATF_TP_ADD_TC(tp, fsync);
 	ATF_TP_ADD_TC(tp, readonly);
 	ATF_TP_ADD_TC(tp, jail);

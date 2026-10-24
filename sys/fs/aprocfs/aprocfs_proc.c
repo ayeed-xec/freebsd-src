@@ -49,11 +49,15 @@
 #include <sys/sbuf.h>
 #include <sys/sched.h>
 #include <sys/smp.h>
+#include <sys/socket.h>
+#include <sys/socketvar.h>
 #include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/sysent.h>
 #include <sys/ucred.h>
+#include <sys/un.h>
+#include <sys/unpcb.h>
 #include <sys/user.h>
 #include <sys/vnode.h>
 
@@ -133,6 +137,7 @@ static int	aprocfs_do_maps(struct thread *td,
 		    off_t limit);
 static int	aprocfs_do_netlink(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
+static int	aprocfs_do_netunix(struct thread *td, struct sbuf *sb);
 static int	aprocfs_do_pidmax(struct thread *td, struct sbuf *sb);
 static int	aprocfs_do_stat(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
@@ -153,6 +158,8 @@ static char	aprocfs_state(const struct kinfo_proc *ki);
 static const char *aprocfs_state_name(char state);
 static int	aprocfs_tdpick_drain(void *arg, const char *data, int len);
 static uint64_t	aprocfs_ticks(const struct timeval *tv);
+static int	aprocfs_unix_list(struct thread *td, const char *name,
+		    struct sbuf *sb);
 
 /*
  * Find the process of a node and check that the reader can see it, and,
@@ -208,6 +215,8 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_stat(td, key, sb));
 	case APROCFS_STATUS:
 		return (aprocfs_do_status(td, key, sb));
+	case APROCFS_NETUNIX:
+		return (aprocfs_do_netunix(td, sb));
 	/*
 	 * The CPUs that run threads.  FreeBSD has no CPU hot plug, so the
 	 * present CPUs are the same.  bionic-freebsd counts them through
@@ -288,6 +297,110 @@ aprocfs_do_netlink(struct thread *td, const struct aprocfs_key *key,
 	if (ifp == NULL)
 		return (ENOENT);
 	sbuf_printf(sb, "../../devices/virtual/net/%s", ifname);
+	return (0);
+}
+
+/*
+ * net/unix: one line for each UNIX socket that the reader can see.  The
+ * sysctls run with the reader's credential, so cr_cansee() hides the
+ * sockets of other jails.
+ */
+static int
+aprocfs_do_netunix(struct thread *td, struct sbuf *sb)
+{
+	static const char *const lists[] = {
+		"net.local.stream.pcblist",
+		"net.local.dgram.pcblist",
+		"net.local.seqpacket.pcblist"
+	};
+	size_t i;
+	int error;
+
+	sbuf_cat(sb,
+	    "Num       RefCount Protocol Flags    Type St Inode Path\n");
+	for (i = 0; i < nitems(lists); i++) {
+		error = aprocfs_unix_list(td, lists[i], sb);
+		if (error != 0)
+			return (error);
+	}
+	return (0);
+}
+
+/*
+ * The lines of one pcblist sysctl.  As on Linux, the count of references
+ * is two and one for each socket connected to this one, and a socket with
+ * a peer in either direction shows as connected; so does a stream socket
+ * that FreeBSD marks connected.  No kernel address is shown.
+ */
+static int
+aprocfs_unix_list(struct thread *td, const char *name, struct sbuf *sb)
+{
+	struct xunpcb *xp, *xu;
+	struct xunpgen *xug;
+	char *buf, *end;
+	size_t len, plen;
+	u_int refs, st;
+	int error;
+
+	/* kernel_sysctl() gives the length back in retval only. */
+	for (;;) {
+		error = kernel_sysctlbyname(td, __DECONST(char *, name), NULL,
+		    NULL, NULL, 0, &len, 0);
+		if (error != 0)
+			return (error);
+		len += len / 8 + sizeof(*xu);
+		buf = malloc(len, M_APROCFS, M_WAITOK);
+		error = kernel_sysctlbyname(td, __DECONST(char *, name), buf,
+		    &len, NULL, 0, &len, 0);
+		if (error != ENOMEM)
+			break;
+		free(buf, M_APROCFS);
+	}
+	xug = (struct xunpgen *)buf;
+	if (error == 0 &&
+	    (len < sizeof(*xug) || xug->xug_len != sizeof(*xug)))
+		error = EINVAL;
+	if (error != 0) {
+		free(buf, M_APROCFS);
+		return (error);
+	}
+
+	/* The records end with a second xunpgen. */
+	end = buf + len;
+	for (xu = (struct xunpcb *)(buf + xug->xug_len);
+	    (char *)xu + sizeof(*xu) <= end && xu->xu_len == sizeof(*xu);
+	    xu++) {
+		refs = 2;
+		for (xp = (struct xunpcb *)(buf + xug->xug_len);
+		    (char *)xp + sizeof(*xp) <= end &&
+		    xp->xu_len == sizeof(*xp); xp++) {
+			if (xp->unp_conn == xu->xu_unpp)
+				refs++;
+		}
+		if (xu->xu_socket.so_type == SOCK_DGRAM)
+			st = xu->unp_conn != 0 || refs > 2 ? 3 : 1;
+		else if ((xu->xu_socket.so_state & SS_ISDISCONNECTING) != 0)
+			st = 4;
+		else if ((xu->xu_socket.so_state & SS_ISCONNECTED) != 0)
+			st = 3;
+		else if ((xu->xu_socket.so_state & SS_ISCONNECTING) != 0)
+			st = 2;
+		else
+			st = 1;
+		sbuf_printf(sb, "0000000000000000: %08X %08X %08X "
+		    "%04X %02X %5ju",
+		    refs, 0, (xu->xu_socket.so_options & SO_ACCEPTCONN) != 0 ?
+		    0x10000 : 0, (u_int)xu->xu_socket.so_type, st,
+		    (uintmax_t)xu->xu_ino);
+		plen = xu->xu_addr.sun_len > offsetof(struct sockaddr_un,
+		    sun_path) ? xu->xu_addr.sun_len -
+		    offsetof(struct sockaddr_un, sun_path) : 0;
+		if (plen > 0 && xu->xu_addr.sun_path[0] != '\0')
+			sbuf_printf(sb, " %.*s", (int)plen,
+			    xu->xu_addr.sun_path);
+		sbuf_putc(sb, '\n');
+	}
+	free(buf, M_APROCFS);
 	return (0);
 }
 

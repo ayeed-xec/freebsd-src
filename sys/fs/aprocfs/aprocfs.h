@@ -57,6 +57,8 @@ enum aprocfs_type {
 	APROCFS_MAPS,		/* maps */
 	APROCFS_STAT,		/* stat */
 	APROCFS_STATUS,		/* status */
+	APROCFS_NET,		/* /net */
+	APROCFS_NETUNIX,	/* /net/unix */
 	ASYSFS_ROOT,		/* asysfs / */
 	ASYSFS_CLASS,		/* /class */
 	ASYSFS_CLASSNET,	/* /class/net */

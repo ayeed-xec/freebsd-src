@@ -86,9 +86,15 @@ struct aprocfs_ent {
 };
 
 static const struct aprocfs_ent aprocfs_root_ents[] = {
+	{ "net",	APROCFS_NET },
 	{ "self",	APROCFS_SELF },
 	{ "sys",	APROCFS_SYS },
 	{ "version",	APROCFS_VERSION },
+	{ NULL,		APROCFS_NONE }
+};
+
+static const struct aprocfs_ent aprocfs_net_ents[] = {
+	{ "unix",	APROCFS_NETUNIX },
 	{ NULL,		APROCFS_NONE }
 };
 
@@ -220,8 +226,8 @@ struct vop_vector asysfs_vnodeops = {
 };
 VFS_VOP_VECTOR_REGISTER(asysfs_vnodeops);
 
-/* The type is in the low five bits of a file number. */
-CTASSERT(APROCFS_NTYPES <= 32);
+/* The type is in the low six bits of a file number. */
+CTASSERT(APROCFS_NTYPES <= 64);
 
 static __enum_uint8(vtype)
 aprocfs_vtype(const struct aprocfs_key *key)
@@ -235,6 +241,7 @@ aprocfs_vtype(const struct aprocfs_key *key)
 	case APROCFS_TASKDIR:
 	case APROCFS_TASK:
 	case APROCFS_FDDIR:
+	case APROCFS_NET:
 	case ASYSFS_ROOT:
 	case ASYSFS_CLASS:
 	case ASYSFS_CLASSNET:
@@ -284,7 +291,7 @@ aprocfs_fileid(const struct aprocfs_key *key)
 	    (uint64_t)key->ak_pid;
 	id = key->ak_type == APROCFS_FD ? (uint64_t)key->ak_fd :
 	    (uint64_t)key->ak_ifindex;
-	return ((ino_t)(owner << 32 | id << 5 | (uint64_t)key->ak_type));
+	return ((ino_t)(owner << 32 | id << 6 | (uint64_t)key->ak_type));
 }
 
 static const struct aprocfs_ent *
@@ -294,6 +301,8 @@ aprocfs_ents(const struct aprocfs_key *key)
 	switch (key->ak_type) {
 	case APROCFS_ROOT:
 		return (aprocfs_root_ents);
+	case APROCFS_NET:
+		return (aprocfs_net_ents);
 	case APROCFS_SYS:
 		return (aprocfs_sys_ents);
 	case APROCFS_SYSKERNEL:

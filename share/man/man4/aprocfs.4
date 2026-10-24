@@ -71,6 +71,29 @@ only where it is mounted.
 .Pp
 The top level directory contains:
 .Bl -tag -width "sys/kernel/pid_max"
+.It Pa net/unix
+A header line, then one line for each
+.Ux
+domain socket that the reader can see:
+a zero slot number, the number of references (two, and one for each
+socket connected to this one), the protocol (0), the flags
+.Pq Li 00010000 No for a listening socket ,
+the socket type, the state
+.Pq 1 unconnected, 2 connecting, 3 connected, 4 disconnecting ,
+the inode number that
+.Pa fd
+shows in
+.Ql socket:[inode]
+and the bound path, if any.
+A datagram socket shows as connected when it has a peer in either
+direction.
+The values come from the
+.Va net.local.stream.pcblist ,
+.Va net.local.dgram.pcblist
+and
+.Va net.local.seqpacket.pcblist
+sysctls, read with the credential of the reader, so a jailed reader sees
+only the sockets of its jail.
 .It Pa self
 A symbolic link to the directory of the reading process.
 .It Pa version
@@ -273,6 +296,7 @@ on any node fail with
 .Er EINVAL .
 .Sh FILES
 .Bl -tag -width "/proc/self/status" -compact
+.It Pa /proc/net/unix
 .It Pa /proc/version
 .It Pa /proc/sys/kernel/pid_max
 .It Pa /proc/self
