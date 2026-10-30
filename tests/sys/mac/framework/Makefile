@@ -28,11 +28,27 @@
 PACKAGE=	tests
 
 TESTSDIR=	${TESTSBASE}/sys/mac/framework
+BINDIR=		${TESTSDIR}
 
+MAN=
+
+ATF_TESTS_C+=	exec_lomac_test
+ATF_TESTS_C+=	exec_transition_test
+ATF_TESTS_C+=	setproc_sugid_test
 ATF_TESTS_C+=	unix_peer_test
 
+PROGS+=		exec_lomac_helper
+
 # The mac_test(4) counters are global.
-TEST_METADATA.unix_peer_test+=	required_kmods="mac_test"
-TEST_METADATA.unix_peer_test+=	is_exclusive="true"
+.for t in exec_transition_test unix_peer_test
+TEST_METADATA.$t+=	required_kmods="mac_test"
+TEST_METADATA.$t+=	is_exclusive="true"
+.endfor
+
+# mac_lomac(4) loads at boot only; the test skips without it.
+TEST_METADATA.exec_lomac_test+=	required_user="root"
+
+TEST_METADATA.setproc_sugid_test+=	required_kmods="mac_partition"
+TEST_METADATA.setproc_sugid_test+=	required_user="root"
 
 .include <bsd.test.mk>
