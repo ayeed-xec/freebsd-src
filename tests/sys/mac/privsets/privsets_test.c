@@ -1,0 +1,441 @@
+/*
+ * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+#include <sys/param.h>
+#include <sys/mac.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+
+#include <security/mac_privsets/mac_privsets.h>
+
+#include <netinet/in.h>
+
+#include <atf-c.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define	CAP_NET_BIND_SERVICE	10
+#define	CAP_NET_RAW		13
+#define	CAP_SETUID		7
+#define	CAP_SYS_ADMIN		21
+
+/* A user id that no other process of the test system has. */
+#define	TEST_UID	61236
+
+static int
+ps_call(int call, struct privsets_args *pa)
+{
+	return (mac_syscall(MAC_PRIVSETS_NAME, call, pa));
+}
+
+static void
+ps_get(struct privsets *ps)
+{
+	struct privsets_args pa;
+
+	memset(&pa, 0, sizeof(pa));
+	ATF_REQUIRE(ps_call(PRIVSETS_GET, &pa) == 0);
+	*ps = pa.pa_sets;
+}
+
+static int
+ps_set(uint64_t eff, uint64_t perm, uint64_t inh)
+{
+	struct privsets_args pa;
+
+	memset(&pa, 0, sizeof(pa));
+	pa.pa_sets.ps_effective = eff;
+	pa.pa_sets.ps_permitted = perm;
+	pa.pa_sets.ps_inheritable = inh;
+	return (ps_call(PRIVSETS_SET, &pa));
+}
+
+static int
+ps_securebits(uint32_t bits)
+{
+	struct privsets_args pa;
+
+	memset(&pa, 0, sizeof(pa));
+	pa.pa_sets.ps_securebits = bits;
+	return (ps_call(PRIVSETS_SECUREBITS, &pa));
+}
+
+static void
+wait_child(pid_t pid)
+{
+	int status;
+
+	ATF_REQUIRE(pid > 0);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+}
+
+/* The path of this program, to run a test case again after an exec. */
+static void
+self_path(char *path, size_t size)
+{
+	int mib[4];
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PATHNAME;
+	mib[3] = -1;
+	ATF_REQUIRE(sysctl(mib, nitems(mib), path, &size, NULL, 0) == 0);
+}
+
+static bool
+can_bind_low(void)
+{
+	struct sockaddr_in sin;
+	int s;
+	bool ok;
+
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	if (s < 0)
+		return (false);
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = htons(81);
+	ok = bind(s, (struct sockaddr *)&sin, sizeof(sin)) == 0;
+	close(s);
+	return (ok);
+}
+
+static bool
+can_raw(void)
+{
+	int s;
+
+	s = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+	if (s < 0)
+		return (false);
+	close(s);
+	return (true);
+}
+
+ATF_TC(root_and_user);
+ATF_TC_HEAD(root_and_user, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(root_and_user, tc)
+{
+	struct privsets ps;
+	pid_t pid;
+
+	ps_get(&ps);
+	ATF_CHECK_EQ(ps.ps_effective, PRIVSETS_CAP_ALL);
+	ATF_CHECK_EQ(ps.ps_permitted, PRIVSETS_CAP_ALL);
+	ATF_CHECK_EQ(ps.ps_bounding, PRIVSETS_CAP_ALL);
+	ATF_CHECK_EQ(ps.ps_ambient, 0);
+
+	pid = fork();
+	if (pid == 0) {
+		if (setuid(TEST_UID) != 0)
+			_exit(1);
+		ps_get(&ps);
+		_exit(ps.ps_effective == 0 && ps.ps_permitted == 0 ? 0 : 2);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(drop_effective);
+ATF_TC_HEAD(drop_effective, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(drop_effective, tc)
+{
+	char name[64];
+	size_t len;
+	pid_t pid;
+
+	pid = fork();
+	if (pid == 0) {
+		uint64_t all = PRIVSETS_CAP_ALL;
+		uint64_t eff = all & ~PRIVSETS_CAP_BIT(CAP_SYS_ADMIN);
+
+		len = sizeof(name);
+		if (sysctlbyname("kern.nisdomainname", name, &len, NULL,
+		    0) != 0)
+			_exit(1);
+		if (ps_set(eff, all, 0) != 0)
+			_exit(2);
+		/* The write of the NIS domain name needs CAP_SYS_ADMIN. */
+		if (sysctlbyname("kern.nisdomainname", NULL, NULL, name,
+		    len) != -1 || errno != EPERM)
+			_exit(3);
+		/* The permitted set still has it: raise it again. */
+		if (ps_set(all, all, 0) != 0)
+			_exit(4);
+		if (sysctlbyname("kern.nisdomainname", NULL, NULL, name,
+		    len) != 0)
+			_exit(5);
+		_exit(0);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(set_rules);
+ATF_TC_HEAD(set_rules, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(set_rules, tc)
+{
+	struct privsets_args pa;
+	pid_t pid;
+
+	pid = fork();
+	if (pid == 0) {
+		uint64_t raw = PRIVSETS_CAP_BIT(CAP_NET_RAW);
+
+		/* Effective must be in permitted. */
+		if (ps_set(raw | PRIVSETS_CAP_BIT(CAP_SYS_ADMIN), raw, 0) !=
+		    -1 || errno != EPERM)
+			_exit(1);
+		if (ps_set(raw, raw, 0) != 0)
+			_exit(2);
+		/* Permitted only gets smaller. */
+		if (ps_set(raw, raw | PRIVSETS_CAP_BIT(CAP_SETUID), 0) !=
+		    -1 || errno != EPERM)
+			_exit(3);
+		/* Inheritable without CAP_SETPCAP: in permitted. */
+		if (ps_set(raw, raw, PRIVSETS_CAP_BIT(CAP_SETUID)) != -1 ||
+		    errno != EPERM)
+			_exit(4);
+		if (ps_set(raw, raw, raw) != 0)
+			_exit(5);
+		/* A mount needs CAP_SYS_ADMIN. */
+		if (unmount("/nonexistent", 0) != -1 || errno != EPERM)
+			_exit(6);
+		if (!can_raw())
+			_exit(7);
+		/* Bad values. */
+		if (ps_set(1ULL << 63, 0, 0) != -1 || errno != EINVAL)
+			_exit(8);
+		memset(&pa, 0, sizeof(pa));
+		pa.pa_sets.ps_spare = 1;
+		if (ps_call(PRIVSETS_GET, &pa) != -1 || errno != EINVAL)
+			_exit(9);
+		if (ps_call(99, &pa) != -1 || errno != EINVAL)
+			_exit(10);
+		_exit(0);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(bounding);
+ATF_TC_HEAD(bounding, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(bounding, tc)
+{
+	char path[PATH_MAX];
+	struct privsets_args pa;
+	struct privsets ps;
+	pid_t pid;
+
+	/* The exec'd image checks the raw socket. */
+	if (getenv("PRIVSETS_TEST_CHILD") != NULL)
+		_exit(can_raw() ? 1 : 0);
+	self_path(path, sizeof(path));
+	pid = fork();
+	if (pid == 0) {
+		memset(&pa, 0, sizeof(pa));
+		pa.pa_cap = CAP_NET_RAW;
+		if (ps_call(PRIVSETS_BOUND_DROP, &pa) != 0)
+			_exit(1);
+		ps_get(&ps);
+		if ((ps.ps_bounding & PRIVSETS_CAP_BIT(CAP_NET_RAW)) != 0)
+			_exit(2);
+		pa.pa_cap = PRIVSETS_CAP_LAST + 1;
+		if (ps_call(PRIVSETS_BOUND_DROP, &pa) != -1 || errno != EINVAL)
+			_exit(3);
+		/* An exec as root does not get the dropped capability. */
+		setenv("PRIVSETS_TEST_CHILD", "1", 1);
+		execl(path, path, "bounding", (char *)NULL);
+		_exit(4);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(keep_caps);
+ATF_TC_HEAD(keep_caps, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(keep_caps, tc)
+{
+	struct privsets ps;
+	pid_t pid;
+
+	pid = fork();
+	if (pid == 0) {
+		uint64_t raw = PRIVSETS_CAP_BIT(CAP_NET_RAW);
+
+		if (ps_securebits(PRIVSETS_SECBIT_KEEP_CAPS) != 0)
+			_exit(1);
+		if (ps_set(raw, raw, 0) != 0)
+			_exit(2);
+		if (setresuid(TEST_UID, TEST_UID, TEST_UID) != 0)
+			_exit(3);
+		ps_get(&ps);
+		if (ps.ps_permitted != raw || ps.ps_effective != 0)
+			_exit(4);
+		if (can_raw())
+			_exit(5);
+		if (ps_set(raw, raw, 0) != 0)
+			_exit(6);
+		/* uid 61236 opens a raw socket with CAP_NET_RAW. */
+		if (!can_raw())
+			_exit(7);
+		_exit(0);
+	}
+	wait_child(pid);
+
+	/* Without SECBIT_KEEP_CAPS the uid change clears the sets. */
+	pid = fork();
+	if (pid == 0) {
+		if (setresuid(TEST_UID, TEST_UID, TEST_UID) != 0)
+			_exit(1);
+		ps_get(&ps);
+		_exit(ps.ps_permitted == 0 && !can_raw() ? 0 : 2);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(ambient_exec);
+ATF_TC_HEAD(ambient_exec, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(ambient_exec, tc)
+{
+	char path[PATH_MAX];
+	struct privsets_args pa;
+	pid_t pid;
+
+	/* The exec'd image checks the bind and reports by exit status. */
+	if (getenv("PRIVSETS_TEST_CHILD") != NULL)
+		_exit(can_bind_low() ? 0 : 1);
+
+	self_path(path, sizeof(path));
+
+	pid = fork();
+	if (pid == 0) {
+		uint64_t nbs = PRIVSETS_CAP_BIT(CAP_NET_BIND_SERVICE);
+
+		if (ps_securebits(PRIVSETS_SECBIT_KEEP_CAPS) != 0 ||
+		    ps_set(nbs, nbs, nbs) != 0)
+			_exit(10);
+		memset(&pa, 0, sizeof(pa));
+		pa.pa_sets.ps_ambient = nbs;
+		if (ps_call(PRIVSETS_AMBIENT, &pa) != 0)
+			_exit(11);
+		if (setresuid(TEST_UID, TEST_UID, TEST_UID) != 0)
+			_exit(12);
+		/* The uid change cleared the ambient set: raise it again. */
+		if (ps_set(nbs, nbs, nbs) != 0 ||
+		    ps_call(PRIVSETS_AMBIENT, &pa) != 0)
+			_exit(13);
+		setenv("PRIVSETS_TEST_CHILD", "1", 1);
+		execl(path, path, "ambient_exec", (char *)NULL);
+		_exit(14);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(securebits_lock);
+ATF_TC_HEAD(securebits_lock, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(securebits_lock, tc)
+{
+	pid_t pid;
+
+	pid = fork();
+	if (pid == 0) {
+		if (ps_securebits(PRIVSETS_SECBIT_NOROOT |
+		    PRIVSETS_SECBIT_NOROOT_LOCKED) != 0)
+			_exit(1);
+		if (ps_securebits(PRIVSETS_SECBIT_NOROOT_LOCKED) != -1 ||
+		    errno != EPERM)
+			_exit(2);
+		if (ps_securebits(PRIVSETS_SECBIT_NOROOT) != -1 ||
+		    errno != EPERM)
+			_exit(3);
+		if (ps_securebits(0x100) != -1 || errno != EINVAL)
+			_exit(4);
+		_exit(0);
+	}
+	wait_child(pid);
+}
+
+/* D2: a root process that does not use the calls keeps its privileges. */
+ATF_TC(no_change);
+ATF_TC_HEAD(no_change, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(no_change, tc)
+{
+	ATF_CHECK(can_raw());
+	ATF_CHECK(can_bind_low());
+}
+
+ATF_TP_ADD_TCS(tp)
+{
+	ATF_TP_ADD_TC(tp, root_and_user);
+	ATF_TP_ADD_TC(tp, drop_effective);
+	ATF_TP_ADD_TC(tp, set_rules);
+	ATF_TP_ADD_TC(tp, bounding);
+	ATF_TP_ADD_TC(tp, keep_caps);
+	ATF_TP_ADD_TC(tp, ambient_exec);
+	ATF_TP_ADD_TC(tp, securebits_lock);
+	ATF_TP_ADD_TC(tp, no_change);
+	return (ATF_TP_ADD_TCS_END());
+}
