@@ -213,10 +213,17 @@ kern_sched_setscheduler(struct thread *td, struct thread *targettd,
 	targetp = targettd->td_proc;
 	PROC_LOCK_ASSERT(targetp, MA_OWNED);
 
-	/* Only privileged users are allowed to set a scheduler policy. */
-	error = priv_check(td, PRIV_SCHED_SETPOLICY);
-	if (error)
-		return (error);
+	/*
+	 * Only privileged users are allowed to set a scheduler policy.
+	 * SCHED_OTHER with SCHED_RESET_ON_FORK is the exception: it can
+	 * only lower the scheduling of the thread and of its children,
+	 * so the usual p_cansched() check is enough.
+	 */
+	if (policy != (SCHED_OTHER | SCHED_RESET_ON_FORK)) {
+		error = priv_check(td, PRIV_SCHED_SETPOLICY);
+		if (error)
+			return (error);
+	}
 
 	error = p_cansched(td, targetp);
 	if (error == 0)
