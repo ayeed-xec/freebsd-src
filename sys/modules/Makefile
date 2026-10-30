@@ -351,6 +351,7 @@ SUBDIR=	\
 	${_rdrand_rng} \
 	${_rdseed_rng} \
 	re \
+	rfkill \
 	rl \
 	${_rockchip} \
 	rtsx \

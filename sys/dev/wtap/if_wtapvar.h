@@ -35,6 +35,7 @@
 #include <sys/param.h>
 #include <sys/conf.h>
 #include <sys/malloc.h>
+#include <sys/sysctl.h>
 
 #include <sys/sockio.h>
 #include <sys/socket.h>
@@ -116,6 +117,8 @@ struct wtap_softc {
 	int			sc_tx_th_len;
 	struct wtap_rx_radiotap_header sc_rx_th;
 	int			sc_rx_th_len;
+	struct sysctl_ctx_list	sc_sysctl;	/* dev.wtap.<name> */
+	int			sc_rfkill_hard;	/* rfkill(4) hard state */
 };
 
 int32_t	wtap_attach(struct wtap_softc *, const uint8_t *macaddr);

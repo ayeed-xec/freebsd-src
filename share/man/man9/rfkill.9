@@ -1,0 +1,94 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 31, 2026
+.Dt RFKILL 9
+.Os
+.Sh NAME
+.Nm rfkill_register ,
+.Nm rfkill_unregister ,
+.Nm rfkill_set_hw_state ,
+.Nm rfkill_blocked
+.Nd register a radio switch
+.Sh SYNOPSIS
+.In sys/rfkill.h
+.Ft "struct rfkill *"
+.Fn rfkill_register "int type" "const char *name" "rfkill_set_block_t *set_block" "void *arg"
+.Ft void
+.Fn rfkill_unregister "struct rfkill *rf"
+.Ft void
+.Fn rfkill_set_hw_state "struct rfkill *rf" "bool blocked"
+.Ft bool
+.Fn rfkill_blocked "struct rfkill *rf"
+.Sh DESCRIPTION
+A driver registers one switch of
+.Xr rfkill 4
+for each radio with
+.Fn rfkill_register .
+The
+.Fa type
+is one of the
+.Dv RFKILL_TYPE_*
+values, but not
+.Dv RFKILL_TYPE_ALL .
+The switch starts with the soft state of the last change of all the
+switches of its type, or not blocked.
+.Pp
+The
+.Fa set_block
+function of the driver is called as
+.Fn set_block arg blocked
+each time the radio changes between blocked (the soft or the hard state is
+set) and not blocked, also in
+.Fn rfkill_register
+if the new switch is blocked.
+It can sleep.
+It must not call
+.Fn rfkill_set_hw_state .
+.Pp
+.Fn rfkill_set_hw_state
+records the hard state, for example of a radio button.
+.Fn rfkill_blocked
+tells if the radio is blocked; it takes no lock, and a
+.Dv NULL
+.Fa rf
+is not blocked.
+.Fn rfkill_unregister
+removes the switch.
+.Pp
+.Fn rfkill_register ,
+.Fn rfkill_set_hw_state
+and
+.Fn rfkill_unregister
+can sleep, and the caller must not hold a lock that cannot sleep.
+.Sh SEE ALSO
+.Xr rfkill 4 ,
+.Xr ieee80211 9
+.Sh HISTORY
+The
+.Nm
+functions first appeared in the android-native fork of
+.Fx 15.1 .
