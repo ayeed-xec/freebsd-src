@@ -568,7 +568,7 @@ aprocfs_do_netaddr(struct thread *td, const struct aprocfs_key *key,
 	len = 0;
 	CURVNET_SET(TD_TO_VNET(td));
 	NET_EPOCH_ENTER(et);
-	ifp = ifnet_byindex(key->ak_ifindex);
+	ifp = ifnet_byindex(key->ak_id);
 	if (ifp != NULL) {
 		len = MIN(if_getaddrlen(ifp), sizeof(addr));
 		if (len > 0)

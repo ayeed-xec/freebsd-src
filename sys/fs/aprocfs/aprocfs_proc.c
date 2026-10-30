@@ -240,6 +240,29 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 	case APROCFS_RAW6:
 	case ASYSFS_NETADDR:
 		return (aprocfs_netfill(td, key, sb));
+	case ASYSFS_PCIUEVENT:
+	case ASYSFS_PCIVENDOR:
+	case ASYSFS_PCIDEVICE:
+	case ASYSFS_PCICLASS:
+	case ASYSFS_PCISUBVENDOR:
+	case ASYSFS_PCISUBDEVICE:
+	case ASYSFS_PCIREVISION:
+	case ASYSFS_PCICONFIG:
+	case ASYSFS_USBUEVENT:
+	case ASYSFS_USBIDVENDOR:
+	case ASYSFS_USBIDPRODUCT:
+	case ASYSFS_USBBUSNUM:
+	case ASYSFS_USBDEVNUM:
+	case ASYSFS_USBMANUFACTURER:
+	case ASYSFS_USBPRODUCT:
+	case ASYSFS_PSTYPE:
+	case ASYSFS_PSONLINE:
+	case ASYSFS_PSPRESENT:
+	case ASYSFS_PSCAPACITY:
+	case ASYSFS_PSSTATUS:
+	case ASYSFS_TZTYPE:
+	case ASYSFS_TZTEMP:
+		return (aprocfs_devfill(td, key, sb));
 	case APROCFS_UPTIME:
 	case APROCFS_SYSSTAT:
 	case APROCFS_MEMINFO:
@@ -335,7 +358,7 @@ aprocfs_do_netlink(struct thread *td, const struct aprocfs_key *key,
 
 	CURVNET_SET(TD_TO_VNET(td));
 	NET_EPOCH_ENTER(et);
-	ifp = ifnet_byindex(key->ak_ifindex);
+	ifp = ifnet_byindex(key->ak_id);
 	if (ifp != NULL)
 		strlcpy(ifname, if_name(ifp), sizeof(ifname));
 	NET_EPOCH_EXIT(et);

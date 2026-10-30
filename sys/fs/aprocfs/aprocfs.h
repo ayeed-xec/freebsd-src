@@ -37,9 +37,9 @@ MALLOC_DECLARE(M_APROCFS);
 
 /*
  * Node types.  The vnode of a node is identified by its key: the type, the
- * process, the thread, the descriptor, the flags and the interface.  No
- * other state is kept; each operation looks the process or the interface
- * up again.  The asysfs nodes use the same code.
+ * process, the thread, the descriptor, the flags and the interface or the
+ * device.  No other state is kept; each operation looks the process or the
+ * device up again.  The asysfs nodes use the same code.
  */
 enum aprocfs_type {
 	APROCFS_NONE = 0,
@@ -108,11 +108,48 @@ enum aprocfs_type {
 	ASYSFS_VIRTNET,		/* /devices/virtual/net */
 	ASYSFS_NETDEV,		/* /devices/virtual/net/<if> */
 	ASYSFS_NETADDR,		/* /devices/virtual/net/<if>/address */
+	ASYSFS_BUS,		/* /bus */
+	ASYSFS_PCIBUS,		/* /bus/pci */
+	ASYSFS_PCIDEVS,		/* /bus/pci/devices */
+	ASYSFS_PCIDEV,		/* /bus/pci/devices/<slot> */
+	ASYSFS_PCIUEVENT,	/* <slot>/uevent */
+	ASYSFS_PCIVENDOR,	/* <slot>/vendor */
+	ASYSFS_PCIDEVICE,	/* <slot>/device */
+	ASYSFS_PCICLASS,	/* <slot>/class */
+	ASYSFS_PCISUBVENDOR,	/* <slot>/subsystem_vendor */
+	ASYSFS_PCISUBDEVICE,	/* <slot>/subsystem_device */
+	ASYSFS_PCIREVISION,	/* <slot>/revision */
+	ASYSFS_PCICONFIG,	/* <slot>/config */
+	ASYSFS_USBBUS,		/* /bus/usb */
+	ASYSFS_USBDEVS,		/* /bus/usb/devices */
+	ASYSFS_USBDEV,		/* /bus/usb/devices/<dev> */
+	ASYSFS_USBUEVENT,	/* <dev>/uevent */
+	ASYSFS_USBIDVENDOR,	/* <dev>/idVendor */
+	ASYSFS_USBIDPRODUCT,	/* <dev>/idProduct */
+	ASYSFS_USBBUSNUM,	/* <dev>/busnum */
+	ASYSFS_USBDEVNUM,	/* <dev>/devnum */
+	ASYSFS_USBMANUFACTURER,	/* <dev>/manufacturer */
+	ASYSFS_USBPRODUCT,	/* <dev>/product */
+	ASYSFS_POWER,		/* /class/power_supply */
+	ASYSFS_SUPPLY,		/* /class/power_supply/{AC,BAT0} */
+	ASYSFS_PSTYPE,		/* <supply>/type */
+	ASYSFS_PSONLINE,	/* AC/online */
+	ASYSFS_PSPRESENT,	/* BAT0/present */
+	ASYSFS_PSCAPACITY,	/* BAT0/capacity */
+	ASYSFS_PSSTATUS,	/* BAT0/status */
+	ASYSFS_THERMAL,		/* /class/thermal */
+	ASYSFS_TZONE,		/* /class/thermal/thermal_zone<n> */
+	ASYSFS_TZTYPE,		/* thermal_zone<n>/type */
+	ASYSFS_TZTEMP,		/* thermal_zone<n>/temp */
 	APROCFS_NTYPES
 };
 
 /* The asysfs nodes come after the aprocfs nodes. */
 #define	APROCFS_ASYSFS(key)	((key)->ak_type >= ASYSFS_ROOT)
+
+/* ak_id of a power supply. */
+#define	ASYSFS_SUPPLY_AC	0
+#define	ASYSFS_SUPPLY_BAT	1
 
 /* ak_flags */
 #define	APROCFS_KF_TASK	0x0001	/* below task/<tid> */
@@ -124,7 +161,7 @@ struct aprocfs_key {
 	lwpid_t			ak_tid;		/* 0 for the process view */
 	int			ak_fd;		/* fd/<n> only */
 	int			ak_flags;
-	u_int			ak_ifindex;	/* an interface (asysfs) */
+	u_int			ak_id;		/* an interface or a device */
 };
 
 struct aprocfs_node {
@@ -136,6 +173,19 @@ struct aprocfs_node {
 extern struct vop_vector aprocfs_vnodeops;
 extern struct vop_vector asysfs_vnodeops;
 
+/*
+ * The walk of a device directory calls this for each entry, perhaps with a
+ * mutex held, so it must not sleep.  It returns false to stop the walk.
+ */
+typedef bool	aprocfs_walk_t(void *arg, const char *name,
+	    const struct aprocfs_key *key);
+
+int	aprocfs_devfill(struct thread *td, const struct aprocfs_key *key,
+	    struct sbuf *sb);
+int	aprocfs_devlookup(struct thread *td, const struct aprocfs_key *dkey,
+	    const char *name, size_t len, struct aprocfs_key *key);
+int	aprocfs_devwalk(struct thread *td, const struct aprocfs_key *dkey,
+	    aprocfs_walk_t *fn, void *arg);
 int	aprocfs_fd_anon(struct thread *td, struct proc *p, int fd,
 	    bool *anonp, struct vnode **vpp);
 int	aprocfs_fill(struct thread *td, const struct aprocfs_key *key,

@@ -167,3 +167,5 @@ static moduledata_t asysfs_mod = {
 DECLARE_MODULE(asysfs, asysfs_mod, SI_SUB_VFS, SI_ORDER_MIDDLE);
 /* Version 1 was a pseudofs(9) module of its own. */
 MODULE_VERSION(asysfs, 2);
+MODULE_DEPEND(asysfs, pci, 1, 1, 1);
+MODULE_DEPEND(asysfs, usb, 1, 1, 1);
