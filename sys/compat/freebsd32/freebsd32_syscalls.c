@@ -617,4 +617,12 @@ const char *freebsd32_syscallnames[] = {
 	"#609",			/* 609 = reserved for local use */
 	"epoll_ctl",			/* 610 = epoll_ctl */
 	"freebsd32_epoll_pwait2",			/* 611 = freebsd32_epoll_pwait2 */
+	"extattr_get_at",			/* 612 = extattr_get_at */
+	"extattr_set_at",			/* 613 = extattr_set_at */
+	"extattr_list_at",			/* 614 = extattr_list_at */
+	"ioprio_get",			/* 615 = ioprio_get */
+	"ioprio_set",			/* 616 = ioprio_set */
+	"sched_setattr",			/* 617 = sched_setattr */
+	"sched_getattr",			/* 618 = sched_getattr */
+	"pivot_root",			/* 619 = pivot_root */
 };
