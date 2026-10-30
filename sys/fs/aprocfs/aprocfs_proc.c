@@ -229,6 +229,17 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_mounts(td, key, sb));
 	case APROCFS_FDINFO:
 		return (aprocfs_do_fdinfo(td, key, sb));
+	case APROCFS_NETDEVSTAT:
+	case APROCFS_IFINET6:
+	case APROCFS_ROUTE:
+	case APROCFS_TCP:
+	case APROCFS_TCP6:
+	case APROCFS_UDP:
+	case APROCFS_UDP6:
+	case APROCFS_RAW:
+	case APROCFS_RAW6:
+	case ASYSFS_NETADDR:
+		return (aprocfs_netfill(td, key, sb));
 	case APROCFS_UPTIME:
 	case APROCFS_SYSSTAT:
 	case APROCFS_MEMINFO:

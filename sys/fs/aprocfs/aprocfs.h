@@ -85,6 +85,15 @@ enum aprocfs_type {
 	APROCFS_CWD,		/* cwd */
 	APROCFS_FDINFODIR,	/* fdinfo */
 	APROCFS_FDINFO,		/* fdinfo/<n> */
+	APROCFS_NETDEVSTAT,	/* /net/dev */
+	APROCFS_IFINET6,	/* /net/if_inet6 */
+	APROCFS_ROUTE,		/* /net/route */
+	APROCFS_TCP,		/* /net/tcp */
+	APROCFS_TCP6,		/* /net/tcp6 */
+	APROCFS_UDP,		/* /net/udp */
+	APROCFS_UDP6,		/* /net/udp6 */
+	APROCFS_RAW,		/* /net/raw */
+	APROCFS_RAW6,		/* /net/raw6 */
 	ASYSFS_ROOT,		/* asysfs / */
 	ASYSFS_CLASS,		/* /class */
 	ASYSFS_CLASSNET,	/* /class/net */
@@ -98,6 +107,7 @@ enum aprocfs_type {
 	ASYSFS_VIRTUAL,		/* /devices/virtual */
 	ASYSFS_VIRTNET,		/* /devices/virtual/net */
 	ASYSFS_NETDEV,		/* /devices/virtual/net/<if> */
+	ASYSFS_NETADDR,		/* /devices/virtual/net/<if>/address */
 	APROCFS_NTYPES
 };
 
@@ -135,6 +145,8 @@ int	aprocfs_getproc(struct thread *td, const struct aprocfs_key *key,
 int	aprocfs_ifindex(struct thread *td, const char *name, size_t len,
 	    u_int *idxp);
 int	aprocfs_link(struct thread *td, const struct aprocfs_key *key,
+	    struct sbuf *sb);
+int	aprocfs_netfill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
 int	aprocfs_sysfill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);

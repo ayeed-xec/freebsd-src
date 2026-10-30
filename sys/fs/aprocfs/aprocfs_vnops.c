@@ -102,6 +102,15 @@ static const struct aprocfs_ent aprocfs_root_ents[] = {
 };
 
 static const struct aprocfs_ent aprocfs_net_ents[] = {
+	{ "dev",	APROCFS_NETDEVSTAT },
+	{ "if_inet6",	APROCFS_IFINET6 },
+	{ "raw",	APROCFS_RAW },
+	{ "raw6",	APROCFS_RAW6 },
+	{ "route",	APROCFS_ROUTE },
+	{ "tcp",	APROCFS_TCP },
+	{ "tcp6",	APROCFS_TCP6 },
+	{ "udp",	APROCFS_UDP },
+	{ "udp6",	APROCFS_UDP6 },
 	{ "unix",	APROCFS_NETUNIX },
 	{ NULL,		APROCFS_NONE }
 };
@@ -178,6 +187,12 @@ static const struct aprocfs_ent asysfs_cpu_ents[] = {
 
 static const struct aprocfs_ent asysfs_virtual_ents[] = {
 	{ "net",	ASYSFS_VIRTNET },
+	{ NULL,		APROCFS_NONE }
+};
+
+/* An interface directory: the files that ifconfig reads. */
+static const struct aprocfs_ent asysfs_netdev_ents[] = {
+	{ "address",	ASYSFS_NETADDR },
 	{ NULL,		APROCFS_NONE }
 };
 
@@ -358,6 +373,8 @@ aprocfs_ents(const struct aprocfs_key *key)
 		return (asysfs_cpu_ents);
 	case ASYSFS_VIRTUAL:
 		return (asysfs_virtual_ents);
+	case ASYSFS_NETDEV:
+		return (asysfs_netdev_ents);
 	default:
 		return (NULL);
 	}
@@ -529,6 +546,7 @@ aprocfs_child(struct thread *td, const struct aprocfs_key *dkey,
 			key->ak_pid = dkey->ak_pid;
 			key->ak_tid = dkey->ak_tid;
 			key->ak_flags = dkey->ak_flags & APROCFS_KF_TASK;
+			key->ak_ifindex = dkey->ak_ifindex;
 			return (0);
 		}
 	}
@@ -993,6 +1011,7 @@ aprocfs_readdir_fill(struct thread *td, const struct aprocfs_key *key,
 		ckey.ak_type = ae->ae_type;
 		ckey.ak_pid = key->ak_pid;
 		ckey.ak_tid = key->ak_tid;
+		ckey.ak_ifindex = key->ak_ifindex;
 		if (!aprocfs_dirent(dc, ae->ae_name,
 		    IFTODT(VTTOIF(aprocfs_vtype(&ckey))),
 		    aprocfs_fileid(&ckey)))

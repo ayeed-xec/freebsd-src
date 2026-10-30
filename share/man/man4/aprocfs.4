@@ -109,6 +109,49 @@ and a zero address.
 .It Pa mounts
 A symbolic link to
 .Pa self/mounts .
+.It Pa net/dev
+Two header lines, then one line for each network interface of the
+reader's vnet: the name, eight receive counters and eight transmit
+counters, as
+.Xr if_getcounter 9
+gives them;
+.Fx
+has no FIFO, frame, compressed or carrier counter, so those show 0.
+.It Pa net/if_inet6
+One line for each IPv6 address of the reader's vnet: the address in
+hexadecimal, the interface index, the prefix length, the scope
+.Pq 0 global, 10 host, 20 link, 40 site ,
+the flags
+.Pq 80 for an address that autoconfiguration did not make
+and the interface name.
+A jail without a vnet sees only its own addresses.
+.It Pa net/route
+A header line, then one line for each IPv4 route of the reader's FIB:
+the interface, the destination, the gateway, the flags
+.Pq 1 up, 2 gateway, 4 host ,
+zeros, the mask and zeros.
+The addresses are hexadecimal numbers of the bytes in memory order, as on
+Linux.
+A jail without a vnet sees only the host routes of its own addresses.
+.It Pa net/tcp , tcp6 , udp , udp6 , raw , raw6
+A header line, then one line for each socket of the
+.Va net.inet.tcp.pcblist ,
+.Va net.inet.udp.pcblist
+or
+.Va net.inet.raw.pcblist
+sysctl of that family: a slot number, the local and remote address and
+port, the state
+.Po
+the TCP states as Linux numbers them, 1 or 7 for UDP, 7 for a raw
+socket
+.Pc ,
+the bytes in the send and receive buffers, zeros, the owner, 0 and the
+file number that
+.Pa fd
+shows; a raw socket shows its protocol as its local port.
+An IPv6 socket with an IPv4 peer shows IPv4-mapped addresses.
+The sysctls run with the credential of the reader, so a jailed reader
+sees only the sockets of its jail.
 .It Pa net/unix
 A header line, then one line for each
 .Ux

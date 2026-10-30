@@ -49,6 +49,9 @@
 #include <sys/utsname.h>
 #include <sys/wait.h>
 
+#include <net/if.h>
+#include <netinet/in.h>
+
 #include <atf-c.h>
 #include <dirent.h>
 #include <errno.h>
@@ -1394,6 +1397,207 @@ ATF_TC_BODY(net_unix, tc)
 	free(buf);
 }
 
+APROCFS_TC(net_dev, "net/dev has the Linux headers and the counters");
+ATF_TC_BODY(net_dev, tc)
+{
+	char *buf, *line;
+	unsigned long long v[16];
+	int i;
+
+	mount_aprocfs();
+	buf = malloc(UNIXBUF);
+	ATF_REQUIRE(buf != NULL);
+	read_node(MNT "/net/dev", buf, UNIXBUF);
+	ATF_CHECK(strncmp(buf, "Inter-|   Receive", 17) == 0);
+	line = strstr(buf, "\n face |bytes    packets errs drop fifo frame "
+	    "compressed multicast|bytes    packets errs drop fifo colls "
+	    "carrier compressed\n");
+	ATF_REQUIRE(line != NULL);
+	line = strstr(buf, "   lo0:");
+	ATF_REQUIRE_MSG(line != NULL, "%s", buf);
+	i = sscanf(line + 7, "%llu %llu %llu %llu %llu %llu %llu %llu %llu "
+	    "%llu %llu %llu %llu %llu %llu %llu", &v[0], &v[1], &v[2], &v[3],
+	    &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10], &v[11], &v[12],
+	    &v[13], &v[14], &v[15]);
+	ATF_CHECK_EQ(16, i);
+	free(buf);
+}
+
+/*
+ * Find the line of net/<file> whose inode column is the file number of
+ * socket s; return the fields up to the inode.
+ */
+static bool
+inet_line(const char *file, int s, char *laddr, char *raddr, u_int *st,
+    u_int *uid)
+{
+	char *buf, path[64], *line;
+	struct stat sb;
+	unsigned long ino;
+	bool found;
+
+	ATF_REQUIRE_EQ(0, fstat(s, &sb));
+	ATF_REQUIRE(sb.st_ino != 0);
+	buf = malloc(UNIXBUF);
+	ATF_REQUIRE(buf != NULL);
+	snprintf(path, sizeof(path), MNT "/net/%s", file);
+	read_node(path, buf, UNIXBUF);
+	found = false;
+	line = strchr(buf, '\n');
+	ATF_REQUIRE(line != NULL);
+	for (line++; *line != '\0'; line = strchr(line, '\n') + 1) {
+		ATF_REQUIRE_MSG(sscanf(line,
+		    " %*d: %63s %63s %x %*s %*s %*s %u %*d %lu", laddr, raddr,
+		    st, uid, &ino) == 5, "%.80s", line);
+		if (ino == sb.st_ino) {
+			found = true;
+			break;
+		}
+		ATF_REQUIRE(strchr(line, '\n') != NULL);
+	}
+	free(buf);
+	return (found);
+}
+
+APROCFS_TC(net_tcp, "net/tcp and tcp6 show the sockets as Linux does");
+ATF_TC_BODY(net_tcp, tc)
+{
+	char laddr[64], link[64], path[64], raddr[64], want[64];
+	struct sockaddr_in6 sin6;
+	struct sockaddr_in sin;
+	struct stat sb;
+	socklen_t len;
+	ssize_t n;
+	u_int st, uid;
+	int c6, off, s, s6;
+
+	mount_aprocfs();
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	ATF_REQUIRE(s >= 0);
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	ATF_REQUIRE_EQ(0, bind(s, (struct sockaddr *)&sin, sizeof(sin)));
+	ATF_REQUIRE_EQ(0, listen(s, 5));
+	len = sizeof(sin);
+	ATF_REQUIRE_EQ(0, getsockname(s, (struct sockaddr *)&sin, &len));
+	ATF_REQUIRE(inet_line("tcp", s, laddr, raddr, &st, &uid));
+	snprintf(want, sizeof(want), "0100007F:%04X", ntohs(sin.sin_port));
+	ATF_CHECK_STREQ(want, laddr);
+	ATF_CHECK_STREQ("00000000:0000", raddr);
+	ATF_CHECK_EQ(0x0a, st);
+	ATF_CHECK_EQ(geteuid(), uid);
+	/* fd/<n> shows the same number. */
+	ATF_REQUIRE_EQ(0, fstat(s, &sb));
+	snprintf(path, sizeof(path), MNT "/self/fd/%d", s);
+	n = readlink(path, link, sizeof(link) - 1);
+	ATF_REQUIRE(n > 0);
+	link[n] = '\0';
+	snprintf(want, sizeof(want), "socket:[%ju]", (uintmax_t)sb.st_ino);
+	ATF_CHECK_STREQ(want, link);
+
+	s6 = socket(AF_INET6, SOCK_STREAM, 0);
+	ATF_REQUIRE(s6 >= 0);
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_len = sizeof(sin6);
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_addr = in6addr_loopback;
+	ATF_REQUIRE_EQ(0, bind(s6, (struct sockaddr *)&sin6, sizeof(sin6)));
+	ATF_REQUIRE_EQ(0, listen(s6, 5));
+	len = sizeof(sin6);
+	ATF_REQUIRE_EQ(0, getsockname(s6, (struct sockaddr *)&sin6, &len));
+	ATF_CHECK(!inet_line("tcp", s6, laddr, raddr, &st, &uid));
+	ATF_REQUIRE(inet_line("tcp6", s6, laddr, raddr, &st, &uid));
+	snprintf(want, sizeof(want),
+	    "00000000000000000000000001000000:%04X", ntohs(sin6.sin6_port));
+	ATF_CHECK_STREQ(want, laddr);
+	ATF_CHECK_EQ(0x0a, st);
+
+	/* An IPv6 socket with an IPv4 peer shows mapped addresses. */
+	c6 = socket(AF_INET6, SOCK_STREAM, 0);
+	ATF_REQUIRE(c6 >= 0);
+	off = 0;
+	ATF_REQUIRE_EQ(0, setsockopt(c6, IPPROTO_IPV6, IPV6_V6ONLY, &off,
+	    sizeof(off)));
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_len = sizeof(sin6);
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_port = sin.sin_port;
+	sin6.sin6_addr.s6_addr[10] = 0xff;
+	sin6.sin6_addr.s6_addr[11] = 0xff;
+	memcpy(&sin6.sin6_addr.s6_addr[12], &sin.sin_addr, 4);
+	ATF_REQUIRE_EQ(0, connect(c6, (struct sockaddr *)&sin6,
+	    sizeof(sin6)));
+	ATF_REQUIRE(inet_line("tcp6", c6, laddr, raddr, &st, &uid));
+	ATF_CHECK_MSG(strncmp(laddr, "0000000000000000FFFF00000100007F:",
+	    33) == 0, "%s", laddr);
+	snprintf(want, sizeof(want), "0000000000000000FFFF00000100007F:%04X",
+	    ntohs(sin.sin_port));
+	ATF_CHECK_STREQ(want, raddr);
+	ATF_CHECK_EQ(0x01, st);
+	close(c6);
+	close(s6);
+	close(s);
+}
+
+APROCFS_TC(net_udp, "net/udp shows a bound socket and a connected one");
+ATF_TC_BODY(net_udp, tc)
+{
+	char laddr[64], raddr[64], want[64];
+	struct sockaddr_in sin;
+	socklen_t len;
+	u_int st, uid;
+	int s;
+
+	mount_aprocfs();
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	ATF_REQUIRE(s >= 0);
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	ATF_REQUIRE_EQ(0, bind(s, (struct sockaddr *)&sin, sizeof(sin)));
+	len = sizeof(sin);
+	ATF_REQUIRE_EQ(0, getsockname(s, (struct sockaddr *)&sin, &len));
+	ATF_REQUIRE(inet_line("udp", s, laddr, raddr, &st, &uid));
+	snprintf(want, sizeof(want), "0100007F:%04X", ntohs(sin.sin_port));
+	ATF_CHECK_STREQ(want, laddr);
+	ATF_CHECK_EQ(7, st);
+	/* Connected to itself. */
+	ATF_REQUIRE_EQ(0, connect(s, (struct sockaddr *)&sin, sizeof(sin)));
+	ATF_REQUIRE(inet_line("udp", s, laddr, raddr, &st, &uid));
+	ATF_CHECK_STREQ(want, raddr);
+	ATF_CHECK_EQ(1, st);
+	close(s);
+}
+
+APROCFS_TC(net_route, "net/route has the IPv4 routes of the FIB");
+ATF_TC_BODY(net_route, tc)
+{
+	char buf[16384];
+
+	mount_aprocfs();
+	read_node(MNT "/net/route", buf, sizeof(buf));
+	ATF_CHECK(strncmp(buf, "Iface\tDestination\tGateway \tFlags\tRefCnt\t"
+	    "Use\tMetric\tMask\t\tMTU\tWindow\tIRTT\n", 59) == 0);
+	/* The host route of the loopback address: up and host. */
+	ATF_CHECK_MSG(strstr(buf, "\nlo0\t0100007F\t00000000\t0005\t") != NULL,
+	    "%s", buf);
+}
+
+APROCFS_TC(if_inet6, "net/if_inet6 lists the IPv6 addresses");
+ATF_TC_BODY(if_inet6, tc)
+{
+	char buf[16384], want[96];
+
+	mount_aprocfs();
+	read_node(MNT "/net/if_inet6", buf, sizeof(buf));
+	snprintf(want, sizeof(want), "00000000000000000000000000000001 %02x "
+	    "80 10 80      lo0\n", if_nametoindex("lo0"));
+	ATF_CHECK_MSG(strstr(buf, want) != NULL, "%s", buf);
+}
+
 APROCFS_TC(mounts, "mounts lists the mounts as proc_mounts(5) does");
 ATF_TC_BODY(mounts, tc)
 {
@@ -1624,6 +1828,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fd_follow_other);
 	ATF_TP_ADD_TC(tp, blksize);
 	ATF_TP_ADD_TC(tp, net_unix);
+	ATF_TP_ADD_TC(tp, net_dev);
+	ATF_TP_ADD_TC(tp, net_tcp);
+	ATF_TP_ADD_TC(tp, net_udp);
+	ATF_TP_ADD_TC(tp, net_route);
+	ATF_TP_ADD_TC(tp, if_inet6);
 	ATF_TP_ADD_TC(tp, mounts);
 	ATF_TP_ADD_TC(tp, fsync);
 	ATF_TP_ADD_TC(tp, readonly);

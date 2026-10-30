@@ -46,6 +46,7 @@
 
 #include <net/if.h>
 #include <net/if_dl.h>
+#include <net/if_types.h>
 
 #include <atf-c.h>
 #include <dirent.h>
@@ -260,6 +261,7 @@ ASYSFS_TC(readonly, "The nodes cannot be written");
 ASYSFS_TC(fsync, "fsync(2) and fdatasync(2) give 0, as on Linux sysfs");
 ASYSFS_TC(blksize, "Each node has st_blksize of a page, as Linux sysfs");
 ASYSFS_TC(class_net, "class/net has a link for each interface");
+ASYSFS_TC(class_net_address, "address has the link address of an interface");
 ASYSFS_TC(unload_busy, "The module does not unload while mounted");
 
 ATF_TC_BODY(cpu_online, tc)
@@ -348,6 +350,36 @@ ATF_TC_BODY(class_net, tc)
 	ATF_CHECK(iflist_has(&links, "lo0"));
 	ATF_CHECK_MSG(iflist_equal(&want, &links),
 	    "%d interfaces, %d links", want.count, links.count);
+}
+
+ATF_TC_BODY(class_net_address, tc)
+{
+	char buf[128], path[128], want[128];
+	struct ifaddrs *ifa, *ifap;
+	struct sockaddr_dl *sdl;
+	int i, n;
+
+	mount_asysfs();
+	ATF_REQUIRE_EQ(0, getifaddrs(&ifap));
+	for (ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+		if (ifa->ifa_addr == NULL ||
+		    ifa->ifa_addr->sa_family != AF_LINK)
+			continue;
+		sdl = (struct sockaddr_dl *)ifa->ifa_addr;
+		/* Linux gives the loopback interface six zero bytes. */
+		if (sdl->sdl_alen == 0 && sdl->sdl_type == IFT_LOOP)
+			strlcpy(want, "00:00:00:00:00:00", sizeof(want));
+		else
+			want[0] = '\0';
+		for (i = 0, n = 0; i < sdl->sdl_alen; i++)
+			n += snprintf(want + n, sizeof(want) - n,
+			    i == 0 ? "%02x" : ":%02x", (u_char)LLADDR(sdl)[i]);
+		strlcat(want, "\n", sizeof(want));
+		snprintf(path, sizeof(path), NET "/%s/address", ifa->ifa_name);
+		read_node(path, buf, sizeof(buf));
+		ATF_CHECK_STREQ_MSG(want, buf, "%s", ifa->ifa_name);
+	}
+	freeifaddrs(ifap);
 }
 
 ATF_TC_BODY(unload_busy, tc)
@@ -476,6 +508,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fsync);
 	ATF_TP_ADD_TC(tp, blksize);
 	ATF_TP_ADD_TC(tp, class_net);
+	ATF_TP_ADD_TC(tp, class_net_address);
 	ATF_TP_ADD_TC(tp, class_net_vnet);
 	ATF_TP_ADD_TC(tp, unload_busy);
 	return (atf_no_error());
