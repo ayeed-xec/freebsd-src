@@ -1702,6 +1702,24 @@ test_socket_check_connect(struct ucred *cred, struct socket *so,
 	return (0);
 }
 
+COUNTER_DECL(socket_check_connectto);
+static int
+test_socket_check_connectto(struct ucred *cred, struct socket *so,
+    struct label *solabel, struct socket *so2, struct label *so2label)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	SOCK_LOCK(so);
+	LABEL_CHECK(solabel, MAGIC_SOCKET);
+	SOCK_UNLOCK(so);
+	SOCK_LOCK(so2);
+	LABEL_CHECK(so2label, MAGIC_SOCKET);
+	SOCK_UNLOCK(so2);
+	COUNTER_INC(socket_check_connectto);
+
+	return (0);
+}
+
 COUNTER_DECL(socket_check_deliver);
 static int
 test_socket_check_deliver(struct socket *so, struct label *solabel,
@@ -1789,6 +1807,24 @@ test_socket_check_send(struct ucred *cred, struct socket *so,
 	LABEL_CHECK(solabel, MAGIC_SOCKET);
 	SOCK_UNLOCK(so);
 	COUNTER_INC(socket_check_send);
+
+	return (0);
+}
+
+COUNTER_DECL(socket_check_sendto);
+static int
+test_socket_check_sendto(struct ucred *cred, struct socket *so,
+    struct label *solabel, struct socket *so2, struct label *so2label)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	SOCK_LOCK(so);
+	LABEL_CHECK(solabel, MAGIC_SOCKET);
+	SOCK_UNLOCK(so);
+	SOCK_LOCK(so2);
+	LABEL_CHECK(so2label, MAGIC_SOCKET);
+	SOCK_UNLOCK(so2);
+	COUNTER_INC(socket_check_sendto);
 
 	return (0);
 }
@@ -3218,12 +3254,14 @@ static struct mac_policy_ops test_ops =
 	.mpo_socket_check_accept = test_socket_check_accept,
 	.mpo_socket_check_bind = test_socket_check_bind,
 	.mpo_socket_check_connect = test_socket_check_connect,
+	.mpo_socket_check_connectto = test_socket_check_connectto,
 	.mpo_socket_check_deliver = test_socket_check_deliver,
 	.mpo_socket_check_listen = test_socket_check_listen,
 	.mpo_socket_check_poll = test_socket_check_poll,
 	.mpo_socket_check_receive = test_socket_check_receive,
 	.mpo_socket_check_relabel = test_socket_check_relabel,
 	.mpo_socket_check_send = test_socket_check_send,
+	.mpo_socket_check_sendto = test_socket_check_sendto,
 	.mpo_socket_check_stat = test_socket_check_stat,
 	.mpo_socket_check_visible = test_socket_check_visible,
 	.mpo_socket_copy_label = test_socket_copy_label,

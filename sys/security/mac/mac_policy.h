@@ -429,6 +429,19 @@ typedef int	(*mpo_socket_check_bind_t)(struct ucred *cred,
 typedef int	(*mpo_socket_check_connect_t)(struct ucred *cred,
 		    struct socket *so, struct label *solabel,
 		    struct sockaddr *sa);
+/*
+ * unix(4) checks of a socket against the socket it connects to or sends
+ * to: socket_check_connectto at connect(2), with the listener of a stream
+ * socket or the receiver of a datagram socket, and socket_check_sendto at
+ * each datagram send.  The framework holds no socket lock.  A policy whose
+ * socket labels can change takes the lock of each socket whose label it
+ * reads, one at a time.  For connectto the caller holds the vnode lock of
+ * the socket file and its pool mutex; for sendto it holds the send I/O
+ * lock of so and the PCB locks of both sockets.  Neither hook may sleep.
+ */
+typedef int	(*mpo_socket_check_connectto_t)(struct ucred *cred,
+		    struct socket *so, struct label *solabel,
+		    struct socket *so2, struct label *so2label);
 typedef int	(*mpo_socket_check_create_t)(struct ucred *cred, int domain,
 		    int type, int protocol);
 typedef int	(*mpo_socket_check_deliver_t)(struct socket *so,
@@ -445,6 +458,9 @@ typedef int	(*mpo_socket_check_relabel_t)(struct ucred *cred,
 		    struct label *newlabel);
 typedef int	(*mpo_socket_check_send_t)(struct ucred *cred,
 		    struct socket *so, struct label *solabel);
+typedef int	(*mpo_socket_check_sendto_t)(struct ucred *cred,
+		    struct socket *so, struct label *solabel,
+		    struct socket *so2, struct label *so2label);
 typedef int	(*mpo_socket_check_stat_t)(struct ucred *cred,
 		    struct socket *so, struct label *solabel);
 typedef int	(*mpo_socket_check_visible_t)(struct ucred *cred,
@@ -876,6 +892,7 @@ struct mac_policy_ops {
 	mpo_socket_check_accept_t		mpo_socket_check_accept;
 	mpo_socket_check_bind_t			mpo_socket_check_bind;
 	mpo_socket_check_connect_t		mpo_socket_check_connect;
+	mpo_socket_check_connectto_t		mpo_socket_check_connectto;
 	mpo_socket_check_create_t		mpo_socket_check_create;
 	mpo_socket_check_deliver_t		mpo_socket_check_deliver;
 	mpo_socket_check_listen_t		mpo_socket_check_listen;
@@ -883,6 +900,7 @@ struct mac_policy_ops {
 	mpo_socket_check_receive_t		mpo_socket_check_receive;
 	mpo_socket_check_relabel_t		mpo_socket_check_relabel;
 	mpo_socket_check_send_t			mpo_socket_check_send;
+	mpo_socket_check_sendto_t		mpo_socket_check_sendto;
 	mpo_socket_check_stat_t			mpo_socket_check_stat;
 	mpo_socket_check_visible_t		mpo_socket_check_visible;
 	mpo_socket_copy_label_t			mpo_socket_copy_label;

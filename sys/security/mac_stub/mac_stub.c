@@ -934,6 +934,14 @@ stub_socket_check_connect(struct ucred *cred, struct socket *so,
 }
 
 static int
+stub_socket_check_connectto(struct ucred *cred, struct socket *so,
+    struct label *solabel, struct socket *so2, struct label *so2label)
+{
+
+	return (0);
+}
+
+static int
 stub_socket_check_create(struct ucred *cred, int domain, int type, int proto)
 {
 
@@ -1010,6 +1018,14 @@ stub_socket_check_send(struct ucred *cred, struct socket *so,
 	SOCK_LOCK(so);
 	SOCK_UNLOCK(so);
 #endif
+
+	return (0);
+}
+
+static int
+stub_socket_check_sendto(struct ucred *cred, struct socket *so,
+    struct label *solabel, struct socket *so2, struct label *so2label)
+{
 
 	return (0);
 }
@@ -1852,6 +1868,7 @@ static struct mac_policy_ops stub_ops =
 	.mpo_socket_check_accept = stub_socket_check_accept,
 	.mpo_socket_check_bind = stub_socket_check_bind,
 	.mpo_socket_check_connect = stub_socket_check_connect,
+	.mpo_socket_check_connectto = stub_socket_check_connectto,
 	.mpo_socket_check_create = stub_socket_check_create,
 	.mpo_socket_check_deliver = stub_socket_check_deliver,
 	.mpo_socket_check_listen = stub_socket_check_listen,
@@ -1859,6 +1876,7 @@ static struct mac_policy_ops stub_ops =
 	.mpo_socket_check_receive = stub_socket_check_receive,
 	.mpo_socket_check_relabel = stub_socket_check_relabel,
 	.mpo_socket_check_send = stub_socket_check_send,
+	.mpo_socket_check_sendto = stub_socket_check_sendto,
 	.mpo_socket_check_stat = stub_socket_check_stat,
 	.mpo_socket_check_visible = stub_socket_check_visible,
 	.mpo_socket_copy_label = stub_copy_label,

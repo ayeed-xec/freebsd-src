@@ -397,6 +397,8 @@ int	mac_socket_check_bind(struct ucred *cred, struct socket *so,
 	    struct sockaddr *sa);
 int	mac_socket_check_connect(struct ucred *cred, struct socket *so,
 	    struct sockaddr *sa);
+int	mac_socket_check_connectto(struct ucred *cred, struct socket *so,
+	    struct socket *so2);
 int	mac_socket_check_create(struct ucred *cred, int domain, int type,
 	    int proto);
 int	mac_socket_check_deliver(struct socket *so, struct mbuf *m);
@@ -404,6 +406,8 @@ int	mac_socket_check_listen(struct ucred *cred, struct socket *so);
 int	mac_socket_check_poll(struct ucred *cred, struct socket *so);
 int	mac_socket_check_receive(struct ucred *cred, struct socket *so);
 int	mac_socket_check_send(struct ucred *cred, struct socket *so);
+int	mac_socket_check_sendto(struct ucred *cred, struct socket *so,
+	    struct socket *so2);
 int	mac_socket_check_stat(struct ucred *cred, struct socket *so);
 int	mac_socket_check_visible(struct ucred *cred, struct socket *so);
 void	mac_socket_create_mbuf(struct socket *so, struct mbuf *m);
