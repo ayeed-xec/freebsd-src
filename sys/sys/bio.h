@@ -135,6 +135,7 @@ struct bio {
 	/* XXX: these go away when bio chaining is introduced */
 	daddr_t bio_pblkno;               /* physical block number */
 	struct kexterr bio_exterr;
+	uint16_t bio_ioprio;		/* I/O priority, ioprio_set(2) */
 };
 
 /* Errno for BIO_ERROR. */

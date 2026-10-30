@@ -3507,5 +3507,18 @@
 		    size_t nbytes
 		);
 	}
+615	AUE_NULL	STD|CAPENABLED {
+		int ioprio_get(
+		    int which,
+		    int who
+		);
+	}
+616	AUE_NULL	STD|CAPENABLED {
+		int ioprio_set(
+		    int which,
+		    int who,
+		    int ioprio
+		);
+	}
 
 ; vim: syntax=off

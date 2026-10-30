@@ -335,6 +335,7 @@ struct thread {
 	u_char		td_user_pri;	/* (t) User pri from estcpu and nice. */
 	u_char		td_base_user_pri; /* (t) Base user pri */
 	signed char	td_nice;	/* (c + t) Thread "nice" value. */
+	u_short		td_ioprio;	/* (c) I/O priority, ioprio_set(2). */
 	uintptr_t	td_rb_list;	/* (k) Robust list head. */
 	uintptr_t	td_rbp_list;	/* (k) Robust priv list head. */
 	uintptr_t	td_rb_inact;	/* (k) Current in-action mutex loc. */
