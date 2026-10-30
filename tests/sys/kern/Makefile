@@ -33,6 +33,7 @@ ATF_TESTS_C+=	ktls_test
 .endif
 ATF_TESTS_C+=	ktrace_test
 ATF_TESTS_C+=	listener_wakeup
+ATF_TESTS_C+=	mknod_test
 ATF_TESTS_C+=	module_test
 ATF_TESTS_C+=	pdrfork
 ATF_TESTS_C+=	pdwait
@@ -120,6 +121,7 @@ LIBADD.kcov+=				pthread
 CFLAGS.ktls_test+=			-DOPENSSL_API_COMPAT=0x10100000L
 LIBADD.ktls_test+=			crypto util
 LIBADD.listener_wakeup+=		pthread
+LIBADD.mknod_test+=			util
 LIBADD.prio_thread_test+=		pthread
 LIBADD.procdesc+=			pthread
 LIBADD.sched_tid_test+=			pthread
