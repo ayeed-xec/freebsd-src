@@ -36,6 +36,7 @@
 #include <net/if_var.h>
 
 #include "if_medium.h"
+#include <sys/rfkill.h>
 #include "wtap_hal/hal.h"
 
 /*
@@ -628,6 +629,28 @@ wtap_node_free(struct ieee80211_node *ni)
 	sc->sc_node_free(ni);
 }
 
+SYSCTL_NODE(_dev, OID_AUTO, wtap, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "wtap(4) radios");
+
+/*
+ * The hard radio switch of rfkill(4).  wtap has no radio button, so the
+ * tests set the hard state here.
+ */
+static int
+wtap_sysctl_rfkill_hard(SYSCTL_HANDLER_ARGS)
+{
+	struct wtap_softc *sc = arg1;
+	int error, hard;
+
+	hard = sc->sc_rfkill_hard;
+	error = sysctl_handle_int(oidp, &hard, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	sc->sc_rfkill_hard = hard != 0;
+	rfkill_set_hw_state(sc->sc_ic.ic_rfkill, sc->sc_rfkill_hard);
+	return (0);
+}
+
 int32_t
 wtap_attach(struct wtap_softc *sc, const uint8_t *macaddr)
 {
@@ -662,6 +685,14 @@ wtap_attach(struct wtap_softc *sc, const uint8_t *macaddr)
 
 	IEEE80211_ADDR_COPY(ic->ic_macaddr, macaddr);
 	ieee80211_ifattach(ic);
+
+	sysctl_ctx_init(&sc->sc_sysctl);
+	SYSCTL_ADD_PROC(&sc->sc_sysctl,
+	    SYSCTL_CHILDREN(SYSCTL_ADD_NODE(&sc->sc_sysctl,
+	    SYSCTL_STATIC_CHILDREN(_dev_wtap), OID_AUTO, sc->name,
+	    CTLFLAG_RD | CTLFLAG_MPSAFE, 0, "wtap radio")), OID_AUTO,
+	    "rfkill_hard", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, sc, 0,
+	    wtap_sysctl_rfkill_hard, "I", "hard radio switch of rfkill(4)");
 
 	/* override default methods */
 	ic->ic_newassoc = wtap_newassoc;
@@ -720,6 +751,7 @@ wtap_detach(struct wtap_softc *sc)
 	struct ieee80211com *ic = &sc->sc_ic;
 
 	DWTAP_PRINTF("%s\n", __func__);
+	sysctl_ctx_free(&sc->sc_sysctl);
 	ieee80211_ageq_drain(&ic->ic_stageq);
 	ieee80211_ifdetach(ic);
 	return 0;

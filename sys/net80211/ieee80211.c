@@ -36,6 +36,7 @@
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
+#include <sys/rfkill.h>
 #include <sys/socket.h>
 #include <sys/sbuf.h>
 #include <sys/stdarg.h>
@@ -306,6 +307,21 @@ SYSCTL_PROC(_net_wlan, OID_AUTO, devices,
     sysctl_ieee80211coms, "A", "names of available 802.11 devices");
 
 /*
+ * A blocked radio (rfkill(4)) stops each vap that runs, and an unblock
+ * starts them again.
+ */
+static void
+ieee80211_rfkill_set_block(void *arg, bool blocked)
+{
+	struct ieee80211com *ic = arg;
+
+	if (blocked)
+		ieee80211_suspend_all(ic);
+	else
+		ieee80211_resume_all(ic);
+}
+
+/*
  * Attach/setup the common net80211 state.  Called by
  * the driver on attach to prior to creating any vap's.
  */
@@ -359,6 +375,9 @@ ieee80211_ifattach(struct ieee80211com *ic)
 	mtx_lock(&ic_list_mtx);
 	LIST_INSERT_HEAD(&ic_head, ic, ic_next);
 	mtx_unlock(&ic_list_mtx);
+
+	ic->ic_rfkill = rfkill_register(RFKILL_TYPE_WLAN, ic->ic_name,
+	    ieee80211_rfkill_set_block, ic);
 }
 
 /*
@@ -380,6 +399,9 @@ ieee80211_ifdetach(struct ieee80211com *ic)
 	 */
 	if (ic->ic_tq == NULL)
 		return;
+
+	rfkill_unregister(ic->ic_rfkill);
+	ic->ic_rfkill = NULL;
 
 	mtx_lock(&ic_list_mtx);
 	LIST_REMOVE(ic, ic_next);
