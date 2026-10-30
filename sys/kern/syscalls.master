@@ -3475,4 +3475,37 @@
 		    _In_opt_ const sigset_t *sigmask
 		);
 	}
+612	AUE_EXTATTR_GET_FD	STD|CAPENABLED {
+		ssize_t extattr_get_at(
+		    int fd,
+		    _In_z_ const char *path,
+		    int flag,
+		    int attrnamespace,
+		    _In_z_ const char *attrname,
+		    _Out_writes_bytes_opt_(nbytes) void *data,
+		    size_t nbytes
+		);
+	}
+613	AUE_EXTATTR_SET_FD	STD|CAPENABLED {
+		ssize_t extattr_set_at(
+		    int fd,
+		    _In_z_ const char *path,
+		    int flag,
+		    int attrnamespace,
+		    _In_z_ const char *attrname,
+		    _In_reads_bytes_(nbytes) const void *data,
+		    size_t nbytes,
+		    int options
+		);
+	}
+614	AUE_EXTATTR_LIST_FD	STD|CAPENABLED {
+		ssize_t extattr_list_at(
+		    int fd,
+		    _In_z_ const char *path,
+		    int flag,
+		    _Out_writes_bytes_opt_(nbytes) void *data,
+		    size_t nbytes
+		);
+	}
+
 ; vim: syntax=off

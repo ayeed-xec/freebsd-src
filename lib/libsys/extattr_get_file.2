@@ -24,19 +24,22 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 11, 2021
+.Dd October 31, 2026
 .Dt EXTATTR 2
 .Os
 .Sh NAME
 .Nm extattr_delete_fd ,
 .Nm extattr_delete_file ,
 .Nm extattr_delete_link ,
+.Nm extattr_get_at ,
 .Nm extattr_get_fd ,
 .Nm extattr_get_file ,
 .Nm extattr_get_link ,
+.Nm extattr_list_at ,
 .Nm extattr_list_fd ,
 .Nm extattr_list_file ,
 .Nm extattr_list_link ,
+.Nm extattr_set_at ,
 .Nm extattr_set_fd ,
 .Nm extattr_set_file ,
 .Nm extattr_set_link
@@ -46,6 +49,7 @@
 .Sh SYNOPSIS
 .In sys/types.h
 .In sys/extattr.h
+.In fcntl.h
 .Ft int
 .Fn extattr_delete_fd "int fd" "int attrnamespace" "const char *attrname"
 .Ft int
@@ -53,17 +57,23 @@
 .Ft int
 .Fn extattr_delete_link "const char *path" "int attrnamespace" "const char *attrname"
 .Ft ssize_t
+.Fn extattr_get_at "int fd" "const char *path" "int flag" "int attrnamespace" "const char *attrname" "void *data" "size_t nbytes"
+.Ft ssize_t
 .Fn extattr_get_fd "int fd" "int attrnamespace" "const char *attrname" "void *data" "size_t nbytes"
 .Ft ssize_t
 .Fn extattr_get_file "const char *path" "int attrnamespace" "const char *attrname" "void *data" "size_t nbytes"
 .Ft ssize_t
 .Fn extattr_get_link "const char *path" "int attrnamespace" "const char *attrname" "void *data" "size_t nbytes"
 .Ft ssize_t
+.Fn extattr_list_at "int fd" "const char *path" "int flag" "void *data" "size_t nbytes"
+.Ft ssize_t
 .Fn extattr_list_fd "int fd" "int attrnamespace" "void *data" "size_t nbytes"
 .Ft ssize_t
 .Fn extattr_list_file "const char *path" "int attrnamespace" "void *data" "size_t nbytes"
 .Ft ssize_t
 .Fn extattr_list_link "const char *path" "int attrnamespace" "void *data" "size_t nbytes"
+.Ft ssize_t
+.Fn extattr_set_at "int fd" "const char *path" "int flag" "int attrnamespace" "const char *attrname" "const void *data" "size_t nbytes" "int options"
 .Ft ssize_t
 .Fn extattr_set_fd "int fd" "int attrnamespace" "const char *attrname" "const void *data" "size_t nbytes"
 .Ft ssize_t
@@ -153,6 +163,71 @@ functions can be used with file descriptors opened with the
 .Dv O_PATH
 flag.
 .Pp
+The
+.Fn extattr_get_at ,
+.Fn extattr_set_at ,
+and
+.Fn extattr_list_at
+system calls name the file as
+.Xr fstatat 2
+does:
+.Fa path
+is relative to the directory
+.Fa fd ,
+or to the current working directory if
+.Fa fd
+is
+.Dv AT_FDCWD .
+The
+.Fa flag
+argument is the bitwise OR of zero or more of:
+.Bl -tag -width AT_SYMLINK_NOFOLLOW
+.It Dv AT_SYMLINK_NOFOLLOW
+If
+.Fa path
+names a symbolic link, use the attributes of the link.
+.It Dv AT_EMPTY_PATH
+If
+.Fa path
+is the empty string, use the file of
+.Fa fd ,
+which can be opened with
+.Dv O_PATH .
+.El
+.Pp
+These calls follow the size rules of the Linux extended attribute calls.
+An
+.Fa nbytes
+of 0 asks for the size of the value or the list; nothing is copied.
+If the value or the list is longer than a non-zero
+.Fa nbytes ,
+the call fails with
+.Er ERANGE
+and copies nothing.
+.Pp
+The
+.Fa options
+argument of
+.Fn extattr_set_at
+is 0, to create or replace the attribute,
+.Dv EXTATTR_CREATE ,
+to fail if the attribute exists, or
+.Dv EXTATTR_REPLACE ,
+to fail if it does not exist.
+The check and the set are atomic.
+.Pp
+The
+.Fn extattr_list_at
+system call returns the names of the
+.Dq user
+namespace and, if the caller has the privilege to use the
+.Dq system
+namespace, the names of that namespace.
+Each name is the namespace string, a period and the attribute name,
+terminated by ASCII 0 (nul).
+A namespace that the file system does not support adds no names.
+The list is at most 65536 bytes long.
+.Pp
 The following arguments are common to all the system calls described here:
 .Bl -tag -width attrnamespace
 .It Fa attrnamespace
@@ -172,12 +247,15 @@ For more information on named extended attributes, please see
 .Xr extattr 9 .
 .Sh RETURN VALUES
 If successful, the
+.Fn extattr_get_at ,
 .Fn extattr_get_fd ,
 .Fn extattr_get_file ,
 .Fn extattr_get_link ,
+.Fn extattr_list_at ,
 .Fn extattr_list_fd ,
 .Fn extattr_list_file ,
 .Fn extattr_list_link ,
+.Fn extattr_set_at ,
 .Fn extattr_set_fd ,
 .Fn extattr_set_file ,
 and
@@ -186,6 +264,13 @@ calls return the number of bytes
 that were read or written from the
 .Fa data ,
 respectively.
+For
+.Fn extattr_get_at
+and
+.Fn extattr_list_at ,
+an
+.Fa nbytes
+of 0 returns the number of bytes available to read.
 If
 .Fa data
 was
@@ -260,7 +345,55 @@ A component of the path name that must exist does not exist.
 Search permission is denied for a component of the path prefix.
 .\" XXX are any missing?
 .El
+.Pp
+The
+.Fn extattr_get_at ,
+.Fn extattr_set_at ,
+and
+.Fn extattr_list_at
+system calls may also fail, in addition to the errors of
+.Xr fstatat 2 ,
+if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+The
+.Fa flag
+or
+.Fa options
+argument has an unknown bit, or
+.Fa options
+has both
+.Dv EXTATTR_CREATE
+and
+.Dv EXTATTR_REPLACE .
+.It Bq Er EINVAL
+The
+.Fa path
+argument is empty,
+.Dv AT_EMPTY_PATH
+is set, and
+.Fa fd
+does not reference a vnode.
+.It Bq Er ERANGE
+The value or the list is longer than a non-zero
+.Fa nbytes .
+.It Bq Er E2BIG
+The list of
+.Fn extattr_list_at
+is longer than 65536 bytes.
+.It Bq Er EEXIST
+The
+.Dv EXTATTR_CREATE
+option is set and the attribute exists.
+.It Bq Er ENOATTR
+The
+.Dv EXTATTR_REPLACE
+option is set and the attribute does not exist.
+.It Bq Er EOPNOTSUPP
+The file system does not support extended attributes.
+.El
 .Sh SEE ALSO
+.Xr fstatat 2 ,
 .Xr extattr 3 ,
 .Xr getextattr 8 ,
 .Xr setextattr 8 ,
@@ -272,6 +405,13 @@ Extended attribute support was developed as part of the
 .Tn TrustedBSD
 Project, and introduced in
 .Fx 5.0 .
+The
+.Fn extattr_get_at ,
+.Fn extattr_set_at ,
+and
+.Fn extattr_list_at
+system calls first appeared in the android-native fork of
+.Fx 15.1 .
 It was developed to support security extensions requiring additional labels
 to be associated with each file or directory.
 .Sh CAVEATS
