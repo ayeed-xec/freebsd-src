@@ -185,6 +185,8 @@
 #include <vm/vm_object.h>
 #include <vm/vnode_pager.h>
 
+#include <security/mac/mac_framework.h>
+
 static int null_bug_bypass = 0;   /* for debugging: enables bypass printf'ing */
 SYSCTL_INT(_debug, OID_AUTO, nullfs_bug_bypass, CTLFLAG_RW, 
 	&null_bug_bypass, 0, "");
@@ -970,6 +972,18 @@ null_reclaim(struct vop_reclaim_args *ap)
 
 	VI_UNLOCK(vp);
 
+#ifdef MAC
+	/*
+	 * The own label of the vnode was never associated: give it the last
+	 * shared label, for the descriptors that still use the vnode.  The
+	 * lower vnode lock, which is still held, protects the shared label.
+	 */
+	if (xp->null_labelvp != NULL) {
+		mac_vnode_copy_label(vp->v_label, xp->null_label);
+		vp->v_label = xp->null_label;
+		vdrop(xp->null_labelvp);
+	}
+#endif
 	if ((xp->null_flags & NULLV_NOUNLOCK) != 0)
 		vunref(lowervp);
 	else
