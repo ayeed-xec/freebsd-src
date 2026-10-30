@@ -1500,6 +1500,11 @@ ATF_TC_BODY(zombie, tc)
 	ATF_CHECK_EQ(0, read_node(path, buf, sizeof(buf)));
 	proc_path(path, sizeof(path), child, "exe");
 	ATF_CHECK_ERRNO(ENOENT, readlink(path, buf, sizeof(buf)) == -1);
+	/* An exiting process has no descriptors; the kernel holds none. */
+	proc_path(path, sizeof(path), child, "fd");
+	ATF_CHECK(!dir_has(path, "0"));
+	proc_path(path, sizeof(path), child, "fd/0");
+	ATF_CHECK_ERRNO(ENOENT, readlink(path, buf, sizeof(buf)) == -1);
 	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
 	ATF_CHECK_ERRNO(ENOENT, open(path, O_RDONLY) == -1);
 }

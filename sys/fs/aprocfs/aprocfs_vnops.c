@@ -567,6 +567,11 @@ aprocfs_child(struct thread *td, const struct aprocfs_key *dkey,
 		error = aprocfs_getproc(td, dkey, PGET_CANDEBUG, &p);
 		if (error != 0)
 			return (error);
+		/* An exiting process has no descriptors to hold. */
+		if ((p->p_flag & P_WEXIT) != 0) {
+			PROC_UNLOCK(p);
+			return (ENOENT);
+		}
 		_PHOLD(p);
 		PROC_UNLOCK(p);
 		error = aprocfs_fd_anon(td, p, id, &anon,
@@ -988,6 +993,10 @@ aprocfs_readdir_fill(struct thread *td, const struct aprocfs_key *key,
 		error = aprocfs_getproc(td, key, PGET_CANDEBUG, &p);
 		if (error != 0)
 			return (error);
+		if ((p->p_flag & P_WEXIT) != 0) {
+			PROC_UNLOCK(p);
+			return (0);
+		}
 		_PHOLD(p);
 		PROC_UNLOCK(p);
 		error = fget_remote_foreach(td, p, aprocfs_fd_cb, dc);
