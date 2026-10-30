@@ -3937,6 +3937,7 @@ freebsd32_procctl(struct thread *td, struct freebsd32_procctl_args *uap)
 	case PROC_NO_NEW_PRIVS_CTL:
 	case PROC_WXMAP_CTL:
 	case PROC_LOGSIGEXIT_CTL:
+	case PROC_DUMPABLE_CTL:
 		error = copyin(PTRIN(uap->data), &flags, sizeof(flags));
 		if (error != 0)
 			return (error);
@@ -3973,6 +3974,7 @@ freebsd32_procctl(struct thread *td, struct freebsd32_procctl_args *uap)
 	case PROC_NO_NEW_PRIVS_STATUS:
 	case PROC_WXMAP_STATUS:
 	case PROC_LOGSIGEXIT_STATUS:
+	case PROC_DUMPABLE_STATUS:
 		data = &flags;
 		break;
 	case PROC_PDEATHSIG_CTL:
@@ -4007,6 +4009,7 @@ freebsd32_procctl(struct thread *td, struct freebsd32_procctl_args *uap)
 	case PROC_NO_NEW_PRIVS_STATUS:
 	case PROC_WXMAP_STATUS:
 	case PROC_LOGSIGEXIT_STATUS:
+	case PROC_DUMPABLE_STATUS:
 		if (error == 0)
 			error = copyout(&flags, uap->data, sizeof(flags));
 		break;

@@ -2344,9 +2344,10 @@ p_candebug(struct thread *td, struct proc *p)
 	}
 
 	/*
-	 * Has the credential of the process changed since the last exec()?
+	 * Has the credential of the process changed since the last exec(),
+	 * and the process did not allow debugging again?
 	 */
-	if ((p->p_flag & P_SUGID) != 0) {
+	if ((p->p_flag & P_SUGID) != 0 && (p->p_flag2 & P2_DUMP_ALLOW) == 0) {
 		error = priv_check(td, PRIV_DEBUG_SUGID);
 		if (error)
 			return (error);
@@ -2376,6 +2377,17 @@ p_candebug(struct thread *td, struct proc *p)
 
 	/* Denied explicitly */
 	if ((p->p_flag2 & P2_NOTRACE) != 0) {
+		error = priv_check(td, PRIV_DEBUG_DENIED);
+		if (error != 0)
+			return (error);
+	}
+
+	/*
+	 * The process refused new debuggers.  The debugger that traces
+	 * it already keeps its access.
+	 */
+	if ((p->p_flag2 & P2_DUMP_DENY) != 0 &&
+	    ((p->p_flag & P_TRACED) == 0 || p->p_pptr != td->td_proc)) {
 		error = priv_check(td, PRIV_DEBUG_DENIED);
 		if (error != 0)
 			return (error);
@@ -3119,6 +3131,7 @@ setsugid(struct proc *p)
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	p->p_flag |= P_SUGID;
+	p->p_flag2 &= ~(P2_DUMP_ALLOW | P2_DUMP_DENY);
 }
 
 /*-
