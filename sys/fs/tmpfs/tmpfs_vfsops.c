@@ -90,11 +90,13 @@ static int	tmpfs_statfs(struct mount *, struct statfs *);
 
 static const char *tmpfs_opts[] = {
 	"from", "easize", "size", "maxfilesize", "inodes", "uid", "gid", "mode",
-	"export", "union", "nonc", "nomtime", "nosymfollow", "pgread", NULL
+	"export", "union", "nonc", "nomtime", "nosymfollow", "pgread",
+	"multilabel", NULL
 };
 
 static const char *tmpfs_updateopts[] = {
-	"from", "easize", "export", "nomtime", "size", "nosymfollow", NULL
+	"from", "easize", "export", "nomtime", "size", "nosymfollow",
+	"multilabel", NULL
 };
 
 static int
@@ -326,7 +328,7 @@ tmpfs_mount(struct mount *mp)
 	struct tmpfs_mount *tmp;
 	struct tmpfs_node *root;
 	int error;
-	bool nomtime, nonc, pgread;
+	bool multilabel, nomtime, nonc, pgread;
 	/* Size counters. */
 	u_quad_t pages;
 	off_t nodes_max, size_max, maxfilesize, ea_max_size;
@@ -410,6 +412,11 @@ tmpfs_mount(struct mount *mp)
 	nonc = vfs_getopt(mp->mnt_optnew, "nonc", NULL, NULL) == 0;
 	nomtime = vfs_getopt(mp->mnt_optnew, "nomtime", NULL, NULL) == 0;
 	pgread = vfs_getopt(mp->mnt_optnew, "pgread", NULL, NULL) == 0;
+	multilabel = vfs_getopt(mp->mnt_optnew, "multilabel", NULL, NULL) == 0;
+#ifndef MAC
+	if (multilabel)
+		return (EOPNOTSUPP);
+#endif
 
 	/* Do not allow mounts if we do not have enough memory to preserve
 	 * the minimum reserved pages. */
@@ -480,6 +487,8 @@ tmpfs_mount(struct mount *mp)
 	    MNTK_NOMSYNC;
 	if (!nonc && (mp->mnt_flag & MNT_UNION) == 0)
 		mp->mnt_kern_flag |= MNTK_FPLOOKUP;
+	if (multilabel)
+		mp->mnt_flag |= MNT_MULTILABEL;
 	MNT_IUNLOCK(mp);
 
 	mp->mnt_data = tmp;
