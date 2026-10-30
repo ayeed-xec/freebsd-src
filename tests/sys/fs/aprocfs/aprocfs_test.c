@@ -46,6 +46,7 @@
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/user.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -61,6 +62,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define	MNT	"mnt"
@@ -328,6 +330,244 @@ ATF_TC_BODY(pid_max, tc)
 	ATF_CHECK_EQ(100000 + maxthread, pidmax);
 	ATF_CHECK(pidmax > self_tid());
 	ATF_CHECK(pidmax > getpid());
+}
+
+APROCFS_TC(uptime, "uptime has the uptime and the idle time in seconds");
+ATF_TC_BODY(uptime, tc)
+{
+	char buf[128];
+	struct timespec ts;
+	unsigned long idle, idlecs, up, upcs;
+	int ncpu;
+	size_t len;
+
+	mount_aprocfs();
+	read_node(MNT "/uptime", buf, sizeof(buf));
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_UPTIME, &ts));
+	ATF_REQUIRE_MSG(sscanf(buf, "%lu.%2lu %lu.%2lu\n", &up, &upcs, &idle,
+	    &idlecs) == 4, "%s", buf);
+	ATF_CHECK(up <= (unsigned long)ts.tv_sec + 1 &&
+	    up + 2 >= (unsigned long)ts.tv_sec);
+	len = sizeof(ncpu);
+	ATF_REQUIRE_EQ(0, sysctlbyname("hw.ncpu", &ncpu, &len, NULL, 0));
+	ATF_CHECK(idle <= up * ncpu + ncpu);
+}
+
+APROCFS_TC(sysstat, "stat has the cpu lines and the counters of Linux");
+ATF_TC_BODY(sysstat, tc)
+{
+	char *buf, want[32];
+	struct timeval bt;
+	unsigned long long v[10];
+	long blocked, running, btime;
+	size_t len;
+	int i, ncpu;
+
+	mount_aprocfs();
+	buf = malloc(65536);
+	ATF_REQUIRE(buf != NULL);
+	read_node(MNT "/stat", buf, 65536);
+	ATF_CHECK_MSG(sscanf(buf, "cpu  %llu %llu %llu %llu %llu %llu %llu "
+	    "%llu %llu %llu\n", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5],
+	    &v[6], &v[7], &v[8], &v[9]) == 10, "%.80s", buf);
+	len = sizeof(ncpu);
+	ATF_REQUIRE_EQ(0, sysctlbyname("hw.ncpu", &ncpu, &len, NULL, 0));
+	for (i = 0; i < ncpu; i++) {
+		snprintf(want, sizeof(want), "\ncpu%d ", i);
+		ATF_CHECK_MSG(strstr(buf, want) != NULL, "no line %s", want);
+	}
+	len = sizeof(bt);
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.boottime", &bt, &len, NULL, 0));
+	ATF_REQUIRE(strstr(buf, "\nbtime ") != NULL);
+	ATF_CHECK_EQ(1, sscanf(strstr(buf, "\nbtime "), "\nbtime %ld",
+	    &btime));
+	ATF_CHECK_EQ((long)bt.tv_sec, btime);
+	ATF_CHECK(strstr(buf, "\nintr ") != NULL);
+	ATF_CHECK(strstr(buf, "\nctxt ") != NULL);
+	ATF_CHECK(strstr(buf, "\nprocesses ") != NULL);
+	ATF_REQUIRE(strstr(buf, "\nprocs_running ") != NULL);
+	ATF_CHECK_EQ(1, sscanf(strstr(buf, "\nprocs_running "),
+	    "\nprocs_running %ld", &running));
+	ATF_CHECK(running >= 1);
+	ATF_REQUIRE(strstr(buf, "\nprocs_blocked ") != NULL);
+	ATF_CHECK_EQ(1, sscanf(strstr(buf, "\nprocs_blocked "),
+	    "\nprocs_blocked %ld", &blocked));
+	free(buf);
+}
+
+APROCFS_TC(meminfo, "meminfo has the Linux keys in the Linux order");
+ATF_TC_BODY(meminfo, tc)
+{
+	static const char *const keys[] = {
+		"MemTotal:", "MemFree:", "MemAvailable:", "Buffers:",
+		"Cached:", "SwapCached:", "Active:", "Inactive:",
+		"SwapTotal:", "SwapFree:", "Shmem:"
+	};
+	char buf[4096], key[32], *line;
+	unsigned long long kb;
+	u_int pages;
+	size_t i, len;
+
+	mount_aprocfs();
+	read_node(MNT "/meminfo", buf, sizeof(buf));
+	line = buf;
+	for (i = 0; i < nitems(keys); i++) {
+		ATF_REQUIRE_MSG(sscanf(line, "%31s %llu kB\n", key, &kb) == 2,
+		    "%.40s", line);
+		ATF_CHECK_STREQ(keys[i], key);
+		/* The key and the value fill 24 columns, as on Linux. */
+		ATF_CHECK_EQ(' ', line[24]);
+		if (i == 0) {
+			len = sizeof(pages);
+			ATF_REQUIRE_EQ(0, sysctlbyname(
+			    "vm.stats.vm.v_page_count", &pages, &len, NULL, 0));
+			ATF_CHECK_EQ((unsigned long long)pages *
+			    (getpagesize() / 1024), kb);
+		}
+		line = strchr(line, '\n');
+		ATF_REQUIRE(line != NULL);
+		line++;
+	}
+}
+
+APROCFS_TC(vmstat, "vmstat has the paging counters that vmstat(8) reads");
+ATF_TC_BODY(vmstat, tc)
+{
+	char buf[4096];
+
+	mount_aprocfs();
+	read_node(MNT "/vmstat", buf, sizeof(buf));
+	ATF_CHECK(strstr(buf, "\npgpgin ") != NULL);
+	ATF_CHECK(strstr(buf, "\npgpgout ") != NULL);
+	ATF_CHECK(strstr(buf, "\npswpin ") != NULL);
+	ATF_CHECK(strstr(buf, "\npswpout ") != NULL);
+	ATF_CHECK(strncmp(buf, "nr_free_pages ", 14) == 0);
+}
+
+APROCFS_TC(filesystems, "filesystems marks a type without a device nodev");
+ATF_TC_BODY(filesystems, tc)
+{
+	char buf[4096];
+
+	mount_aprocfs();
+	read_node(MNT "/filesystems", buf, sizeof(buf));
+	ATF_CHECK_MSG(strstr(buf, "\tufs\n") != NULL &&
+	    strstr(buf, "nodev\tufs\n") == NULL, "%s", buf);
+	ATF_CHECK(strstr(buf, "nodev\ttmpfs\n") != NULL);
+	ATF_CHECK(strstr(buf, "nodev\taprocfs\n") != NULL);
+	ATF_CHECK(strstr(buf, "nodev\tnullfs\n") != NULL);
+}
+
+APROCFS_TC(modules, "modules lists the loaded files but not the kernel");
+ATF_TC_BODY(modules, tc)
+{
+	char buf[16384], addr[32], name[64], state[16], users[256];
+	char *line;
+	size_t size;
+	int refs;
+	bool found;
+
+	mount_aprocfs();
+	read_node(MNT "/modules", buf, sizeof(buf));
+	found = false;
+	for (line = buf; *line != '\0'; line = strchr(line, '\n') + 1) {
+		ATF_REQUIRE_MSG(sscanf(line, "%63s %zu %d %255s %15s %31s",
+		    name, &size, &refs, users, state, addr) == 6, "%.60s",
+		    line);
+		ATF_CHECK(strcmp(name, "kernel") != 0);
+		ATF_CHECK_STREQ("Live", state);
+		ATF_CHECK_STREQ("0x0000000000000000", addr);
+		if (strcmp(name, "aprocfs") == 0)
+			found = true;
+		ATF_REQUIRE(strchr(line, '\n') != NULL);
+	}
+	ATF_CHECK(found);
+}
+
+APROCFS_TC(partitions, "partitions lists the disks of the reader's /dev");
+ATF_TC_BODY(partitions, tc)
+{
+	char buf[16384], name[64], path[80], *line;
+	struct stat sb;
+	unsigned long long blocks;
+	u_int maj, min;
+
+	mount_aprocfs();
+	read_node(MNT "/partitions", buf, sizeof(buf));
+	ATF_REQUIRE(strncmp(buf, "major minor  #blocks  name\n\n", 28) == 0);
+	for (line = buf + 28; *line != '\0'; line = strchr(line, '\n') + 1) {
+		ATF_REQUIRE_MSG(sscanf(line, " %u %u %llu %63s", &maj, &min,
+		    &blocks, name) == 4, "%.60s", line);
+		snprintf(path, sizeof(path), "/dev/%s", name);
+		ATF_REQUIRE_MSG(stat(path, &sb) == 0, "%s", path);
+		ATF_CHECK(S_ISCHR(sb.st_mode));
+		ATF_CHECK_EQ(major(sb.st_rdev), (int)maj);
+		ATF_CHECK_EQ(minor(sb.st_rdev), (int)min);
+		ATF_REQUIRE(strchr(line, '\n') != NULL);
+	}
+}
+
+/* A version 4 UUID in the 8-4-4-4-12 form and a newline. */
+static bool
+is_uuid(const char *s)
+{
+	int i;
+
+	for (i = 0; i < 36; i++) {
+		if (i == 8 || i == 13 || i == 18 || i == 23) {
+			if (s[i] != '-')
+				return (false);
+		} else if (strchr("0123456789abcdef", s[i]) == NULL ||
+		    s[i] == '\0')
+			return (false);
+	}
+	return (s[14] == '4' && strchr("89ab", s[19]) != NULL &&
+	    strcmp(s + 36, "\n") == 0);
+}
+
+APROCFS_TC(syskernel, "sys/kernel has the names that uname(3) gives");
+ATF_TC_BODY(syskernel, tc)
+{
+	char buf[1024], host[MAXHOSTNAMELEN], want[1024], id1[64], id2[64];
+	struct utsname un;
+	size_t len;
+	int maxthread;
+
+	mount_aprocfs();
+	ATF_REQUIRE_EQ(0, uname(&un));
+	ATF_REQUIRE_EQ(0, gethostname(host, sizeof(host)));
+	read_node(MNT "/sys/kernel/hostname", buf, sizeof(buf));
+	snprintf(want, sizeof(want), "%s\n", host);
+	ATF_CHECK_STREQ(want, buf);
+	read_node(MNT "/sys/kernel/osrelease", buf, sizeof(buf));
+	snprintf(want, sizeof(want), "%s\n", un.release);
+	ATF_CHECK_STREQ(want, buf);
+	read_node(MNT "/sys/kernel/ostype", buf, sizeof(buf));
+	ATF_CHECK_STREQ("FreeBSD\n", buf);
+	read_node(MNT "/sys/kernel/version", buf, sizeof(buf));
+	snprintf(want, sizeof(want), "%s\n", un.version);
+	ATF_CHECK_STREQ(want, buf);
+	read_node(MNT "/sys/kernel/domainname", buf, sizeof(buf));
+	ATF_CHECK(strcmp(buf, "\n") != 0 && strchr(buf, '\n') ==
+	    buf + strlen(buf) - 1);
+	read_node(MNT "/sys/kernel/threads-max", buf, sizeof(buf));
+	len = sizeof(maxthread);
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.maxthread", &maxthread, &len,
+	    NULL, 0));
+	ATF_CHECK_EQ(maxthread, atoi(buf));
+	/* The boot id stays; each read of uuid gives a new one. */
+	read_node(MNT "/sys/kernel/random/boot_id", id1, sizeof(id1));
+	read_node(MNT "/sys/kernel/random/boot_id", id2, sizeof(id2));
+	ATF_CHECK_MSG(is_uuid(id1), "%s", id1);
+	ATF_CHECK_STREQ(id1, id2);
+	read_node(MNT "/sys/kernel/random/uuid", id1, sizeof(id1));
+	read_node(MNT "/sys/kernel/random/uuid", id2, sizeof(id2));
+	ATF_CHECK_MSG(is_uuid(id1), "%s", id1);
+	ATF_CHECK(strcmp(id1, id2) != 0);
+	read_node(MNT "/sys/kernel/random/entropy_avail", buf, sizeof(buf));
+	ATF_CHECK_STREQ("256\n", buf);
+	read_node(MNT "/sys/kernel/random/poolsize", buf, sizeof(buf));
+	ATF_CHECK_STREQ("256\n", buf);
 }
 
 APROCFS_TC(stat, "stat has 52 fields in the Linux order");
@@ -1287,6 +1527,14 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, self);
 	ATF_TP_ADD_TC(tp, version);
 	ATF_TP_ADD_TC(tp, pid_max);
+	ATF_TP_ADD_TC(tp, uptime);
+	ATF_TP_ADD_TC(tp, sysstat);
+	ATF_TP_ADD_TC(tp, meminfo);
+	ATF_TP_ADD_TC(tp, vmstat);
+	ATF_TP_ADD_TC(tp, filesystems);
+	ATF_TP_ADD_TC(tp, modules);
+	ATF_TP_ADD_TC(tp, partitions);
+	ATF_TP_ADD_TC(tp, syskernel);
 	ATF_TP_ADD_TC(tp, stat);
 	ATF_TP_ADD_TC(tp, task);
 	ATF_TP_ADD_TC(tp, status);

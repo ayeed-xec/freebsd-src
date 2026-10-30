@@ -32,6 +32,9 @@
 
 MALLOC_DECLARE(M_APROCFS);
 
+/* bionic-freebsd counts clock ticks in Android's HZ. */
+#define	APROCFS_CLK_TCK		100
+
 /*
  * Node types.  The vnode of a node is identified by its key: the type, the
  * process, the thread, the descriptor, the flags and the interface.  No
@@ -61,6 +64,24 @@ enum aprocfs_type {
 	APROCFS_NETUNIX,	/* /net/unix */
 	APROCFS_MOUNTSLINK,	/* /mounts */
 	APROCFS_MOUNTS,		/* mounts */
+	APROCFS_UPTIME,		/* /uptime */
+	APROCFS_SYSSTAT,	/* /stat */
+	APROCFS_MEMINFO,	/* /meminfo */
+	APROCFS_VMSTAT,		/* /vmstat */
+	APROCFS_FILESYSTEMS,	/* /filesystems */
+	APROCFS_MODULES,	/* /modules */
+	APROCFS_PARTITIONS,	/* /partitions */
+	APROCFS_HOSTNAME,	/* /sys/kernel/hostname */
+	APROCFS_DOMAINNAME,	/* /sys/kernel/domainname */
+	APROCFS_OSRELEASE,	/* /sys/kernel/osrelease */
+	APROCFS_OSTYPE,		/* /sys/kernel/ostype */
+	APROCFS_KVERSION,	/* /sys/kernel/version */
+	APROCFS_THREADSMAX,	/* /sys/kernel/threads-max */
+	APROCFS_RANDOM,		/* /sys/kernel/random */
+	APROCFS_BOOTID,		/* /sys/kernel/random/boot_id */
+	APROCFS_UUID,		/* /sys/kernel/random/uuid */
+	APROCFS_ENTROPY,	/* /sys/kernel/random/entropy_avail */
+	APROCFS_POOLSIZE,	/* /sys/kernel/random/poolsize */
 	ASYSFS_ROOT,		/* asysfs / */
 	ASYSFS_CLASS,		/* /class */
 	ASYSFS_CLASSNET,	/* /class/net */
@@ -111,6 +132,8 @@ int	aprocfs_getproc(struct thread *td, const struct aprocfs_key *key,
 int	aprocfs_ifindex(struct thread *td, const char *name, size_t len,
 	    u_int *idxp);
 int	aprocfs_link(struct thread *td, const struct aprocfs_key *key,
+	    struct sbuf *sb);
+int	aprocfs_sysfill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
 int	aprocfs_vget(struct mount *mp, const struct aprocfs_key *key,
 	    int lkflags, struct vnode **vpp);

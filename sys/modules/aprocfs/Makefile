@@ -29,6 +29,6 @@
 
 KMOD=	aprocfs
 SRCS=	vnode_if.h \
-	aprocfs_proc.c aprocfs_vfsops.c aprocfs_vnops.c
+	aprocfs_proc.c aprocfs_sys.c aprocfs_vfsops.c aprocfs_vnops.c
 
 .include <bsd.kmod.mk>

@@ -73,8 +73,6 @@
 
 #include <fs/aprocfs/aprocfs.h>
 
-/* bionic-freebsd counts clock ticks in Android's HZ. */
-#define	APROCFS_CLK_TCK		100
 /* The longest name that Linux gives a task. */
 #define	APROCFS_COMMLEN		16
 /* The column where the name starts in a maps line, as on Linux. */
@@ -224,6 +222,24 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_netunix(td, sb));
 	case APROCFS_MOUNTS:
 		return (aprocfs_do_mounts(td, key, sb));
+	case APROCFS_UPTIME:
+	case APROCFS_SYSSTAT:
+	case APROCFS_MEMINFO:
+	case APROCFS_VMSTAT:
+	case APROCFS_FILESYSTEMS:
+	case APROCFS_MODULES:
+	case APROCFS_PARTITIONS:
+	case APROCFS_HOSTNAME:
+	case APROCFS_DOMAINNAME:
+	case APROCFS_OSRELEASE:
+	case APROCFS_OSTYPE:
+	case APROCFS_KVERSION:
+	case APROCFS_THREADSMAX:
+	case APROCFS_BOOTID:
+	case APROCFS_UUID:
+	case APROCFS_ENTROPY:
+	case APROCFS_POOLSIZE:
+		return (aprocfs_sysfill(td, key, sb));
 	/*
 	 * The CPUs that run threads.  FreeBSD has no CPU hot plug, so the
 	 * present CPUs are the same.  bionic-freebsd counts them through

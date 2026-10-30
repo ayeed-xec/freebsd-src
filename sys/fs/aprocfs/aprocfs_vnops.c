@@ -86,11 +86,18 @@ struct aprocfs_ent {
 };
 
 static const struct aprocfs_ent aprocfs_root_ents[] = {
+	{ "filesystems", APROCFS_FILESYSTEMS },
+	{ "meminfo",	APROCFS_MEMINFO },
+	{ "modules",	APROCFS_MODULES },
 	{ "mounts",	APROCFS_MOUNTSLINK },
 	{ "net",	APROCFS_NET },
+	{ "partitions",	APROCFS_PARTITIONS },
 	{ "self",	APROCFS_SELF },
+	{ "stat",	APROCFS_SYSSTAT },
 	{ "sys",	APROCFS_SYS },
+	{ "uptime",	APROCFS_UPTIME },
 	{ "version",	APROCFS_VERSION },
+	{ "vmstat",	APROCFS_VMSTAT },
 	{ NULL,		APROCFS_NONE }
 };
 
@@ -105,7 +112,22 @@ static const struct aprocfs_ent aprocfs_sys_ents[] = {
 };
 
 static const struct aprocfs_ent aprocfs_syskernel_ents[] = {
+	{ "domainname",	APROCFS_DOMAINNAME },
+	{ "hostname",	APROCFS_HOSTNAME },
+	{ "osrelease",	APROCFS_OSRELEASE },
+	{ "ostype",	APROCFS_OSTYPE },
 	{ "pid_max",	APROCFS_PIDMAX },
+	{ "random",	APROCFS_RANDOM },
+	{ "threads-max", APROCFS_THREADSMAX },
+	{ "version",	APROCFS_KVERSION },
+	{ NULL,		APROCFS_NONE }
+};
+
+static const struct aprocfs_ent aprocfs_random_ents[] = {
+	{ "boot_id",	APROCFS_BOOTID },
+	{ "entropy_avail", APROCFS_ENTROPY },
+	{ "poolsize",	APROCFS_POOLSIZE },
+	{ "uuid",	APROCFS_UUID },
 	{ NULL,		APROCFS_NONE }
 };
 
@@ -228,8 +250,8 @@ struct vop_vector asysfs_vnodeops = {
 };
 VFS_VOP_VECTOR_REGISTER(asysfs_vnodeops);
 
-/* The type is in the low six bits of a file number. */
-CTASSERT(APROCFS_NTYPES <= 64);
+/* The type is in the low eight bits of a file number. */
+CTASSERT(APROCFS_NTYPES <= 256);
 
 static __enum_uint8(vtype)
 aprocfs_vtype(const struct aprocfs_key *key)
@@ -239,6 +261,7 @@ aprocfs_vtype(const struct aprocfs_key *key)
 	case APROCFS_ROOT:
 	case APROCFS_SYS:
 	case APROCFS_SYSKERNEL:
+	case APROCFS_RANDOM:
 	case APROCFS_PROC:
 	case APROCFS_TASKDIR:
 	case APROCFS_TASK:
@@ -294,7 +317,7 @@ aprocfs_fileid(const struct aprocfs_key *key)
 	    (uint64_t)key->ak_pid;
 	id = key->ak_type == APROCFS_FD ? (uint64_t)key->ak_fd :
 	    (uint64_t)key->ak_ifindex;
-	return ((ino_t)(owner << 32 | id << 6 | (uint64_t)key->ak_type));
+	return ((ino_t)(owner << 32 | id << 8 | (uint64_t)key->ak_type));
 }
 
 static const struct aprocfs_ent *
@@ -310,6 +333,8 @@ aprocfs_ents(const struct aprocfs_key *key)
 		return (aprocfs_sys_ents);
 	case APROCFS_SYSKERNEL:
 		return (aprocfs_syskernel_ents);
+	case APROCFS_RANDOM:
+		return (aprocfs_random_ents);
 	case APROCFS_PROC:
 	case APROCFS_TASK:
 		return (aprocfs_proc_ents);
@@ -338,6 +363,9 @@ aprocfs_parent(const struct aprocfs_key *key, struct aprocfs_key *pkey)
 	switch (key->ak_type) {
 	case APROCFS_SYSKERNEL:
 		pkey->ak_type = APROCFS_SYS;
+		break;
+	case APROCFS_RANDOM:
+		pkey->ak_type = APROCFS_SYSKERNEL;
 		break;
 	case ASYSFS_ROOT:
 	case ASYSFS_CLASS:
