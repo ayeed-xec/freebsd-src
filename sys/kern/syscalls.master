@@ -3520,7 +3520,21 @@
 		    int ioprio
 		);
 	}
-617-618	AUE_NULL	RESERVED
+617	AUE_NULL	STD|CAPENABLED {
+		int sched_setattr(
+		    pid_t pid,
+		    _Inout_ struct sched_attr *attr,
+		    u_int flags
+		);
+	}
+618	AUE_NULL	STD|CAPENABLED {
+		int sched_getattr(
+		    pid_t pid,
+		    _Out_writes_bytes_(size) struct sched_attr *attr,
+		    u_int size,
+		    u_int flags
+		);
+	}
 619	AUE_PIVOT_ROOT	STD {
 		int pivot_root(
 		    _In_z_ const char *new_root,

@@ -319,6 +319,7 @@ MAN+=	abort2.2 \
 	rtprio.2 \
 	sched_get_priority_max.2 \
 	sched_getcpu.3 \
+	sched_setattr.2 \
 	sched_setparam.2 \
 	sched_setscheduler.2 \
 	sched_yield.2 \
@@ -532,6 +533,7 @@ MLINKS+=rfork.2 rfork_ids.2
 MLINKS+=rtprio.2 rtprio_thread.2
 MLINKS+=sched_get_priority_max.2 sched_get_priority_min.2 \
 	sched_get_priority_max.2 sched_rr_get_interval.2
+MLINKS+=sched_setattr.2 sched_getattr.2
 MLINKS+=sched_setparam.2 sched_getparam.2
 MLINKS+=sched_setscheduler.2 sched_getscheduler.2
 MLINKS+=sctp_generic_sendmsg.2 sctp_generic_sendmsg_iov.2

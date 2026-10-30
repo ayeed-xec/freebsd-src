@@ -40,6 +40,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/capsicum.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/module.h>
@@ -47,6 +48,8 @@
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/posix4.h>
+#include <sys/resource.h>
+#include <sys/sched.h>
 #include <sys/syscallsubr.h>
 #include <sys/sysctl.h>
 #include <sys/syslog.h>
@@ -89,6 +92,8 @@ SYSCALL_NOT_PRESENT_GEN(sched_yield)
 SYSCALL_NOT_PRESENT_GEN(sched_get_priority_max)
 SYSCALL_NOT_PRESENT_GEN(sched_get_priority_min)
 SYSCALL_NOT_PRESENT_GEN(sched_rr_get_interval)
+SYSCALL_NOT_PRESENT_GEN(sched_setattr)
+SYSCALL_NOT_PRESENT_GEN(sched_getattr)
 #else
 
 /* Configured in kernel version:
@@ -357,6 +362,211 @@ kern_sched_rr_get_interval_td(struct thread *td, struct thread *targettd,
 	if (error == 0)
 		error = ksched_rr_get_interval(ksched, targettd, ts);
 	return (error);
+}
+
+#define	SCHED_FLAG_KNOWN						\
+	(SCHED_FLAG_RESET_ON_FORK | SCHED_FLAG_KEEP_POLICY |		\
+	SCHED_FLAG_KEEP_PARAMS)
+#define	SCHED_FLAG_UTIL_CLAMP						\
+	(SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX)
+
+/*
+ * Copy in a sched_attr structure with the size rules of the Linux call:
+ * a size of 0 is SCHED_ATTR_SIZE_VER0, and the bytes after the known
+ * structure must be 0.
+ */
+static int
+sched_attr_copyin(struct sched_attr *uattr, struct sched_attr *attr)
+{
+	uint32_t size;
+	u_char c;
+	int error;
+
+	error = copyin(&uattr->size, &size, sizeof(size));
+	if (error != 0)
+		return (error);
+	if (size == 0)
+		size = SCHED_ATTR_SIZE_VER0;
+	if (size < SCHED_ATTR_SIZE_VER0 || size > PAGE_SIZE)
+		goto big;
+	for (; size > sizeof(*attr); size--) {
+		error = copyin((char *)uattr + size - 1, &c, 1);
+		if (error != 0)
+			return (error);
+		if (c != 0)
+			goto big;
+	}
+	memset(attr, 0, sizeof(*attr));
+	return (copyin(uattr, attr, size));
+big:
+	size = sizeof(*attr);
+	error = copyout(&size, &uattr->size, sizeof(size));
+	return (error != 0 ? error : E2BIG);
+}
+
+static int
+sched_setattr_td(struct thread *td, struct thread *targettd,
+    const struct sched_attr *attr)
+{
+	struct sched_param param;
+	struct proc *targetp;
+	int cur, error, max, min, nice, policy;
+	bool keep, reset;
+
+	targetp = targettd->td_proc;
+	PROC_LOCK_ASSERT(targetp, MA_OWNED);
+
+	/* FreeBSD has no consumer of a utilization clamp. */
+	if ((attr->sched_flags & SCHED_FLAG_UTIL_CLAMP) != 0)
+		return (EOPNOTSUPP);
+	if ((attr->sched_flags & ~SCHED_FLAG_KNOWN) != 0)
+		return (EINVAL);
+	reset = (attr->sched_flags & SCHED_FLAG_RESET_ON_FORK) != 0;
+
+	error = p_cansched(td, targetp);
+	if (error == 0)
+		error = ksched_getscheduler(ksched, targettd, &cur);
+	if (error != 0)
+		return (error);
+	keep = (attr->sched_flags & SCHED_FLAG_KEEP_PARAMS) != 0;
+	if ((attr->sched_flags & SCHED_FLAG_KEEP_POLICY) != 0)
+		policy = cur;
+	else
+		policy = attr->sched_policy;
+
+	nice = targettd->td_nice;
+	if (policy == SCHED_OTHER) {
+		if (!keep) {
+			if (attr->sched_priority != 0)
+				return (EINVAL);
+			nice = imax(PRIO_MIN, imin(PRIO_MAX, attr->sched_nice));
+		}
+		/* The base of the timeshare class, as rtprio(2) gives it. */
+		param.sched_priority = PRI_MAX_TIMESHARE - PRI_MIN_TIMESHARE;
+	} else if (keep && policy == cur) {
+		error = ksched_getparam(ksched, targettd, &param);
+		if (error != 0)
+			return (error);
+	} else if (!keep && (policy == SCHED_FIFO || policy == SCHED_RR)) {
+		error = ksched_get_priority_min(ksched, policy, &min);
+		if (error == 0)
+			error = ksched_get_priority_max(ksched, policy, &max);
+		if (error != 0)
+			return (error);
+		if (attr->sched_priority < (uint32_t)min ||
+		    attr->sched_priority > (uint32_t)max)
+			return (EINVAL);
+		param.sched_priority = attr->sched_priority;
+	} else
+		return (EINVAL);
+
+	/*
+	 * As sched_setscheduler(2): a realtime policy needs the privilege,
+	 * and so do a move to SCHED_OTHER from another policy and a clear of
+	 * the reset flag, unless the call sets the reset flag.
+	 */
+	if (policy != SCHED_OTHER || (!reset &&
+	    ((targettd->td_flags & TDF_RESETFORK) != 0 ||
+	    targettd->td_pri_class != PRI_TIMESHARE))) {
+		error = priv_check(td, PRIV_SCHED_SETPOLICY);
+		if (error != 0)
+			return (error);
+	}
+	if (nice < targettd->td_nice &&
+	    priv_check(td, PRIV_SCHED_SETPRIORITY) != 0)
+		return (EPERM);
+
+	error = ksched_setscheduler(ksched, targettd, policy, &param);
+	if (error != 0)
+		return (error);
+	thread_lock(targettd);
+	if (nice != targettd->td_nice)
+		sched_nice_thread(targettd, nice);
+	if (reset)
+		targettd->td_flags |= TDF_RESETFORK;
+	else
+		targettd->td_flags &= ~TDF_RESETFORK;
+	thread_unlock(targettd);
+	return (0);
+}
+
+static int
+sched_getattr_td(struct thread *td, struct thread *targettd,
+    struct sched_attr *attr)
+{
+	struct sched_param param;
+	struct proc *targetp;
+	int error, policy;
+
+	targetp = targettd->td_proc;
+	PROC_LOCK_ASSERT(targetp, MA_OWNED);
+
+	error = p_cansee(td, targetp);
+	if (error == 0)
+		error = ksched_getscheduler(ksched, targettd, &policy);
+	if (error == 0)
+		error = ksched_getparam(ksched, targettd, &param);
+	if (error != 0)
+		return (error);
+	memset(attr, 0, sizeof(*attr));
+	attr->size = sizeof(*attr);
+	attr->sched_policy = policy;
+	if ((targettd->td_flags & TDF_RESETFORK) != 0)
+		attr->sched_flags = SCHED_FLAG_RESET_ON_FORK;
+	attr->sched_nice = targettd->td_nice;
+	if (policy != SCHED_OTHER)
+		attr->sched_priority = param.sched_priority;
+	attr->sched_util_max = SCHED_UTIL_MAX;
+	return (0);
+}
+
+int
+sys_sched_setattr(struct thread *td, struct sched_setattr_args *uap)
+{
+	struct sched_attr attr;
+	struct thread *targettd;
+	int error;
+
+	if (uap->flags != 0 || uap->attr == NULL)
+		return (EINVAL);
+	error = sched_attr_copyin(uap->attr, &attr);
+	if (error != 0)
+		return (error);
+	if (IN_CAPABILITY_MODE(td) && uap->pid != 0 &&
+	    uap->pid != td->td_tid)
+		return (ECAPMODE);
+
+	targettd = tdfind_tidpid(uap->pid);
+	if (targettd == NULL)
+		return (ESRCH);
+	error = sched_setattr_td(td, targettd, &attr);
+	PROC_UNLOCK(targettd->td_proc);
+	return (error);
+}
+
+int
+sys_sched_getattr(struct thread *td, struct sched_getattr_args *uap)
+{
+	struct sched_attr attr;
+	struct thread *targettd;
+	int error;
+
+	if (uap->flags != 0 || uap->attr == NULL ||
+	    uap->size < SCHED_ATTR_SIZE_VER0 || uap->size > PAGE_SIZE)
+		return (EINVAL);
+	if (IN_CAPABILITY_MODE(td) && uap->pid != 0 &&
+	    uap->pid != td->td_tid)
+		return (ECAPMODE);
+
+	targettd = tdfind_tidpid(uap->pid);
+	if (targettd == NULL)
+		return (ESRCH);
+	error = sched_getattr_td(td, targettd, &attr);
+	PROC_UNLOCK(targettd->td_proc);
+	if (error != 0)
+		return (error);
+	attr.size = MIN(uap->size, sizeof(attr));
+	return (copyout(&attr, uap->attr, attr.size));
 }
 #endif
 

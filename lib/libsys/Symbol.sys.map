@@ -404,6 +404,8 @@ FBSD_1.9 {
 	pivot_root;
 	renameat2;
 	rfork_ids;
+	sched_getattr;
+	sched_setattr;
 	syncfs;
 	thr_get_name;
 	thr_sigqueueinfo;
