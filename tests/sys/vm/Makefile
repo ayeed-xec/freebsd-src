@@ -2,7 +2,8 @@ PACKAGE=	tests
 
 TESTSDIR=	${TESTSBASE}/sys/vm
 
-ATF_TESTS_C+=	mlock_test \
+ATF_TESTS_C+=	madvise_fork_test \
+		mlock_test \
 		mmap_test \
 		mremap_test \
 		page_fault_signal \
