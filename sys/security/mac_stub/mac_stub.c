@@ -1670,6 +1670,15 @@ stub_vnode_execve_will_transition(struct ucred *old, struct vnode *vp,
 	return (0);
 }
 
+static int
+stub_vnode_execve_will_transition_flags(struct ucred *old, struct vnode *vp,
+    struct label *vplabel, struct label *interpvplabel,
+    struct image_params *imgp, struct label *execlabel, int *flagsp)
+{
+
+	return (0);
+}
+
 static void
 stub_vnode_relabel(struct ucred *cred, struct vnode *vp,
     struct label *vplabel, struct label *label)
@@ -1967,6 +1976,8 @@ static struct mac_policy_ops stub_ops =
 	.mpo_vnode_destroy_label = stub_destroy_label,
 	.mpo_vnode_execve_transition = stub_vnode_execve_transition,
 	.mpo_vnode_execve_will_transition = stub_vnode_execve_will_transition,
+	.mpo_vnode_execve_will_transition_flags =
+	    stub_vnode_execve_will_transition_flags,
 	.mpo_vnode_externalize_label = stub_externalize_label,
 	.mpo_vnode_init_label = stub_init_label,
 	.mpo_vnode_internalize_label = stub_internalize_label,

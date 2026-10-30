@@ -479,10 +479,10 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	struct vnode *oldtextvp, *newtextvp;
 	struct vnode *oldtextdvp, *newtextdvp;
 	char *oldbinname, *newbinname;
-	bool credential_changing;
+	bool setid, setid_done, setid_ok, transition, will_transition;
+	int mac_flags;
 #ifdef MAC
 	struct label *interpvplabel = NULL;
-	bool will_transition;
 #endif
 #ifdef HWPMC_HOOKS
 	struct pmckern_procexec pe;
@@ -660,39 +660,44 @@ interpret:
 	 * applications might not be useful in capability mode, so we may want
 	 * to reconsider this conservative design choice in the future.
 	 *
-	 * XXXMAC: For the time being, use NOSUID to also prohibit
-	 * transitions on the file system.
+	 * The same rules prohibit MAC transitions, unless each policy that
+	 * asks for the transition passes MAC_EXEC_ANYWAY.  That never applies
+	 * the set-id bits.
 	 */
-	credential_changing = false;
-	credential_changing |= (attr.va_mode & S_ISUID) &&
-	    oldcred->cr_uid != attr.va_uid;
-	credential_changing |= (attr.va_mode & S_ISGID) &&
-	    oldcred->cr_gid != attr.va_gid;
-#ifdef MAC
-	will_transition = mac_vnode_execve_will_transition(oldcred, imgp->vp,
-	    interpvplabel, imgp) != 0;
-	credential_changing |= will_transition;
-#endif
-
-	/* Don't inherit PROC_PDEATHSIG_CTL value if setuid/setgid. */
-	if (credential_changing)
-		imgp->proc->p_pdeathsig = 0;
-
-	if (credential_changing &&
+	setid = ((attr.va_mode & S_ISUID) != 0 &&
+	    oldcred->cr_uid != attr.va_uid) ||
+	    ((attr.va_mode & S_ISGID) != 0 &&
+	    oldcred->cr_gid != attr.va_gid);
+	setid_ok =
 #ifdef CAPABILITY_MODE
-	    ((oldcred->cr_flags & CRED_FLAG_CAPMODE) == 0) &&
+	    (oldcred->cr_flags & CRED_FLAG_CAPMODE) == 0 &&
 #endif
 	    (imgp->vp->v_mount->mnt_flag & MNT_NOSUID) == 0 &&
-	    (p->p_flag & P_TRACED) == 0) {
+	    (p->p_flag & P_TRACED) == 0;
+	will_transition = transition = false;
+	mac_flags = 0;
+#ifdef MAC
+	will_transition = mac_vnode_execve_will_transition(oldcred, imgp->vp,
+	    interpvplabel, imgp, &mac_flags) != 0;
+	transition = will_transition &&
+	    (setid_ok || (mac_flags & MAC_EXEC_ANYWAY) != 0);
+#endif
+	setid_done = setid && setid_ok;
+
+	/* Don't inherit PROC_PDEATHSIG_CTL value if setuid/setgid. */
+	if (setid || will_transition)
+		imgp->proc->p_pdeathsig = 0;
+
+	if (setid_done || transition) {
 		imgp->credential_setid = true;
 		VOP_UNLOCK(imgp->vp);
 		imgp->newcred = crdup(oldcred);
-		if (attr.va_mode & S_ISUID) {
+		if (setid_ok && (attr.va_mode & S_ISUID) != 0) {
 			euip = uifind(attr.va_uid);
 			change_euid(imgp->newcred, euip);
 		}
 		vn_lock(imgp->vp, LK_SHARED | LK_RETRY);
-		if (attr.va_mode & S_ISGID)
+		if (setid_ok && (attr.va_mode & S_ISGID) != 0)
 			change_egid(imgp->newcred, attr.va_gid);
 		/*
 		 * Implement correct POSIX saved-id behavior.
@@ -859,6 +864,30 @@ interpret:
 		sigacts_copy(newsigacts, oldsigacts);
 	}
 
+	/*
+	 * The ABI and no-new-privileges can refuse set-id.  A transition with
+	 * MAC_EXEC_ANYWAY stays, with a new credential that has no set-id
+	 * bits.  This runs before the process lock, since crdup() sleeps.
+	 */
+	if ((imgp->sysent->sv_setid_allowed != NULL &&
+	    !(*imgp->sysent->sv_setid_allowed)(td, imgp)) ||
+	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0) {
+		if (transition && (mac_flags & MAC_EXEC_ANYWAY) != 0) {
+			if (setid_done) {
+				crfree(imgp->newcred);
+				imgp->newcred = crdup(oldcred);
+				change_svuid(imgp->newcred,
+				    imgp->newcred->cr_uid);
+				change_svgid(imgp->newcred,
+				    imgp->newcred->cr_gid);
+				setid_done = false;
+			}
+		} else {
+			execve_nosetid(imgp);
+			transition = false;
+		}
+	}
+
 	vn_lock(imgp->vp, LK_SHARED | LK_RETRY);
 
 	PROC_LOCK(p);
@@ -901,11 +930,6 @@ interpret:
 		signotify(td);
 	}
 
-	if ((imgp->sysent->sv_setid_allowed != NULL &&
-	    !(*imgp->sysent->sv_setid_allowed)(td, imgp)) ||
-	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0)
-		execve_nosetid(imgp);
-
 	/*
 	 * Implement image setuid/setgid installation.
 	 */
@@ -914,8 +938,14 @@ interpret:
 		 * Turn off syscall tracing for set-id programs, except for
 		 * root.  Record any set-id flags first to make sure that
 		 * we do not regain any tracing during a possible block.
+		 * A MAC transition with MAC_EXEC_NOSECURE does not set
+		 * P_SUGID, and clears it as an exec with no change does.
 		 */
-		setsugid(p);
+		if (setid_done || (mac_flags & MAC_EXEC_NOSECURE) == 0)
+			setsugid(p);
+		else if (oldcred->cr_uid == oldcred->cr_ruid &&
+		    oldcred->cr_gid == oldcred->cr_rgid)
+			p->p_flag &= ~P_SUGID;
 #ifdef KTRACE
 		kiop = ktrprocexec(p);
 #endif
@@ -935,7 +965,7 @@ interpret:
 			goto exec_fail_dealloc;
 		PROC_LOCK(p);
 #ifdef MAC
-		if (will_transition) {
+		if (transition) {
 			mac_vnode_execve_transition(oldcred, imgp->newcred,
 			    imgp->vp, interpvplabel, imgp);
 		}
