@@ -356,6 +356,7 @@ MAN=	aac.4 \
 	mqueuefs.4 \
 	mrsas.4 \
 	msdosfs.4 \
+	msgbuf.4 \
 	msk.4 \
 	mtio.4 \
 	mtkswitch.4 \
