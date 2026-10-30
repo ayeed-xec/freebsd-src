@@ -2208,6 +2208,18 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 		return (error);
 	}
 
+	/*
+	 * vn_start_write() below would sleep until a frozen mount is
+	 * thawed.  A forced unmount, as done at shutdown, thaws it.
+	 */
+	if ((mp->mnt_kern_flag & MNTK_FROZEN) != 0) {
+		if ((flags & MNT_FORCE) == 0) {
+			vfs_rel(mp);
+			return (EBUSY);
+		}
+		(void)vfs_thaw(mp);
+	}
+
 	if (recursive_forced_unmount && ((flags & MNT_FORCE) != 0))
 		flags |= MNT_RECURSE;
 
