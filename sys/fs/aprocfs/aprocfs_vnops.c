@@ -67,6 +67,9 @@
 #include <net/if_var.h>
 #include <net/vnet.h>
 
+#include <vm/vm.h>
+#include <vm/pmap.h>
+
 #include <fs/aprocfs/aprocfs.h>
 
 /*
@@ -79,6 +82,8 @@
 #define	APROCFS_DIRENTSZ	_GENERIC_DIRLEN(APROCFS_NAMELEN)
 /* The most entries that one readdir call returns. */
 #define	APROCFS_DIRMAX		1024
+/* The entries of one chunk of a binary read: 4 KB. */
+#define	APROCFS_BINCHUNK	512
 
 struct aprocfs_ent {
 	const char		*ae_name;
@@ -87,6 +92,10 @@ struct aprocfs_ent {
 
 static const struct aprocfs_ent aprocfs_root_ents[] = {
 	{ "filesystems", APROCFS_FILESYSTEMS },
+#ifdef PMAP_HAS_PAGE_MAPCOUNT
+	{ "kpagecount",	APROCFS_KPAGECOUNT },
+	{ "kpageflags",	APROCFS_KPAGEFLAGS },
+#endif
 	{ "meminfo",	APROCFS_MEMINFO },
 	{ "modules",	APROCFS_MODULES },
 	{ "mounts",	APROCFS_MOUNTSLINK },
@@ -150,6 +159,9 @@ static const struct aprocfs_ent aprocfs_proc_ents[] = {
 	{ "fdinfo",	APROCFS_FDINFODIR },
 	{ "maps",	APROCFS_MAPS },
 	{ "mounts",	APROCFS_MOUNTS },
+#ifdef PMAP_HAS_PAGE_MAPCOUNT
+	{ "pagemap",	APROCFS_PAGEMAP },
+#endif
 	{ "stat",	APROCFS_STAT },
 	{ "status",	APROCFS_STATUS },
 	{ "task",	APROCFS_TASKDIR },
@@ -296,9 +308,12 @@ static int	aprocfs_fd_cb(struct proc *p, int fd, struct file *fp,
 static ino_t	aprocfs_fileid(const struct aprocfs_key *key);
 static int	aprocfs_id(const char *name, size_t len, int *idp);
 static int	aprocfs_if_cb(if_t ifp, void *arg);
+static bool	aprocfs_isbin(enum aprocfs_type type);
 static bool	aprocfs_lookup_unlocked(enum aprocfs_type type);
 static void	aprocfs_parent(const struct aprocfs_key *key,
 		    struct aprocfs_key *pkey);
+static int	aprocfs_read_bin(struct vnode *vp, struct uio *uio,
+		    struct ucred *cred);
 static int	aprocfs_readdir_fill(struct thread *td,
 		    const struct aprocfs_key *key, struct aprocfs_dirctx *dc);
 static int	aprocfs_vcmp(struct vnode *vp, void *arg);
@@ -398,9 +413,25 @@ aprocfs_check(enum aprocfs_type type)
 	case APROCFS_CWD:
 	case APROCFS_FDINFODIR:
 	case APROCFS_FDINFO:
+	case APROCFS_PAGEMAP:
 		return (PGET_CANDEBUG);
 	default:
 		return (0);
+	}
+}
+
+/* A node read through aprocfs_bin_start() and aprocfs_bin_fill(). */
+static bool
+aprocfs_isbin(enum aprocfs_type type)
+{
+
+	switch (type) {
+	case APROCFS_KPAGECOUNT:
+	case APROCFS_KPAGEFLAGS:
+	case APROCFS_PAGEMAP:
+		return (true);
+	default:
+		return (false);
 	}
 }
 
@@ -897,7 +928,9 @@ aprocfs_getattr(struct vop_getattr_args *ap)
 		vap->va_mode = 0777;
 		break;
 	default:
-		vap->va_mode = 0444;
+		/* The kpage files show physical memory: root only. */
+		vap->va_mode = key->ak_type == APROCFS_KPAGECOUNT ||
+		    key->ak_type == APROCFS_KPAGEFLAGS ? 0400 : 0444;
 		break;
 	}
 	getboottime(&bt);
@@ -985,6 +1018,11 @@ aprocfs_open(struct vop_open_args *ap)
 	}
 	if ((ap->a_mode & FWRITE) != 0)
 		return (EACCES);
+#ifdef PMAP_HAS_PAGE_MAPCOUNT
+	if (key->ak_type == APROCFS_KPAGECOUNT ||
+	    key->ak_type == APROCFS_KPAGEFLAGS)
+		return (aprocfs_kpage_open(vp->v_mount));
+#endif
 	return (0);
 }
 
@@ -1009,6 +1047,8 @@ aprocfs_read(struct vop_read_args *ap)
 		return (EINVAL);
 	if (uio->uio_resid == 0)
 		return (0);
+	if (aprocfs_isbin(VTOAPN(vp)->an_key.ak_type))
+		return (aprocfs_read_bin(vp, uio, ap->a_cred));
 	key = VTOAPN(vp)->an_key;
 	limit = uio->uio_offset + uio->uio_resid;
 
@@ -1025,6 +1065,60 @@ aprocfs_read(struct vop_read_args *ap)
 		    uio);
 	}
 	sbuf_delete(sb);
+	vn_lock(vp, locked | LK_RETRY);
+	vdrop(vp);
+	return (error);
+}
+
+/*
+ * Read a binary node one chunk at a time.  The node fills a chunk with its
+ * locks held and drops them before the copy: a process that reads its own
+ * pagemap can fault on its own map in uiomove().  The offset is compared
+ * with the end of the node, never added to the residual count, so a large
+ * offset cannot overflow.  The count is short only at the end of the node.
+ */
+static int
+aprocfs_read_bin(struct vnode *vp, struct uio *uio, struct ucred *cred)
+{
+	struct aprocfs_bin ab;
+	struct aprocfs_key key;
+	uint64_t *buf;
+	uint64_t first;
+	size_t len, off;
+	u_int n;
+	int error, locked;
+
+	key = VTOAPN(vp)->an_key;
+	memset(&ab, 0, sizeof(ab));
+	ab.ab_key = &key;
+	ab.ab_cred = cred;
+	/* The mount data is freed at unmount: read it under the vnode lock. */
+	ab.ab_mntflags = VFSTOAPM(vp->v_mount)->am_flags;
+
+	locked = VOP_ISLOCKED(vp);
+	vhold(vp);
+	VOP_UNLOCK(vp);
+	buf = malloc(APROCFS_BINCHUNK * sizeof(*buf), M_APROCFS, M_WAITOK);
+	error = aprocfs_bin_start(curthread, &ab);
+	if (error == 0) {
+		while (uio->uio_resid > 0) {
+			first = (uint64_t)uio->uio_offset / sizeof(*buf);
+			if (first >= ab.ab_nent)
+				break;
+			n = MIN(ab.ab_nent - first, APROCFS_BINCHUNK);
+			error = aprocfs_bin_fill(&ab, first, n, buf);
+			if (error != 0)
+				break;
+			off = (uint64_t)uio->uio_offset % sizeof(*buf);
+			len = MIN(n * sizeof(*buf) - off,
+			    (size_t)uio->uio_resid);
+			error = uiomove((char *)buf + off, (int)len, uio);
+			if (error != 0)
+				break;
+		}
+		aprocfs_bin_end(curthread, &ab);
+	}
+	free(buf, M_APROCFS);
 	vn_lock(vp, locked | LK_RETRY);
 	vdrop(vp);
 	return (error);

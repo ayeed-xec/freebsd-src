@@ -94,6 +94,9 @@ enum aprocfs_type {
 	APROCFS_UDP6,		/* /net/udp6 */
 	APROCFS_RAW,		/* /net/raw */
 	APROCFS_RAW6,		/* /net/raw6 */
+	APROCFS_KPAGECOUNT,	/* /kpagecount */
+	APROCFS_KPAGEFLAGS,	/* /kpageflags */
+	APROCFS_PAGEMAP,	/* pagemap */
 	ASYSFS_ROOT,		/* asysfs / */
 	ASYSFS_CLASS,		/* /class */
 	ASYSFS_CLASSNET,	/* /class/net */
@@ -170,6 +173,33 @@ struct aprocfs_node {
 
 #define	VTOAPN(vp)	((struct aprocfs_node *)(vp)->v_data)
 
+/* The data of a mount; it does not change after the mount. */
+struct aprocfs_mount {
+	int			am_flags;
+};
+
+/* am_flags */
+#define	APROCFS_MNT_PAGEMAP	0x0001	/* frame numbers, kpage files */
+
+#define	VFSTOAPM(mp)	((struct aprocfs_mount *)(mp)->mnt_data)
+
+/*
+ * A read of a binary node: an array of 8-byte entries in the native byte
+ * order.  aprocfs_bin_start() sets ab_nent and takes what the node needs
+ * for the whole read.  aprocfs_bin_fill() fills n entries from the entry
+ * first and holds no lock when it returns.  aprocfs_bin_end() releases
+ * what aprocfs_bin_start() took.
+ */
+struct aprocfs_bin {
+	const struct aprocfs_key *ab_key;
+	struct ucred		*ab_cred;	/* of the open file */
+	struct proc		*ab_proc;	/* pagemap: held */
+	struct vmspace		*ab_vm;		/* pagemap: referenced */
+	uint64_t		 ab_nent;	/* entries in the node */
+	int			 ab_mntflags;	/* am_flags of the mount */
+	bool			 ab_frames;	/* pagemap: frame numbers */
+};
+
 extern struct vop_vector aprocfs_vnodeops;
 extern struct vop_vector asysfs_vnodeops;
 
@@ -180,6 +210,10 @@ extern struct vop_vector asysfs_vnodeops;
 typedef bool	aprocfs_walk_t(void *arg, const char *name,
 	    const struct aprocfs_key *key);
 
+void	aprocfs_bin_end(struct thread *td, struct aprocfs_bin *ab);
+int	aprocfs_bin_fill(struct aprocfs_bin *ab, uint64_t first, u_int n,
+	    uint64_t *buf);
+int	aprocfs_bin_start(struct thread *td, struct aprocfs_bin *ab);
 int	aprocfs_devfill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
 int	aprocfs_devlookup(struct thread *td, const struct aprocfs_key *dkey,
@@ -194,10 +228,18 @@ int	aprocfs_getproc(struct thread *td, const struct aprocfs_key *key,
 	    int flags, struct proc **pp);
 int	aprocfs_ifindex(struct thread *td, const char *name, size_t len,
 	    u_int *idxp);
+int	aprocfs_kpage_fill(struct aprocfs_bin *ab, uint64_t first, u_int n,
+	    uint64_t *buf);
+int	aprocfs_kpage_open(struct mount *mp);
+int	aprocfs_kpage_start(struct aprocfs_bin *ab);
 int	aprocfs_link(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
 int	aprocfs_netfill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
+void	aprocfs_pagemap_end(struct thread *td, struct aprocfs_bin *ab);
+int	aprocfs_pagemap_fill(struct aprocfs_bin *ab, uint64_t first, u_int n,
+	    uint64_t *buf);
+int	aprocfs_pagemap_start(struct thread *td, struct aprocfs_bin *ab);
 int	aprocfs_sysfill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
 int	aprocfs_vget(struct mount *mp, const struct aprocfs_key *key,

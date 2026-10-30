@@ -32,6 +32,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -54,17 +55,34 @@ static struct vfsops	asysfs_vfsops;
 
 static const char *aprocfs_opts[] = {
 	"from",
+	"pagemap",
+	NULL
+};
+
+static const char *asysfs_opts[] = {
+	"from",
 	NULL
 };
 
 static int
 aprocfs_mount(struct mount *mp)
 {
+	struct aprocfs_mount *amp;
+	bool pagemap;
 
 	if ((mp->mnt_flag & (MNT_UPDATE | MNT_ROOTFS)) != 0)
 		return (EOPNOTSUPP);
-	if (vfs_filteropt(mp->mnt_optnew, aprocfs_opts) != 0)
+	if (vfs_filteropt(mp->mnt_optnew, mp->mnt_op == &asysfs_vfsops ?
+	    asysfs_opts : aprocfs_opts) != 0)
 		return (EINVAL);
+	/* Frame numbers show physical memory; a jail cannot ask for them. */
+	pagemap = vfs_flagopt(mp->mnt_optnew, "pagemap", NULL, 0) != 0;
+	if (pagemap && jailed(curthread->td_ucred))
+		return (EPERM);
+	amp = malloc(sizeof(*amp), M_APROCFS, M_WAITOK | M_ZERO);
+	if (pagemap)
+		amp->am_flags |= APROCFS_MNT_PAGEMAP;
+	mp->mnt_data = amp;
 	MNT_ILOCK(mp);
 	mp->mnt_kern_flag |= MNTK_LOOKUP_SHARED | MNTK_EXTENDED_SHARED;
 	MNT_IUNLOCK(mp);
@@ -76,9 +94,15 @@ aprocfs_mount(struct mount *mp)
 static int
 aprocfs_unmount(struct mount *mp, int mntflags)
 {
+	int error;
 
-	return (vflush(mp, 0, (mntflags & MNT_FORCE) != 0 ? FORCECLOSE : 0,
-	    curthread));
+	error = vflush(mp, 0, (mntflags & MNT_FORCE) != 0 ? FORCECLOSE : 0,
+	    curthread);
+	if (error != 0)
+		return (error);
+	free(mp->mnt_data, M_APROCFS);
+	mp->mnt_data = NULL;
+	return (0);
 }
 
 static int

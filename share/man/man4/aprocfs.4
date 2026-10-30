@@ -79,6 +79,21 @@ lists them: a tab and the name, with
 before the tab for a type that needs no device.
 A type that is synthetic, network or loopback, or that a jail can mount,
 needs no device.
+.It Pa kpagecount
+One entry for each physical page frame, from frame 0 to the end of the
+last memory segment: the number of mappings of the page in all address
+spaces, as
+.Xr pmap_page_mapcount 9
+counts them.
+A frame with no page, a free page and an unmanaged page give 0.
+See
+.Sx Page accounting .
+.It Pa kpageflags
+One entry for each physical page frame, as in
+.Pa kpagecount :
+the flags of the page.
+See
+.Sx Page accounting .
 .It Pa meminfo
 Lines of a key, a value and
 .Dq kB :
@@ -352,6 +367,11 @@ escape, for example
 as the
 .Fn getmntent
 function of the Linux and Android C libraries expects.
+.It Pa pagemap
+One entry for each virtual page of the process, from address 0 to the
+end of its address space.
+See
+.Sx Page accounting .
 .It Pa stat
 One line of 52 fields, in the order of the Linux
 .Pa stat
@@ -380,6 +400,7 @@ A thread directory has
 .Pa exe ,
 .Pa fd ,
 .Pa maps ,
+.Pa pagemap ,
 .Pa stat
 and
 .Pa status ,
@@ -469,13 +490,104 @@ the description remains
 A successful
 .Xr linkat 2
 discards the saved path.
+.Ss Page accounting
+The files
+.Pa pagemap ,
+.Pa kpagecount
+and
+.Pa kpageflags
+are arrays of 64-bit entries in the byte order of the machine.
+Entry
+.Ar n
+is at the offset
+.Ar n
+times 8.
+A read can start at any offset and gives the requested bytes up to the
+end of the file.
+A read at or after the end gives 0 bytes.
+.Pp
+A
+.Pa pagemap
+entry has these bits:
+.Bl -tag -width "0-54"
+.It 63
+The page is in memory and mapped in the address space.
+.It 62
+The page is in swap.
+.It 61
+The page belongs to a file or to a shared memory object, or is
+anonymous memory that the mapping shares.
+.It 0\(en54
+The page frame number of a page in memory.
+It is 0 unless the mount has the
+.Cm pagemap
+option and the effective user ID of the credential that opened the file
+is 0.
+.El
+.Pp
+The other bits are 0.
+A page that the process did not touch, an address in a guard area and
+an address with no mapping give 0.
+.Pp
+A
+.Pa kpageflags
+entry has these bits, with the names of the Linux file:
+.Bl -tag -width "KPF_UNEVICTABLE"
+.It Dv KPF_REFERENCED
+Bit 2: the page has its reference flag, or a mapping of it was
+referenced.
+.It Dv KPF_UPTODATE
+Bit 3: all of the page is valid.
+.It Dv KPF_DIRTY
+Bit 4: the page is dirty, or a mapping of it was modified.
+.It Dv KPF_LRU
+Bit 5: the page is in a page queue.
+.It Dv KPF_ACTIVE
+Bit 6: the page is in the active queue.
+.It Dv KPF_MMAP
+Bit 11: the page is mapped.
+.It Dv KPF_ANON
+Bit 12: the page belongs to anonymous memory.
+.It Dv KPF_SWAPBACKED
+Bit 14: the page belongs to an object that swap can back.
+.It Dv KPF_UNEVICTABLE
+Bit 18: the page is wired or in the unswappable queue.
+.It Dv KPF_NOPAGE
+Bit 20: the frame has no page.
+.It Dv KPF_THP
+Bit 22: the page is in a fully populated superpage reservation.
+.El
+.Pp
+The other bits are 0.
+.Pp
+Frame numbers and the kpage files show physical memory.
+.Pa kpagecount
+and
+.Pa kpageflags
+have the mode 0400 and the owner root, and an open of them fails unless
+the mount has the
+.Cm pagemap
+option.
+.Ss Mount options
+.Bl -tag -width "pagemap"
+.It Cm pagemap
+Show page frame numbers in
+.Pa pagemap
+to a reader with the effective user ID 0, and let root open
+.Pa kpagecount
+and
+.Pa kpageflags .
+A jailed process cannot mount with this option; the configuration of
+the jail sets it on the mount of the jail.
+.El
 .Ss Access
 A process directory is visible only to readers that
 .Xr p_cansee 9
 allows, which includes the jail check.
-.Pa fd
-and
+.Pa fd ,
 .Pa maps
+and
+.Pa pagemap
 also need the permission of
 .Xr p_candebug 9 ,
 as the
@@ -491,6 +603,8 @@ on any node fail with
 .Er EINVAL .
 .Sh FILES
 .Bl -tag -width "/proc/self/status" -compact
+.It Pa /proc/kpagecount
+.It Pa /proc/kpageflags
 .It Pa /proc/meminfo
 .It Pa /proc/mounts
 .It Pa /proc/net/unix
@@ -502,6 +616,7 @@ on any node fail with
 .It Pa /proc/<pid>/stat
 .It Pa /proc/<pid>/status
 .It Pa /proc/<pid>/maps
+.It Pa /proc/<pid>/pagemap
 .It Pa /proc/<pid>/fd/<n>
 .It Pa /proc/<pid>/task/<tid>
 .El
@@ -512,6 +627,36 @@ file system on
 .Pa /compat/android/proc :
 .Pp
 .Dl "mount -t aprocfs aprocfs /compat/android/proc"
+.Pp
+To mount it with page frame numbers and the kpage files:
+.Pp
+.Dl "mount -t aprocfs -o pagemap aprocfs /compat/android/proc"
+.Sh ERRORS
+In addition to the errors of
+.Xr nmount 2 ,
+.Xr open 2
+and
+.Xr read 2 :
+.Bl -tag -width Er
+.It Bq Er EACCES
+The reader cannot debug the process of a
+.Pa pagemap
+file that it opens.
+.It Bq Er EACCES
+A user other than root opens
+.Pa kpagecount
+or
+.Pa kpageflags ,
+or the mount does not have the
+.Cm pagemap
+option.
+.It Bq Er EPERM
+A jailed process mounts
+.Nm
+with the
+.Cm pagemap
+option.
+.El
 .Sh SEE ALSO
 .Xr procstat 1 ,
 .Xr jail 2 ,
@@ -524,6 +669,7 @@ file system on
 .Xr mount 8 ,
 .Xr p_candebug 9 ,
 .Xr p_cansee 9 ,
+.Xr pmap_page_mapcount 9 ,
 .Xr pseudofs 9
 .Sh HISTORY
 The
@@ -541,6 +687,14 @@ Its directories of threads and of file descriptors change at run time,
 which
 .Xr pseudofs 9
 does not support.
+.Pp
+.Pa pagemap ,
+.Pa kpagecount
+and
+.Pa kpageflags
+exist only on platforms where
+.Xr pmap_page_mapcount 9
+exists.
 .Sh BUGS
 The open mode of a descriptor does not show in the mode of its
 .Pa fd
@@ -557,3 +711,10 @@ The priority field of
 .Pa stat
 does not show a priority that a timeshare thread borrows through a
 priority-inheritance mutex.
+.Pp
+A
+.Pa pagemap
+entry of a page in swap does not give the swap type and offset.
+The soft-dirty and exclusive bits of
+.Pa pagemap
+are always 0.

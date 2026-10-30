@@ -30,7 +30,7 @@
 KMOD=	aprocfs
 SRCS=	bus_if.h device_if.h pci_if.h vnode_if.h \
 	opt_inet.h opt_inet6.h opt_route.h opt_usb.h \
-	aprocfs_dev.c aprocfs_net.c aprocfs_proc.c aprocfs_sys.c \
-	aprocfs_vfsops.c aprocfs_vnops.c
+	aprocfs_dev.c aprocfs_net.c aprocfs_page.c aprocfs_proc.c \
+	aprocfs_sys.c aprocfs_vfsops.c aprocfs_vnops.c
 
 .include <bsd.kmod.mk>

@@ -57,11 +57,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jail.h>
+#include <limits.h>
 #include <mntopts.h>
 #include <pthread.h>
 #include <pthread_np.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1794,6 +1796,502 @@ ATF_TC_BODY(unload_busy, tc)
 	ATF_CHECK(modfind("asysfs") != -1);
 }
 
+/* The bits of pagemap and kpageflags that the tests check. */
+#define	PM_PRESENT	(1ULL << 63)
+#define	PM_FILE		(1ULL << 61)
+#define	PM_PFN(pme)	((pme) & ((1ULL << 55) - 1))
+#define	KPF_UPTODATE	(1ULL << 3)
+#define	KPF_DIRTY	(1ULL << 4)
+#define	KPF_MMAP	(1ULL << 11)
+#define	KPF_ANON	(1ULL << 12)
+#define	KPF_SWAPBACKED	(1ULL << 14)
+#define	KPF_NOPAGE	(1ULL << 20)
+
+/* nmount(2) with an optional flag option; returns 0 or the errno. */
+static int
+mount_flag(const char *fstype, const char *path, const char *flag)
+{
+	struct iovec *iov;
+	int error, iovlen;
+
+	iov = NULL;
+	iovlen = 0;
+	build_iovec(&iov, &iovlen, __DECONST(char *, "fstype"),
+	    __DECONST(char *, fstype), (size_t)-1);
+	build_iovec(&iov, &iovlen, __DECONST(char *, "fspath"),
+	    __DECONST(char *, path), (size_t)-1);
+	if (flag != NULL)
+		build_iovec(&iov, &iovlen, __DECONST(char *, flag), NULL,
+		    (size_t)-1);
+	error = nmount(iov, iovlen, 0) == 0 ? 0 : errno;
+	free_iovec(&iov, &iovlen);
+	return (error);
+}
+
+static void
+mount_pagemap(void)
+{
+
+	ATF_REQUIRE_EQ(0, mkdir(MNT, 0755));
+	ATF_REQUIRE_EQ(0, mount_flag("aprocfs", MNT, "pagemap"));
+}
+
+/* Entry idx of a binary node. */
+static uint64_t
+node_entry(const char *path, uint64_t idx)
+{
+	uint64_t val;
+	int fd;
+
+	fd = open(path, O_RDONLY);
+	ATF_REQUIRE_MSG(fd >= 0, "open %s: %s", path, strerror(errno));
+	ATF_REQUIRE_MSG(pread(fd, &val, sizeof(val), (off_t)(idx *
+	    sizeof(val))) == (ssize_t)sizeof(val), "pread %s: %s", path,
+	    strerror(errno));
+	close(fd);
+	return (val);
+}
+
+/* The pagemap entry of an address of process pid. */
+static uint64_t
+pagemap_entry(pid_t pid, const volatile void *addr)
+{
+	char path[64];
+
+	proc_path(path, sizeof(path), pid, "pagemap");
+	return (node_entry(path, (uintptr_t)addr / getpagesize()));
+}
+
+/* The lowest start and the highest end of the vm.phys_segs segments. */
+static void
+phys_bounds(uint64_t *startp, uint64_t *endp)
+{
+	uint64_t val;
+	size_t len;
+	char *buf, *p;
+
+	ATF_REQUIRE_EQ(0, sysctlbyname("vm.phys_segs", NULL, &len, NULL, 0));
+	buf = malloc(len);
+	ATF_REQUIRE(buf != NULL);
+	ATF_REQUIRE_EQ(0, sysctlbyname("vm.phys_segs", buf, &len, NULL, 0));
+	*startp = UINT64_MAX;
+	*endp = 0;
+	for (p = buf; (p = strchr(p, '\n')) != NULL;) {
+		p++;
+		if (strncmp(p, "start:", 6) == 0) {
+			val = strtoull(p + 6, NULL, 16);
+			if (val < *startp)
+				*startp = val;
+		} else if (strncmp(p, "end:", 4) == 0) {
+			val = strtoull(p + 4, NULL, 16);
+			if (val > *endp)
+				*endp = val;
+		}
+	}
+	free(buf);
+	ATF_REQUIRE(*startp < *endp);
+}
+
+static volatile char *
+touched_page(int flags, int fd)
+{
+	volatile char *p;
+
+	p = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE, flags, fd, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	/* Written and read: the page is both modified and referenced. */
+	p[0] = 1;
+	ATF_REQUIRE_EQ(1, p[0]);
+	return (p);
+}
+
+APROCFS_TC(pagemap_anon,
+    "A written private anonymous page has a frame with one mapping");
+ATF_TC_BODY(pagemap_anon, tc)
+{
+	volatile char *p;
+	uint64_t flags, pfn, pme;
+
+	mount_pagemap();
+	p = touched_page(MAP_ANON | MAP_PRIVATE, -1);
+	pme = pagemap_entry(getpid(), p);
+	ATF_CHECK((pme & PM_PRESENT) != 0);
+	ATF_CHECK((pme & PM_FILE) == 0);
+	pfn = PM_PFN(pme);
+	ATF_REQUIRE(pfn != 0);
+	flags = node_entry(MNT "/kpageflags", pfn);
+	ATF_CHECK((flags & KPF_ANON) != 0);
+	ATF_CHECK((flags & KPF_DIRTY) != 0);
+	ATF_CHECK((flags & KPF_NOPAGE) == 0);
+	ATF_CHECK_EQ(1, node_entry(MNT "/kpagecount", pfn));
+}
+
+APROCFS_TC(pagemap_shared,
+    "A shared anonymous page has bit 61 and one frame in two processes");
+ATF_TC_BODY(pagemap_shared, tc)
+{
+	volatile char *p;
+	uint64_t cpme, pme;
+	pid_t child;
+	int status, tochild[2], toparent[2];
+	char c;
+
+	mount_pagemap();
+	p = touched_page(MAP_ANON | MAP_SHARED, -1);
+	ATF_REQUIRE_EQ(0, pipe(tochild));
+	ATF_REQUIRE_EQ(0, pipe(toparent));
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		c = p[0];
+		(void)write(toparent[1], &c, 1);
+		(void)read(tochild[0], &c, 1);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(1, read(toparent[0], &c, 1));
+	pme = pagemap_entry(getpid(), p);
+	cpme = pagemap_entry(child, p);
+	ATF_CHECK((pme & (PM_PRESENT | PM_FILE)) == (PM_PRESENT | PM_FILE));
+	ATF_CHECK((cpme & (PM_PRESENT | PM_FILE)) == (PM_PRESENT | PM_FILE));
+	ATF_CHECK(PM_PFN(pme) != 0);
+	ATF_CHECK_EQ(PM_PFN(pme), PM_PFN(cpme));
+	ATF_CHECK_EQ(2, node_entry(MNT "/kpagecount", PM_PFN(pme)));
+	ATF_REQUIRE_EQ(1, write(tochild[1], &c, 1));
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+APROCFS_TC(pagemap_file,
+    "A file page that two processes map counts 2, then 1 after an unmap");
+ATF_TC_BODY(pagemap_file, tc)
+{
+	volatile char *p;
+	uint64_t pfn, pme;
+	pid_t child;
+	int fd, status, tochild[2], toparent[2];
+	char c;
+
+	mount_pagemap();
+	fd = open("mapped", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, ftruncate(fd, getpagesize()));
+	p = touched_page(MAP_SHARED, fd);
+	ATF_REQUIRE_EQ(0, pipe(tochild));
+	ATF_REQUIRE_EQ(0, pipe(toparent));
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		c = p[0];
+		(void)write(toparent[1], &c, 1);
+		(void)read(tochild[0], &c, 1);
+		(void)munmap(__DEVOLATILE(void *, p), getpagesize());
+		(void)write(toparent[1], &c, 1);
+		(void)read(tochild[0], &c, 1);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(1, read(toparent[0], &c, 1));
+	pme = pagemap_entry(getpid(), p);
+	ATF_CHECK((pme & (PM_PRESENT | PM_FILE)) == (PM_PRESENT | PM_FILE));
+	pfn = PM_PFN(pme);
+	ATF_REQUIRE(pfn != 0);
+	ATF_CHECK_EQ(2, node_entry(MNT "/kpagecount", pfn));
+	ATF_REQUIRE_EQ(1, write(tochild[1], &c, 1));
+	ATF_REQUIRE_EQ(1, read(toparent[0], &c, 1));
+	ATF_CHECK_EQ(1, node_entry(MNT "/kpagecount", pfn));
+	ATF_REQUIRE_EQ(1, write(tochild[1], &c, 1));
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	close(fd);
+}
+
+APROCFS_TC(pagemap_none,
+    "An untouched page, a guard and an unmapped address give 0");
+ATF_TC_BODY(pagemap_none, tc)
+{
+	char *g, *p;
+	size_t pg;
+
+	mount_pagemap();
+	pg = getpagesize();
+	p = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	/* The entry has an object now, without the second page. */
+	*(volatile char *)p = 1;
+	ATF_CHECK_EQ(0, pagemap_entry(getpid(), p + pg));
+	g = mmap(NULL, pg, PROT_NONE, MAP_GUARD, -1, 0);
+	ATF_REQUIRE(g != MAP_FAILED);
+	ATF_CHECK_EQ(0, pagemap_entry(getpid(), g));
+	ATF_CHECK_EQ(0, pagemap_entry(getpid(), NULL));
+}
+
+APROCFS_TC(pagemap_read,
+    "pagemap gives a part of an entry, 16 KB at once and 0 at the end");
+ATF_TC_BODY(pagemap_read, tc)
+{
+	struct kinfo_vm_layout kvm;
+	volatile char *p;
+	uint64_t pme;
+	off_t end, off;
+	size_t len;
+	char *big, part[8];
+	int fd, mib[4];
+
+	mount_pagemap();
+	p = touched_page(MAP_ANON | MAP_PRIVATE, -1);
+	fd = open(MNT "/self/pagemap", O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	off = (off_t)((uintptr_t)p / getpagesize() * sizeof(pme));
+	ATF_REQUIRE_EQ(8, pread(fd, &pme, sizeof(pme), off));
+	ATF_CHECK((pme & PM_PRESENT) != 0);
+	/* An offset in an entry gives the rest of that entry. */
+	ATF_REQUIRE_EQ(5, pread(fd, part, 5, off + 3));
+	ATF_CHECK(memcmp(part, (char *)&pme + 3, 5) == 0);
+	/* 16 KB from the middle of an entry spans five chunks in full. */
+	big = malloc(16384);
+	ATF_REQUIRE(big != NULL);
+	ATF_REQUIRE_EQ(16384, pread(fd, big, 16384, off + 3));
+	ATF_CHECK(memcmp(big, (char *)&pme + 3, 5) == 0);
+	free(big);
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_VM_LAYOUT;
+	mib[3] = getpid();
+	len = sizeof(kvm);
+	ATF_REQUIRE_EQ(0, sysctl(mib, nitems(mib), &kvm, &len, NULL, 0));
+	end = (off_t)(kvm.kvm_max_user_addr / getpagesize() * sizeof(pme));
+	ATF_CHECK_EQ(8, pread(fd, part, 8, end - 8));
+	ATF_CHECK_EQ(4, pread(fd, part, 8, end - 4));
+	ATF_CHECK_EQ(0, pread(fd, part, 8, end));
+	ATF_CHECK_EQ(0, pread(fd, part, 8, OFF_MAX - 4));
+	close(fd);
+}
+
+APROCFS_TC(kpageflags,
+    "kpageflags of frame 0, of a frame in a hole and of a dirty page");
+ATF_TC_BODY(kpageflags, tc)
+{
+	volatile char *p;
+	uint64_t end, pfn, start, want;
+	size_t pg;
+
+	mount_pagemap();
+	pg = getpagesize();
+	want = KPF_UPTODATE | KPF_DIRTY | KPF_MMAP | KPF_ANON | KPF_SWAPBACKED;
+	/* libmeminfo's PageAcct.PageFlags test reads frame 0. */
+	(void)node_entry(MNT "/kpageflags", 0);
+	phys_bounds(&start, &end);
+	if (start >= pg) {
+		/* Frame 0 is below the first memory segment. */
+		ATF_CHECK_EQ(KPF_NOPAGE, node_entry(MNT "/kpageflags", 0));
+		ATF_CHECK_EQ(0, node_entry(MNT "/kpagecount", 0));
+	}
+	p = touched_page(MAP_ANON | MAP_PRIVATE, -1);
+	pfn = PM_PFN(pagemap_entry(getpid(), p));
+	ATF_REQUIRE(pfn >= start / pg && pfn < end / pg);
+	ATF_CHECK_EQ(want, node_entry(MNT "/kpageflags", pfn) & (want |
+	    KPF_NOPAGE));
+}
+
+ATF_TC_WITH_CLEANUP(kpage_all);
+ATF_TC_HEAD(kpage_all, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "kpagecount and kpageflags read in full to the end");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "aprocfs");
+	/* Two entries for each page of memory, with WITNESS. */
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_CLEANUP(kpage_all, tc)
+{
+	(void)unmount(MNT, MNT_FORCE);
+}
+ATF_TC_BODY(kpage_all, tc)
+{
+	static const char *nodes[] = {
+		MNT "/kpagecount",
+		MNT "/kpageflags",
+	};
+	uint64_t end, start, total;
+	ssize_t n;
+	size_t i;
+	char *buf;
+	int fd;
+
+	mount_pagemap();
+	phys_bounds(&start, &end);
+	buf = malloc(1024 * 1024);
+	ATF_REQUIRE(buf != NULL);
+	for (i = 0; i < nitems(nodes); i++) {
+		fd = open(nodes[i], O_RDONLY);
+		ATF_REQUIRE_MSG(fd >= 0, "open %s: %s", nodes[i],
+		    strerror(errno));
+		total = 0;
+		while ((n = read(fd, buf, 1024 * 1024)) > 0)
+			total += n;
+		ATF_CHECK_MSG(n == 0, "read %s: %s", nodes[i], strerror(errno));
+		ATF_CHECK_EQ(end / getpagesize() * 8, total);
+		close(fd);
+	}
+	free(buf);
+}
+
+APROCFS_TC(pagemap_candebug, "pagemap needs p_candebug()");
+ATF_TC_BODY(pagemap_candebug, tc)
+{
+	char path[64];
+	size_t len;
+	pid_t child, parent;
+	int see, status;
+
+	len = sizeof(see);
+	ATF_REQUIRE_EQ(0, sysctlbyname("security.bsd.see_other_uids", &see,
+	    &len, NULL, 0));
+	if (see == 0)
+		atf_tc_skip("security.bsd.see_other_uids is 0");
+	mount_pagemap();
+	parent = getpid();
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		if (setgid(65534) != 0 || setuid(65534) != 0)
+			_exit(10);
+		proc_path(path, sizeof(path), parent, "pagemap");
+		if (open(path, O_RDONLY) != -1 || errno != EACCES)
+			_exit(11);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+}
+
+APROCFS_TC(pagemap_nooption,
+    "Without the pagemap option: no frame numbers and no kpage files");
+ATF_TC_BODY(pagemap_nooption, tc)
+{
+	struct stat sb;
+	volatile char *p;
+	uint64_t pme;
+
+	mount_aprocfs();
+	ATF_CHECK(dir_has(MNT, "kpagecount"));
+	ATF_CHECK(dir_has(MNT, "kpageflags"));
+	ATF_CHECK(dir_has(MNT "/self", "pagemap"));
+	ATF_REQUIRE_EQ(0, stat(MNT "/kpagecount", &sb));
+	ATF_CHECK_EQ(S_IFREG | 0400, sb.st_mode);
+	ATF_CHECK_EQ(0, sb.st_uid);
+	p = touched_page(MAP_ANON | MAP_PRIVATE, -1);
+	pme = pagemap_entry(getpid(), p);
+	ATF_CHECK((pme & PM_PRESENT) != 0);
+	ATF_CHECK_EQ(0, PM_PFN(pme));
+	ATF_CHECK_ERRNO(EACCES, open(MNT "/kpagecount", O_RDONLY) == -1);
+	ATF_CHECK_ERRNO(EACCES, open(MNT "/kpageflags", O_RDONLY) == -1);
+}
+
+APROCFS_TC(pagemap_uid,
+    "A reader with another uid gets no frame numbers and no kpage files");
+ATF_TC_BODY(pagemap_uid, tc)
+{
+	volatile char *p;
+	uint64_t pme;
+	pid_t child;
+	int fd, status;
+
+	mount_pagemap();
+	p = touched_page(MAP_ANON | MAP_PRIVATE, -1);
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		if (setgid(65534) != 0 || setuid(65534) != 0)
+			_exit(10);
+		p[0] = 2;
+		fd = open(MNT "/self/pagemap", O_RDONLY);
+		if (fd < 0)
+			_exit(11);
+		if (pread(fd, &pme, sizeof(pme), (off_t)((uintptr_t)p /
+		    getpagesize() * sizeof(pme))) != (ssize_t)sizeof(pme))
+			_exit(12);
+		if ((pme & PM_PRESENT) == 0)
+			_exit(13);
+		if (PM_PFN(pme) != 0)
+			_exit(14);
+		if (open(MNT "/kpagecount", O_RDONLY) != -1 || errno != EACCES)
+			_exit(15);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+}
+
+APROCFS_TC(pagemap_jail,
+    "A jail cannot mount with pagemap, and asysfs does not take it");
+ATF_TC_BODY(pagemap_jail, tc)
+{
+	char cwd[PATH_MAX], mnt[PATH_MAX + 8];
+	pid_t child;
+	int jid, status;
+
+	ATF_REQUIRE_EQ(0, mkdir(MNT, 0755));
+	ATF_CHECK_EQ(EINVAL, mount_flag("asysfs", MNT, "pagemap"));
+	ATF_REQUIRE_EQ(0, mkdir(TMPMNT, 0755));
+	/* jail_attach(2) moves the child to the jail root. */
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	snprintf(mnt, sizeof(mnt), "%s/" TMPMNT, cwd);
+	jid = jail_setv(JAIL_CREATE, "path", "/", "persist", "true",
+	    "allow.mount", "true", "allow.mount.aprocfs", "true",
+	    "enforce_statfs", "1", NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		if (jail_attach(jid) != 0)
+			_exit(10);
+		if (mount_flag("aprocfs", mnt, "pagemap") != EPERM)
+			_exit(11);
+		/* The jail can mount aprocfs: the option is the cause. */
+		if (mount_flag("aprocfs", mnt, NULL) != 0)
+			_exit(12);
+		if (unmount(mnt, 0) != 0)
+			_exit(13);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	(void)jail_remove(jid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+}
+
+APROCFS_TC(pagemap_maps, "maps does not change with pagemap and its reads");
+ATF_TC_BODY(pagemap_maps, tc)
+{
+	static char before[65536], after[65536];
+	uint64_t pme;
+	char *line, *next;
+	int fd;
+
+	mount_pagemap();
+	mount_fs("aprocfs", TMPMNT);
+	read_node(TMPMNT "/self/maps", before, sizeof(before));
+	read_node(MNT "/self/maps", after, sizeof(after));
+	ATF_CHECK_STREQ(before, after);
+	fd = open(MNT "/self/pagemap", O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	for (line = before; *line != '\0'; line = next + 1) {
+		next = strchr(line, '\n');
+		ATF_REQUIRE(next != NULL);
+		ATF_REQUIRE_EQ(8, pread(fd, &pme, sizeof(pme),
+		    (off_t)(strtoul(line, NULL, 16) / getpagesize() *
+		    sizeof(pme))));
+	}
+	close(fd);
+	read_node(TMPMNT "/self/maps", after, sizeof(after));
+	ATF_CHECK_STREQ(before, after);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, tmpfile_path);
@@ -1840,5 +2338,17 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, candebug);
 	ATF_TP_ADD_TC(tp, zombie);
 	ATF_TP_ADD_TC(tp, unload_busy);
+	ATF_TP_ADD_TC(tp, pagemap_anon);
+	ATF_TP_ADD_TC(tp, pagemap_shared);
+	ATF_TP_ADD_TC(tp, pagemap_file);
+	ATF_TP_ADD_TC(tp, pagemap_none);
+	ATF_TP_ADD_TC(tp, pagemap_read);
+	ATF_TP_ADD_TC(tp, kpageflags);
+	ATF_TP_ADD_TC(tp, kpage_all);
+	ATF_TP_ADD_TC(tp, pagemap_candebug);
+	ATF_TP_ADD_TC(tp, pagemap_nooption);
+	ATF_TP_ADD_TC(tp, pagemap_uid);
+	ATF_TP_ADD_TC(tp, pagemap_jail);
+	ATF_TP_ADD_TC(tp, pagemap_maps);
 	return (atf_no_error());
 }
