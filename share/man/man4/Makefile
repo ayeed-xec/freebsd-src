@@ -509,6 +509,7 @@ MAN=	aac.4 \
 	rl.4 \
 	rndtest.4 \
 	route.4 \
+	rtc.4 \
 	rtnetlink.4 \
 	rtsx.4 \
 	rtw88.4 \

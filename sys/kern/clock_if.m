@@ -28,6 +28,26 @@
 
 INTERFACE clock;
 
+HEADER {
+	struct clocktime;
+};
+
+CODE {
+	static int
+	null_clock_alarm_get(device_t dev, struct clocktime *ct,
+	    bool *enabled, bool *pending)
+	{
+		return (EOPNOTSUPP);
+	}
+
+	static int
+	null_clock_alarm_set(device_t dev, const struct clocktime *ct,
+	    bool enabled)
+	{
+		return (EOPNOTSUPP);
+	}
+};
+
 # Interface for clock drivers. This is inspired by the NetBSD device-independent
 # clock code (by Gordon W. Ross).
 
@@ -42,3 +62,18 @@ METHOD int settime {
 	device_t dev;
 	struct timespec *ts;
 };
+
+# The alarm methods take and return the time of the clock itself, with no
+# UTC offset applied.  A disabled alarm can have a time that is not valid.
+METHOD int getalarm {
+	device_t dev;
+	struct clocktime *ct;
+	bool *enabled;
+	bool *pending;
+} DEFAULT null_clock_alarm_get;
+
+METHOD int setalarm {
+	device_t dev;
+	const struct clocktime *ct;
+	bool enabled;
+} DEFAULT null_clock_alarm_set;

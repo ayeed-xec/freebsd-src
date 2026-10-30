@@ -61,8 +61,11 @@
 #include <sys/kernel.h>
 #include <sys/bus.h>
 #include <sys/clock.h>
+#include <sys/conf.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
+#include <sys/priv.h>
+#include <sys/rtcio.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
@@ -98,9 +101,16 @@ SYSCTL_INT(_machdep, OID_AUTO, disable_rtc_set, CTLFLAG_RW, &disable_rtc_set,
  * times returned from clock_gettime(), because the fraction returned will
  * always be zero, but on average the actual fraction at the time of the call
  * should be about .5.
+ *
+ * Each clock has a character device /dev/rtcN, where N is the unit member,
+ * the lowest unit that no other clock in the list uses.  The list lock
+ * protects the list linkage, the unit and schedns.  The other members do not
+ * change while the clock is registered.
  */
 struct rtc_instance {
 	device_t	clockdev;
+	struct cdev	*cdev;
+	int		unit;
 	int		resolution;
 	int		flags;
 	u_int		schedns;
@@ -115,6 +125,17 @@ struct rtc_instance {
  * Clocks are updated using a task running on taskqueue_thread.
  */
 static void settime_task_func(void *arg, int pending);
+
+static d_ioctl_t rtc_ioctl;
+static void	rtc_ct_to_tm(const struct clocktime *ct, struct rtc_time *tm);
+static int	rtc_tm_to_ct(const struct rtc_time *tm, struct clocktime *ct,
+		    struct timespec *ts);
+
+static struct cdevsw rtc_cdevsw = {
+	.d_version =	D_VERSION,
+	.d_ioctl =	rtc_ioctl,
+	.d_name =	"rtc",
+};
 
 /*
  * Registered clocks are kept in a list which is sorted by resolution; the more
@@ -210,10 +231,14 @@ clock_dbgprint_ts(device_t dev, int rw, const struct timespec *ts)
 void
 clock_register_flags(device_t clockdev, long resolution, int flags)
 {
+	struct make_dev_args args;
 	struct rtc_instance *rtc, *newrtc;
+	struct cdev *alias;
+	int error, unit;
 
 	newrtc = malloc(sizeof(*newrtc), M_DEVBUF, M_WAITOK);
 	newrtc->clockdev = clockdev;
+	newrtc->cdev = NULL;
 	newrtc->resolution = (int)resolution;
 	newrtc->flags = flags;
 	newrtc->schedns = 0;
@@ -223,6 +248,15 @@ clock_register_flags(device_t clockdev, long resolution, int flags)
 		    settime_task_func, newrtc);
 
 	sx_xlock(&rtc_list_lock);
+	for (unit = 0;; unit++) {
+		LIST_FOREACH(rtc, &rtc_list, rtc_entries) {
+			if (rtc->unit == unit)
+				break;
+		}
+		if (rtc == NULL)
+			break;
+	}
+	newrtc->unit = unit;
 	if (LIST_EMPTY(&rtc_list)) {
 		LIST_INSERT_HEAD(&rtc_list, newrtc, rtc_entries);
 	} else {
@@ -241,6 +275,28 @@ clock_register_flags(device_t clockdev, long resolution, int flags)
 	device_printf(clockdev,
 	    "registered as a time-of-day clock, resolution %d.%6.6ds\n",
 	    newrtc->resolution / 1000000, newrtc->resolution % 1000000);
+
+	make_dev_args_init(&args);
+	args.mda_flags = MAKEDEV_WAITOK | MAKEDEV_CHECKNAME;
+	args.mda_devsw = &rtc_cdevsw;
+	args.mda_uid = UID_ROOT;
+	args.mda_gid = GID_WHEEL;
+	args.mda_mode = 0600;
+	args.mda_si_drv1 = newrtc;
+	error = make_dev_s(&args, &newrtc->cdev, "rtc%d", unit);
+	if (error != 0) {
+		newrtc->cdev = NULL;
+		device_printf(clockdev, "cannot create /dev/rtc%d, error %d\n",
+		    unit, error);
+		return;
+	}
+	if (unit == 0) {
+		error = make_dev_alias_p(MAKEDEV_WAITOK | MAKEDEV_CHECKNAME,
+		    &alias, newrtc->cdev, "rtc");
+		if (error != 0)
+			device_printf(clockdev,
+			    "cannot create /dev/rtc, error %d\n", error);
+	}
 }
 
 void
@@ -253,21 +309,32 @@ clock_register(device_t dev, long res)
 void
 clock_unregister(device_t clockdev)
 {
-	struct rtc_instance *rtc, *tmp;
+	struct rtc_instance *rtc;
 
 	sx_xlock(&rtc_list_lock);
-	LIST_FOREACH_SAFE(rtc, &rtc_list, rtc_entries, tmp) {
-		if (rtc->clockdev == clockdev) {
-			LIST_REMOVE(rtc, rtc_entries);
+	LIST_FOREACH(rtc, &rtc_list, rtc_entries) {
+		if (rtc->clockdev == clockdev)
 			break;
-		}
 	}
 	sx_xunlock(&rtc_list_lock);
-	if (rtc != NULL) {
-		taskqueue_cancel_timeout(taskqueue_thread, &rtc->stask, NULL);
-		taskqueue_drain_timeout(taskqueue_thread, &rtc->stask);
-		free(rtc, M_DEVBUF);
-	}
+	if (rtc == NULL)
+		return;
+
+	/*
+	 * destroy_dev() sleeps until no thread is in rtc_ioctl(), so call it
+	 * without the list lock.  The clock stays on the list until then, so
+	 * a clock that registers in the meantime does not take its unit and
+	 * device name.
+	 */
+	if (rtc->cdev != NULL)
+		destroy_dev(rtc->cdev);
+
+	sx_xlock(&rtc_list_lock);
+	LIST_REMOVE(rtc, rtc_entries);
+	sx_xunlock(&rtc_list_lock);
+	taskqueue_cancel_timeout(taskqueue_thread, &rtc->stask, NULL);
+	taskqueue_drain_timeout(taskqueue_thread, &rtc->stask);
+	free(rtc, M_DEVBUF);
 }
 
 void
@@ -421,4 +488,136 @@ sysctl_clock_do_io(SYSCTL_HANDLER_ARGS)
 	}
 
 	return (0);
+}
+
+/*
+ * Convert the time of a clock to the struct tm form.  The clock does not keep
+ * the day of the week or the day of the year; compute them when the time is
+ * valid and use -1 when it is not, as it can be for a disabled alarm.
+ */
+static void
+rtc_ct_to_tm(const struct clocktime *ct, struct rtc_time *tm)
+{
+	struct clocktime jan1;
+	struct timespec ts, jan1ts;
+
+	tm->tm_sec = ct->sec;
+	tm->tm_min = ct->min;
+	tm->tm_hour = ct->hour;
+	tm->tm_mday = ct->day;
+	tm->tm_mon = ct->mon - 1;
+	tm->tm_year = ct->year - 1900;
+	tm->tm_wday = -1;
+	tm->tm_yday = -1;
+	tm->tm_isdst = 0;
+
+	jan1 = *ct;
+	jan1.mon = 1;
+	jan1.day = 1;
+	jan1.hour = 0;
+	jan1.min = 0;
+	jan1.sec = 0;
+	if (ct->year >= POSIX_BASE_YEAR && clock_ct_to_ts(ct, &ts) == 0 &&
+	    clock_ct_to_ts(&jan1, &jan1ts) == 0) {
+		tm->tm_wday = (ts.tv_sec / SECDAY + 4) % 7;
+		tm->tm_yday = (ts.tv_sec - jan1ts.tv_sec) / SECDAY;
+	}
+}
+
+/*
+ * Check the struct tm form of a time and convert it.  The tm_wday, tm_yday and
+ * tm_isdst members are not used.
+ */
+static int
+rtc_tm_to_ct(const struct rtc_time *tm, struct clocktime *ct,
+    struct timespec *ts)
+{
+
+	if (tm->tm_sec < 0 || tm->tm_sec > 59 || tm->tm_min < 0 ||
+	    tm->tm_min > 59 || tm->tm_hour < 0 || tm->tm_hour > 23 ||
+	    tm->tm_mday < 1 || tm->tm_mday > 31 || tm->tm_mon < 0 ||
+	    tm->tm_mon > 11 || tm->tm_year < POSIX_BASE_YEAR - 1900 ||
+	    tm->tm_year > 9999 - 1900)
+		return (EINVAL);
+	ct->year = tm->tm_year + 1900;
+	ct->mon = tm->tm_mon + 1;
+	ct->day = tm->tm_mday;
+	ct->hour = tm->tm_hour;
+	ct->min = tm->tm_min;
+	ct->sec = tm->tm_sec;
+	ct->dow = 0;
+	ct->nsec = 0;
+	return (clock_ct_to_ts(ct, ts));
+}
+
+/*
+ * The ioctls give the time that the clock keeps, with no UTC offset and no
+ * resolution adjustment, so the time is local time when the clock keeps local
+ * time (machdep.wall_cmos_clock).  A set changes only the clock, not the
+ * system time.
+ */
+static int
+rtc_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
+    struct thread *td)
+{
+	struct clocktime ct;
+	struct timespec ts;
+	struct rtc_instance *rtc;
+	struct rtc_wkalrm *alm;
+	bool enabled, pending;
+	int error;
+
+	rtc = dev->si_drv1;
+	switch (cmd) {
+	case RTCIOCRDTIME:
+		error = CLOCK_GETTIME(rtc->clockdev, &ts);
+		if (error != 0)
+			return (error);
+		if ((rtc->flags & CLOCKF_GETTIME_NO_ADJ) != 0)
+			ts.tv_sec -= utc_offset();
+		if (ts.tv_sec < 0 || ts.tv_nsec < 0)
+			return (EINVAL);
+		clock_ts_to_ct(&ts, &ct);
+		rtc_ct_to_tm(&ct, (struct rtc_time *)data);
+		return (0);
+	case RTCIOCSETTIME:
+		error = priv_check(td, PRIV_SETTIMEOFDAY);
+		if (error != 0)
+			return (error);
+		if (disable_rtc_set)
+			return (EPERM);
+		/* Such a clock writes the system time, not a given time. */
+		if ((rtc->flags & CLOCKF_SETTIME_NO_TS) != 0)
+			return (EOPNOTSUPP);
+		error = rtc_tm_to_ct((struct rtc_time *)data, &ct, &ts);
+		if (error != 0)
+			return (error);
+		/* The driver takes the UTC offset away itself. */
+		if ((rtc->flags & CLOCKF_SETTIME_NO_ADJ) != 0)
+			ts.tv_sec += utc_offset();
+		return (CLOCK_SETTIME(rtc->clockdev, &ts));
+	case RTCIOCWKALMRD:
+		alm = (struct rtc_wkalrm *)data;
+		error = CLOCK_GETALARM(rtc->clockdev, &ct, &enabled, &pending);
+		if (error != 0)
+			return (error);
+		alm->enabled = enabled;
+		alm->pending = pending;
+		rtc_ct_to_tm(&ct, &alm->time);
+		return (0);
+	case RTCIOCWKALMSET:
+		error = priv_check(td, PRIV_SETTIMEOFDAY);
+		if (error != 0)
+			return (error);
+		alm = (struct rtc_wkalrm *)data;
+		bzero(&ct, sizeof(ct));
+		if (alm->enabled != 0) {
+			error = rtc_tm_to_ct(&alm->time, &ct, &ts);
+			if (error != 0)
+				return (error);
+		}
+		return (CLOCK_SETALARM(rtc->clockdev, &ct, alm->enabled != 0));
+	default:
+		return (ENOTTY);
+	}
 }
