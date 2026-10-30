@@ -401,6 +401,7 @@ FBSD_1.9 {
 	mremap;
 	pdrfork;
 	pdrfork_thread;
+	pivot_root;
 	renameat2;
 	rfork_ids;
 	syncfs;
