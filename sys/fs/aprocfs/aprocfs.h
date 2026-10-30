@@ -82,6 +82,9 @@ enum aprocfs_type {
 	APROCFS_UUID,		/* /sys/kernel/random/uuid */
 	APROCFS_ENTROPY,	/* /sys/kernel/random/entropy_avail */
 	APROCFS_POOLSIZE,	/* /sys/kernel/random/poolsize */
+	APROCFS_CWD,		/* cwd */
+	APROCFS_FDINFODIR,	/* fdinfo */
+	APROCFS_FDINFO,		/* fdinfo/<n> */
 	ASYSFS_ROOT,		/* asysfs / */
 	ASYSFS_CLASS,		/* /class */
 	ASYSFS_CLASSNET,	/* /class/net */

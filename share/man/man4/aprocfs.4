@@ -236,6 +236,11 @@ It is empty for a zombie and for a system process.
 The name of the first thread, or the command name if the thread has
 no name, and a newline.
 The name has at most 15 bytes.
+.It Pa cwd
+A symbolic link to the working directory, as the reader's root shows its
+path.
+The reader must be able to debug the process
+.Pq Xr p_candebug 9 .
 .It Pa exe
 A symbolic link to the executable, as the
 .Va kern.proc.pathname
@@ -244,6 +249,22 @@ sysctl gives it.
 A directory with one entry for each open file descriptor.
 See
 .Sx File descriptors .
+.It Pa fdinfo
+A directory with one file for each open file descriptor:
+.Li pos
+(the offset),
+.Li flags
+(the open flags in octal, as
+.Dv F_GETFL
+gives them),
+.Li mnt_id
+(the file system identifier of the mount, or 0)
+and
+.Li ino
+(the number that
+.Pa fd
+shows).
+The reader must be able to debug the process.
 .It Pa maps
 One line for each entry of the address space, as the
 .Va kern.proc.vmmap

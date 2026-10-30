@@ -36,6 +36,7 @@
 #include <sys/capsicum.h>
 #include <sys/cpuset.h>
 #include <sys/exec.h>
+#include <sys/fcntl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
 #include <sys/jail.h>
@@ -128,9 +129,13 @@ static int	aprocfs_do_cmdline(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_comm(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
+static int	aprocfs_do_cwd(struct thread *td,
+		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_exe(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_fd(struct thread *td,
+		    const struct aprocfs_key *key, struct sbuf *sb);
+static int	aprocfs_do_fdinfo(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_maps(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb,
@@ -222,6 +227,8 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_netunix(td, sb));
 	case APROCFS_MOUNTS:
 		return (aprocfs_do_mounts(td, key, sb));
+	case APROCFS_FDINFO:
+		return (aprocfs_do_fdinfo(td, key, sb));
 	case APROCFS_UPTIME:
 	case APROCFS_SYSSTAT:
 	case APROCFS_MEMINFO:
@@ -268,6 +275,8 @@ aprocfs_link(struct thread *td, const struct aprocfs_key *key,
 		return (0);
 	case APROCFS_EXE:
 		return (aprocfs_do_exe(td, key, sb));
+	case APROCFS_CWD:
+		return (aprocfs_do_cwd(td, key, sb));
 	case APROCFS_FD:
 		return (aprocfs_do_fd(td, key, sb));
 	case ASYSFS_NETLINK:
@@ -643,6 +652,80 @@ aprocfs_do_exe(struct thread *td, const struct aprocfs_key *key,
 	}
 	free(freepath, M_TEMP);
 	free(binname, M_APROCFS);
+	return (error);
+}
+
+/*
+ * cwd: the path of the working directory in the reader's root.  An exiting
+ * process has none; exit1() frees it only after the holds are gone, so a
+ * hold taken before P_WEXIT keeps it.
+ */
+static int
+aprocfs_do_cwd(struct thread *td, const struct aprocfs_key *key,
+    struct sbuf *sb)
+{
+	char *fullpath, *freepath;
+	struct pwd *pwd;
+	struct proc *p;
+	int error;
+
+	error = aprocfs_getproc(td, key, PGET_CANDEBUG, &p);
+	if (error != 0)
+		return (error);
+	if ((p->p_flag & P_WEXIT) != 0) {
+		PROC_UNLOCK(p);
+		return (ENOENT);
+	}
+	_PHOLD(p);
+	PROC_UNLOCK(p);
+	pwd = pwd_hold_proc(p);
+	PRELE(p);
+	error = vn_fullpath(pwd->pwd_cdir, &fullpath, &freepath);
+	if (error == 0) {
+		sbuf_cat(sb, fullpath);
+		free(freepath, M_TEMP);
+	}
+	pwd_drop(pwd);
+	return (error);
+}
+
+/*
+ * fdinfo/<n>: the offset, the open flags as F_GETFL gives them (the native
+ * values that bionic-freebsd uses), the file system id of the mount and the
+ * file number that fd/<n> also shows.
+ */
+static int
+aprocfs_do_fdinfo(struct thread *td, const struct aprocfs_key *key,
+    struct sbuf *sb)
+{
+	struct stat st;
+	struct file *fp;
+	struct proc *p;
+	int error, mntid;
+
+	error = aprocfs_getproc(td, key, PGET_CANDEBUG, &p);
+	if (error != 0)
+		return (error);
+	if ((p->p_flag & P_WEXIT) != 0) {
+		PROC_UNLOCK(p);
+		return (ENOENT);
+	}
+	_PHOLD(p);
+	PROC_UNLOCK(p);
+	error = fget_remote(td, p, key->ak_fd, &fp);
+	PRELE(p);
+	if (error != 0)
+		return (ENOENT);
+	error = fo_stat(fp, &st, td->td_ucred);
+	if (error == 0) {
+		mntid = fp->f_type == DTYPE_VNODE && fp->f_vnode != NULL &&
+		    fp->f_vnode->v_mount != NULL ?
+		    fp->f_vnode->v_mount->mnt_stat.f_fsid.val[0] : 0;
+		sbuf_printf(sb, "pos:\t%jd\nflags:\t0%o\nmnt_id:\t%d\n"
+		    "ino:\t%ju\n", (intmax_t)foffset_get(fp),
+		    OFLAGS(fp->f_flag), mntid, (uintmax_t)st.st_ino);
+	}
+	fdrop(fp, td);
 	return (error);
 }
 

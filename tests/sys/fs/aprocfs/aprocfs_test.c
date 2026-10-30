@@ -507,6 +507,73 @@ ATF_TC_BODY(partitions, tc)
 	}
 }
 
+APROCFS_TC(cwd, "cwd is a link to the working directory");
+ATF_TC_BODY(cwd, tc)
+{
+	char buf[PATH_MAX], c, path[64], want[PATH_MAX];
+	ssize_t len;
+	pid_t child;
+	int done[2], ready[2], status;
+
+	mount_aprocfs();
+	ATF_REQUIRE(getcwd(want, sizeof(want)) != NULL);
+	len = readlink(MNT "/self/cwd", buf, sizeof(buf) - 1);
+	ATF_REQUIRE(len > 0);
+	buf[len] = '\0';
+	ATF_CHECK_STREQ(want, buf);
+
+	/* Another process: the directory that it changed to. */
+	ATF_REQUIRE_EQ(0, pipe(ready));
+	ATF_REQUIRE_EQ(0, pipe(done));
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		if (chdir("/tmp") != 0 || write(ready[1], "r", 1) != 1)
+			_exit(1);
+		(void)read(done[0], &c, 1);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(1, read(ready[0], &c, 1));
+	proc_path(path, sizeof(path), child, "cwd");
+	len = readlink(path, buf, sizeof(buf) - 1);
+	ATF_REQUIRE(len > 0);
+	buf[len] = '\0';
+	ATF_CHECK_STREQ("/tmp", buf);
+	ATF_REQUIRE_EQ(1, write(done[1], "d", 1));
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+}
+
+APROCFS_TC(fdinfo, "fdinfo has the offset, flags, mount and inode");
+ATF_TC_BODY(fdinfo, tc)
+{
+	char buf[256], name[16], path[64];
+	struct stat sb, sb2;
+	long long pos;
+	unsigned long long ino;
+	unsigned int flags;
+	int fd, mntid;
+
+	mount_aprocfs();
+	fd = open("data", O_RDWR | O_CREAT | O_APPEND, 0600);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(5, write(fd, "hello", 5));
+	ATF_REQUIRE_EQ(0, fstat(fd, &sb));
+	snprintf(path, sizeof(path), MNT "/self/fdinfo/%d", fd);
+	read_node(path, buf, sizeof(buf));
+	ATF_REQUIRE_MSG(sscanf(buf, "pos:\t%lld\nflags:\t%o\nmnt_id:\t%d\n"
+	    "ino:\t%llu\n", &pos, &flags, &mntid, &ino) == 4, "%s", buf);
+	ATF_CHECK_EQ(5, pos);
+	ATF_CHECK_EQ(O_RDWR, (int)(flags & O_ACCMODE));
+	ATF_CHECK((flags & O_APPEND) != 0);
+	ATF_CHECK_EQ((unsigned long long)sb.st_ino, ino);
+	ATF_REQUIRE_EQ(0, lstat(path, &sb2));
+	ATF_CHECK(S_ISREG(sb2.st_mode));
+	snprintf(name, sizeof(name), "%d", fd);
+	ATF_CHECK(dir_has(MNT "/self/fdinfo", name));
+	close(fd);
+	ATF_CHECK_ERRNO(ENOENT, open(path, O_RDONLY) == -1);
+}
+
 /* A version 4 UUID in the 8-4-4-4-12 form and a newline. */
 static bool
 is_uuid(const char *s)
@@ -1540,6 +1607,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, modules);
 	ATF_TP_ADD_TC(tp, partitions);
 	ATF_TP_ADD_TC(tp, syskernel);
+	ATF_TP_ADD_TC(tp, cwd);
+	ATF_TP_ADD_TC(tp, fdinfo);
 	ATF_TP_ADD_TC(tp, stat);
 	ATF_TP_ADD_TC(tp, task);
 	ATF_TP_ADD_TC(tp, status);

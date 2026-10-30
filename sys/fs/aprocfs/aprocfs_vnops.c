@@ -135,8 +135,10 @@ static const struct aprocfs_ent aprocfs_random_ents[] = {
 static const struct aprocfs_ent aprocfs_proc_ents[] = {
 	{ "cmdline",	APROCFS_CMDLINE },
 	{ "comm",	APROCFS_COMM },
+	{ "cwd",	APROCFS_CWD },
 	{ "exe",	APROCFS_EXE },
 	{ "fd",		APROCFS_FDDIR },
+	{ "fdinfo",	APROCFS_FDINFODIR },
 	{ "maps",	APROCFS_MAPS },
 	{ "mounts",	APROCFS_MOUNTS },
 	{ "stat",	APROCFS_STAT },
@@ -213,6 +215,7 @@ static int	aprocfs_fd_cb(struct proc *p, int fd, struct file *fp,
 static ino_t	aprocfs_fileid(const struct aprocfs_key *key);
 static int	aprocfs_id(const char *name, size_t len, int *idp);
 static int	aprocfs_if_cb(if_t ifp, void *arg);
+static bool	aprocfs_lookup_unlocked(enum aprocfs_type type);
 static void	aprocfs_parent(const struct aprocfs_key *key,
 		    struct aprocfs_key *pkey);
 static int	aprocfs_readdir_fill(struct thread *td,
@@ -266,6 +269,7 @@ aprocfs_vtype(const struct aprocfs_key *key)
 	case APROCFS_TASKDIR:
 	case APROCFS_TASK:
 	case APROCFS_FDDIR:
+	case APROCFS_FDINFODIR:
 	case APROCFS_NET:
 	case ASYSFS_ROOT:
 	case ASYSFS_CLASS:
@@ -279,6 +283,7 @@ aprocfs_vtype(const struct aprocfs_key *key)
 		return (VDIR);
 	case APROCFS_SELF:
 	case APROCFS_EXE:
+	case APROCFS_CWD:
 	case APROCFS_MOUNTSLINK:
 	case ASYSFS_NETLINK:
 		return (VLNK);
@@ -298,6 +303,9 @@ aprocfs_check(enum aprocfs_type type)
 	case APROCFS_FDDIR:
 	case APROCFS_FD:
 	case APROCFS_MAPS:
+	case APROCFS_CWD:
+	case APROCFS_FDINFODIR:
+	case APROCFS_FDINFO:
 		return (PGET_CANDEBUG);
 	default:
 		return (0);
@@ -315,8 +323,8 @@ aprocfs_fileid(const struct aprocfs_key *key)
 
 	owner = key->ak_tid != 0 ? (uint64_t)key->ak_tid :
 	    (uint64_t)key->ak_pid;
-	id = key->ak_type == APROCFS_FD ? (uint64_t)key->ak_fd :
-	    (uint64_t)key->ak_ifindex;
+	id = key->ak_type == APROCFS_FD || key->ak_type == APROCFS_FDINFO ?
+	    (uint64_t)key->ak_fd : (uint64_t)key->ak_ifindex;
 	return ((ino_t)(owner << 32 | id << 8 | (uint64_t)key->ak_type));
 }
 
@@ -397,6 +405,7 @@ aprocfs_parent(const struct aprocfs_key *key, struct aprocfs_key *pkey)
 		pkey->ak_pid = key->ak_pid;
 		break;
 	case APROCFS_FDDIR:
+	case APROCFS_FDINFODIR:
 		pkey->ak_type = (key->ak_flags & APROCFS_KF_TASK) != 0 ?
 		    APROCFS_TASK : APROCFS_PROC;
 		pkey->ak_pid = key->ak_pid;
@@ -592,8 +601,45 @@ aprocfs_child(struct thread *td, const struct aprocfs_key *dkey,
 		key->ak_flags = (dkey->ak_flags & APROCFS_KF_TASK) |
 		    (anon && vpp != NULL ? APROCFS_KF_ANON : 0);
 		return (0);
+	case APROCFS_FDINFODIR:
+		error = aprocfs_getproc(td, dkey, PGET_CANDEBUG, &p);
+		if (error != 0)
+			return (error);
+		if ((p->p_flag & P_WEXIT) != 0) {
+			PROC_UNLOCK(p);
+			return (ENOENT);
+		}
+		_PHOLD(p);
+		PROC_UNLOCK(p);
+		error = aprocfs_fd_anon(td, p, id, &anon, NULL);
+		PRELE(p);
+		if (error != 0)
+			return (error);
+		key->ak_type = APROCFS_FDINFO;
+		key->ak_pid = dkey->ak_pid;
+		key->ak_tid = dkey->ak_tid;
+		key->ak_fd = id;
+		key->ak_flags = dkey->ak_flags & APROCFS_KF_TASK;
+		return (0);
 	default:
 		return (ENOENT);
+	}
+}
+
+/*
+ * The directories whose lookup takes a lock that is not taken under a vnode
+ * lock: the descriptor table lock.
+ */
+static bool
+aprocfs_lookup_unlocked(enum aprocfs_type type)
+{
+
+	switch (type) {
+	case APROCFS_FDDIR:
+	case APROCFS_FDINFODIR:
+		return (true);
+	default:
+		return (false);
 	}
 }
 
@@ -630,14 +676,13 @@ aprocfs_lookup(struct vop_lookup_args *ap)
 		    cnp->cn_lkflags, ap->a_vpp));
 	}
 	dkey = VTOAPN(dvp)->an_key;
-	if (dkey.ak_type != APROCFS_FDDIR) {
+	if (!aprocfs_lookup_unlocked(dkey.ak_type)) {
 		error = aprocfs_child(curthread, &dkey, cnp->cn_nameptr,
 		    cnp->cn_namelen, &key, NULL);
 	} else {
 		/*
-		 * The descriptor table lock is not taken under a vnode lock,
-		 * so look the descriptor up with the directory unlocked.  A
-		 * vnode of the descriptor is locked before the directory, as
+		 * Look the entry up with the directory unlocked.  A vnode of
+		 * the descriptor is locked before the directory, as
 		 * vn_vget_ino_gen() does.
 		 */
 		fvp = NULL;
@@ -898,13 +943,14 @@ aprocfs_fd_cb(struct proc *p, int fd, struct file *fp __unused, void *arg)
 
 	dc = arg;
 	memset(&key, 0, sizeof(key));
-	key.ak_type = APROCFS_FD;
+	key.ak_type = dc->dc_key->ak_type == APROCFS_FDDIR ? APROCFS_FD :
+	    APROCFS_FDINFO;
 	key.ak_pid = p->p_pid;
 	key.ak_tid = dc->dc_key->ak_tid;
 	key.ak_fd = fd;
 	snprintf(name, sizeof(name), "%d", fd);
-	return (aprocfs_dirent(dc, name, DT_LNK, aprocfs_fileid(&key)) ?
-	    0 : ENOSPC);
+	return (aprocfs_dirent(dc, name, key.ak_type == APROCFS_FD ? DT_LNK :
+	    DT_REG, aprocfs_fileid(&key)) ? 0 : ENOSPC);
 }
 
 /* One interface: a link in class/net, a directory in devices/virtual/net. */
@@ -990,6 +1036,7 @@ aprocfs_readdir_fill(struct thread *td, const struct aprocfs_key *key,
 		PROC_UNLOCK(p);
 		return (0);
 	case APROCFS_FDDIR:
+	case APROCFS_FDINFODIR:
 		error = aprocfs_getproc(td, key, PGET_CANDEBUG, &p);
 		if (error != 0)
 			return (error);
