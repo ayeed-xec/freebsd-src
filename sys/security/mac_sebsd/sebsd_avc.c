@@ -48,6 +48,7 @@
 #include <sys/sbuf.h>
 #include <sys/smr.h>
 #include <sys/sx.h>
+#include <sys/sysctl.h>
 
 #include <machine/atomic.h>
 
@@ -95,6 +96,10 @@ static uint32_t nsidtext, capsidtext;
 static size_t	sidtext_size;
 static struct sebsd_sidtext *sidhash[SIDHASH_SIZE];
 static struct avc_ent *avc;
+
+SYSCTL_DECL(_security_mac_sebsd);
+SYSCTL_UINT(_security_mac_sebsd, OID_AUTO, sids, CTLFLAG_RD, &nsidtext, 0,
+    "Number of dynamic SIDs");
 
 void
 sebsd_avc_init(void)
@@ -261,9 +266,12 @@ text_context(const struct sebsd_policy *pol, const struct sebsd_sidtext *t)
 	return (nc);
 }
 
-/* Find or make the SID of a canonical context text. */
+/*
+ * Find the SID of a canonical context text, or make it if create is
+ * true.  ENOENT: the text has no SID and create is false.
+ */
 static int
-text_sid(const char *text, size_t len, uint32_t *sidp)
+text_sid(const char *text, size_t len, bool create, uint32_t *sidp)
 {
 	struct sebsd_sidarr *a, *na;
 	struct sebsd_sidtext *t, **nt;
@@ -280,6 +288,10 @@ text_sid(const char *text, size_t len, uint32_t *sidp)
 			sx_xunlock(&sebsd_sid_lock);
 			return (0);
 		}
+	}
+	if (!create) {
+		sx_xunlock(&sebsd_sid_lock);
+		return (ENOENT);
 	}
 	if (nsidtext == SEBSD_SID_MAX ||
 	    sidtext_size + len + 1 > SEBSD_SIDTEXT_MAX) {
@@ -326,7 +338,7 @@ text_sid(const char *text, size_t len, uint32_t *sidp)
 
 int
 sebsd_context_to_sid(const struct sebsd_state *st,
-    const struct sebsd_context *c, uint32_t *sidp)
+    const struct sebsd_context *c, bool create, uint32_t *sidp)
 {
 	const struct sebsd_policy *pol;
 	size_t len;
@@ -344,7 +356,8 @@ sebsd_context_to_sid(const struct sebsd_state *st,
 	}
 	buf = malloc(SEBSD_CONTEXT_MAX, M_SEBSD, M_WAITOK);
 	len = sebsd_context_format(pol, c, buf, SEBSD_CONTEXT_MAX);
-	error = len > SEBSD_CONTEXT_MAX ? EINVAL : text_sid(buf, len - 1, sidp);
+	error = len > SEBSD_CONTEXT_MAX ? EINVAL :
+	    text_sid(buf, len - 1, create, sidp);
 	free(buf, M_SEBSD);
 	return (error);
 }
@@ -359,7 +372,7 @@ sebsd_text_to_sid(const struct sebsd_state *st, const char *s, size_t len,
 	if ((error = sebsd_context_parse(st->pol, s, len, &c)) != 0)
 		return (error);
 	if (sebsd_context_valid(st->pol, &c))
-		error = sebsd_context_to_sid(st, &c, sidp);
+		error = sebsd_context_to_sid(st, &c, true, sidp);
 	else
 		error = EINVAL;
 	sebsd_context_free(&c);
@@ -506,7 +519,7 @@ sebsd_new_sid(uint32_t ssid, uint32_t tsid, enum sebsd_kclass kc,
 		if (!sebsd_context_valid(pol, &c) && sebsd_enforce)
 			error = EACCES;
 		else
-			error = sebsd_context_to_sid(st, &c, sidp);
+			error = sebsd_context_to_sid(st, &c, true, sidp);
 		sebsd_context_free(&c);
 	}
 	namefree = !ftrans_any(pol, t->type, cls);

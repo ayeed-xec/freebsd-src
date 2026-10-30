@@ -601,7 +601,7 @@ void	sebsd_state_put(struct sebsd_state *st);
 const struct sebsd_context *sebsd_sid_context(const struct sebsd_state *st,
 	    uint32_t sid);
 int	sebsd_context_to_sid(const struct sebsd_state *st,
-	    const struct sebsd_context *c, uint32_t *sidp);
+	    const struct sebsd_context *c, bool create, uint32_t *sidp);
 int	sebsd_text_to_sid(const struct sebsd_state *st, const char *s,
 	    size_t len, uint32_t *sidp);
 int	sebsd_sid_format(uint32_t sid, struct sbuf *sb);
@@ -634,6 +634,9 @@ uint32_t sebsd_prev_sid(struct thread *td);
 int	sebsd_check(uint32_t ssid, uint32_t tsid, enum sebsd_kclass kc,
 	    uint32_t perms);
 void	sebsd_label_vnodes(void);
+int	sebsd_request_sid(struct ucred *cred, const char *s, size_t len,
+	    uint32_t self, enum sebsd_kclass kc, enum sebsd_kclass last,
+	    uint32_t perms, uint32_t *sidp);
 
 /* sebsd_if.c */
 void	sebsd_if_init(void);
@@ -642,7 +645,7 @@ int	sebsd_manager(struct ucred *cred);
 int	sebsd_syscall(struct thread *td, int call, void *arg);
 void	sebsd_audit(uint32_t ssid, uint32_t tsid, enum sebsd_kclass kc,
 	    uint32_t perms, bool denied, bool permissive, const char *name,
-	    size_t namelen);
+	    size_t namelen, const char *tctx);
 
 #endif
 

@@ -389,7 +389,7 @@ SYSINIT(sebsd_dev, SI_SUB_DRIVERS, SI_ORDER_ANY, sebsd_dev_init, NULL);
 /* sysctl */
 
 SYSCTL_DECL(_security_mac);
-static SYSCTL_NODE(_security_mac, OID_AUTO, sebsd,
+SYSCTL_NODE(_security_mac, OID_AUTO, sebsd,
     CTLFLAG_RW | CTLFLAG_MPSAFE, 0, "mac_sebsd(4) policy");
 
 static u_long	audit_dropped;
@@ -536,15 +536,19 @@ format_out(const struct sebsd_state *st, const struct sebsd_context *c,
 	return (error);
 }
 
+/*
+ * A new context of an attribute needs the permission that its use checks:
+ * transition at exec, create of a file or of a socket.
+ */
 static int
 cmd_attr(struct thread *td, int call, struct sebsd_attr_args *a)
 {
-	struct sebsd_state *st;
 	struct sebsd_td *t;
 	uint32_t *attrp, sid;
 	size_t len;
 	char *buf, *s;
-	u_int perm;
+	enum sebsd_kclass kc, last;
+	u_int nperm, perm;
 	int error;
 
 	t = sebsd_td(td, true);
@@ -552,20 +556,29 @@ cmd_attr(struct thread *td, int call, struct sebsd_attr_args *a)
 	case SEBSD_ATTR_EXEC:
 		attrp = &t->exec;
 		perm = SEBSD_P_SETEXEC;
+		kc = last = SEBSD_KC_PROCESS;
+		nperm = SEBSD_P_TRANSITION;
 		break;
 	case SEBSD_ATTR_FSCREATE:
 		attrp = &t->fscreate;
 		perm = SEBSD_P_SETFSCREATE;
+		kc = SEBSD_KC_FILE;
+		last = SEBSD_KC_SOCK_FILE;
+		nperm = SEBSD_F_CREATE;
 		break;
 	case SEBSD_ATTR_SOCKCREATE:
 		attrp = &t->sockcreate;
 		perm = SEBSD_P_SETSOCKCREATE;
+		kc = SEBSD_KC_SOCKET;
+		last = SEBSD_KC_NETLINK_GENERIC_SOCKET;
+		nperm = SEBSD_SO_CREATE;
 		break;
 	case SEBSD_ATTR_PREV:
 		if (call == SEBSD_SETATTR)
 			return (EINVAL);
 		attrp = NULL;
-		perm = 0;
+		perm = nperm = 0;
+		kc = last = SEBSD_KC_PROCESS;
 		break;
 	default:
 		return (EINVAL);
@@ -593,9 +606,8 @@ cmd_attr(struct thread *td, int call, struct sebsd_attr_args *a)
 	}
 	if ((error = copyin_str(&a->sa_context, &s)) != 0)
 		return (error);
-	st = sebsd_state_get();
-	error = sebsd_text_to_sid(st, s, a->sa_context.sb_len, &sid);
-	sebsd_state_put(st);
+	error = sebsd_request_sid(td->td_ucred, s, a->sa_context.sb_len, 0, kc,
+	    last, SEBSD_KPERM(nperm), &sid);
 	free(s, M_SEBSD);
 	if (error == 0)
 		*attrp = sid;
@@ -823,6 +835,7 @@ sebsd_syscall(struct thread *td, int call, void *arg)
 
 struct arec {
 	struct prison	*pr;
+	char		*tctx;		/* target with no SID */
 	uint32_t	ssid;
 	uint32_t	tsid;
 	uint32_t	perms;
@@ -842,13 +855,18 @@ static struct thread	*audit_td;
 static uint16_t		nl_family;
 static uint32_t		nl_group;
 
+/*
+ * tctx is the target context of a check on a context with no SID, else
+ * NULL.  Only a caller that can sleep passes it: the record keeps a copy.
+ */
 void
 sebsd_audit(uint32_t ssid, uint32_t tsid, enum sebsd_kclass kc,
     uint32_t perms, bool denied, bool permissive, const char *name,
-    size_t namelen)
+    size_t namelen, const char *tctx)
 {
 	struct thread *td;
 	struct arec *r;
+	char *t;
 
 	td = curthread;
 	/*
@@ -858,13 +876,16 @@ sebsd_audit(uint32_t ssid, uint32_t tsid, enum sebsd_kclass kc,
 	 */
 	if (td == atomic_load_ptr(&audit_td))
 		return;
+	t = tctx != NULL ? strdup(tctx, M_SEBSD) : NULL;
 	mtx_lock(&ring_mtx);
 	if (ring_count == SEBSD_AUDIT_RING) {
 		audit_dropped++;
 		mtx_unlock(&ring_mtx);
+		free(t, M_SEBSD);
 		return;
 	}
 	r = &ring[(ring_head + ring_count++) % SEBSD_AUDIT_RING];
+	r->tctx = t;
 	r->ssid = ssid;
 	r->tsid = tsid;
 	r->perms = perms;
@@ -922,8 +943,10 @@ audit_format(struct sbuf *sb, const struct arec *r)
 	len = sebsd_sid_text(r->ssid, ctx, SEBSD_CONTEXT_MAX);
 	if (len != 0 && len <= SEBSD_CONTEXT_MAX)
 		sbuf_printf(sb, " scontext=%s", ctx);
-	len = sebsd_sid_text(r->tsid, ctx, SEBSD_CONTEXT_MAX);
-	if (len != 0 && len <= SEBSD_CONTEXT_MAX)
+	if (r->tctx != NULL)
+		sbuf_printf(sb, " tcontext=%s", r->tctx);
+	else if ((len = sebsd_sid_text(r->tsid, ctx, SEBSD_CONTEXT_MAX)) != 0 &&
+	    len <= SEBSD_CONTEXT_MAX)
 		sbuf_printf(sb, " tcontext=%s", ctx);
 	free(ctx, M_SEBSD);
 	sbuf_printf(sb, " tclass=%s permissive=%d", sebsd_kclass_name(r->kc),
@@ -993,6 +1016,7 @@ audit_task_fn(void *arg __unused, int pending __unused)
 			if (ppsratecheck(&last, &curpps, 20))
 				log(LOG_NOTICE, "%s\n", sbuf_data(sb));
 		}
+		free(r.tctx, M_SEBSD);
 		prison_free(r.pr);
 	}
 	atomic_store_ptr(&audit_td, NULL);

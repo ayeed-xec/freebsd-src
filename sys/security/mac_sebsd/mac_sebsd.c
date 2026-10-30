@@ -136,7 +136,7 @@ check_name(uint32_t ssid, uint32_t tsid, enum sebsd_kclass kc,
 	    (a.flags & SEBSD_AVD_PERMISSIVE) != 0;
 	if (audited != 0 && !noaudit)
 		sebsd_audit(ssid, tsid, kc, audited, denied != 0, permissive,
-		    name, namelen);
+		    name, namelen, NULL);
 	if (denied == 0)
 		return (0);
 	if (!permissive)
@@ -158,6 +158,87 @@ sebsd_check(uint32_t ssid, uint32_t tsid, enum sebsd_kclass kc,
 {
 
 	return (check(ssid, tsid, kc, perms));
+}
+
+/*
+ * The decision on a context t that has no SID yet: perms of ssid on t in
+ * at least one class from kc to last.  It refuses only a denial that
+ * takes effect and writes only that record; the check of the operation
+ * writes the others on the new SID.
+ */
+static int
+check_new(struct sebsd_state *st, uint32_t ssid,
+    const struct sebsd_context *t, enum sebsd_kclass kc,
+    enum sebsd_kclass last, uint32_t perms)
+{
+	struct sebsd_avd avd, kavd;
+	const struct sebsd_policy *pol;
+	enum sebsd_kclass k;
+	uint32_t audited, denied;
+	char *text;
+
+	if (sebsd_enforce == 0)
+		return (0);
+	pol = st->pol;
+	audited = 0;
+	for (k = kc; k <= last; k++) {
+		memset(&avd, 0, sizeof(avd));
+		if (pol->kmap[k].cls != 0)
+			sebsd_compute_av(pol, sebsd_sid_context(st, ssid), t,
+			    pol->kmap[k].cls, &avd);
+		sebsd_kdecision(pol, k, &avd, &kavd);
+		denied = perms & ~kavd.allowed;
+		if (denied == 0 || (kavd.flags & SEBSD_AVD_PERMISSIVE) != 0)
+			return (0);
+		if (k == kc)
+			audited = denied & kavd.auditdeny;
+	}
+	if (audited != 0) {
+		text = malloc(SEBSD_CONTEXT_MAX, M_SEBSD, M_WAITOK);
+		(void)sebsd_context_format(pol, t, text, SEBSD_CONTEXT_MAX);
+		sebsd_audit(ssid, 0, kc, audited, true, false, NULL, 0, text);
+		free(text, M_SEBSD);
+	}
+	return (EACCES);
+}
+
+/*
+ * The SID of a context that a caller asks for in a label or an attribute.
+ * A SID lives as long as the system, so a subject gets one for a context
+ * that has none only if it has self on itself in class kc and perms on
+ * the context in at least one class from kc to last.
+ */
+int
+sebsd_request_sid(struct ucred *cred, const char *s, size_t len,
+    uint32_t self, enum sebsd_kclass kc, enum sebsd_kclass last,
+    uint32_t perms, uint32_t *sidp)
+{
+	struct sebsd_context c;
+	struct sebsd_state *st;
+	uint32_t ssid;
+	int error;
+
+	if ((st = sebsd_state_get()) == NULL)
+		return (EINVAL);
+	if ((error = sebsd_context_parse(st->pol, s, len, &c)) != 0) {
+		sebsd_state_put(st);
+		return (error);
+	}
+	if (!sebsd_context_valid(st->pol, &c))
+		error = EINVAL;
+	else if ((error = sebsd_context_to_sid(st, &c, !subject(cred),
+	    sidp)) == ENOENT) {
+		ssid = sebsd_cred_sid(cred);
+		error = self == 0 ? 0 : check_new(st, ssid,
+		    sebsd_sid_context(st, ssid), kc, kc, self);
+		if (error == 0)
+			error = check_new(st, ssid, &c, kc, last, perms);
+		if (error == 0)
+			error = sebsd_context_to_sid(st, &c, true, sidp);
+	}
+	sebsd_context_free(&c);
+	sebsd_state_put(st);
+	return (error);
 }
 
 /* Per-thread state. */
@@ -250,7 +331,7 @@ fs_value(struct sebsd_state *st, const char *name)
 		behavior = SEBSD_FS_GENFS;
 	else
 		behavior = SEBSD_FS_XATTR;
-	if (c == NULL || sebsd_context_to_sid(st, c, &sid) != 0)
+	if (c == NULL || sebsd_context_to_sid(st, c, true, &sid) != 0)
 		sid = SEBSD_SID_UNLABELED;
 	return (VAL(behavior, sid));
 }
@@ -495,15 +576,17 @@ sebsd_socket_externalize_label(struct label *label, char *element,
 }
 
 /*
- * mac(3) writes ',' in a context as '+'; see sebsd_sid_format().  A SID
- * lives as long as the system, so a caller that can never relabel makes
- * none.
+ * mac(3) writes ',' in a context as '+'; see sebsd_sid_format().  The
+ * framework calls these hooks before the relabel check, and the vnode hook
+ * gets no vnode.  A SID lives as long as the system, so a caller outside
+ * the scope needs the privilege of the relabel check first, and a subject
+ * makes a new SID only if the relabel check can pass: setcurrent and
+ * dyntransition for a process, relabelto in some file class for a file.
  */
 static int
-sebsd_internalize_label(struct label *label, char *element, char *data,
-    int *claimed)
+internalize(struct label *label, char *element, char *data, int *claimed,
+    bool proc)
 {
-	struct sebsd_state *st;
 	struct ucred *cred;
 	uint32_t sid;
 	char *p;
@@ -513,18 +596,38 @@ sebsd_internalize_label(struct label *label, char *element, char *data,
 		return (0);
 	(*claimed)++;
 	cred = curthread->td_ucred;
-	if (!subject(cred) && priv_check_cred(cred, PRIV_MAC_SEBSD) != 0)
+	if (!subject(cred) && priv_check_cred(cred, proc ? PRIV_MAC_SEBSD :
+	    PRIV_VFS_EXTATTR_SYSTEM) != 0)
 		return (EPERM);
-	if ((st = sebsd_state_get()) == NULL)
-		return (EINVAL);
 	for (p = data; *p != '\0'; p++)
 		if (*p == '+')
 			*p = ',';
-	error = sebsd_text_to_sid(st, data, p - data, &sid);
-	sebsd_state_put(st);
+	if (proc)
+		error = sebsd_request_sid(cred, data, p - data,
+		    SEBSD_KPERM(SEBSD_P_SETCURRENT), SEBSD_KC_PROCESS,
+		    SEBSD_KC_PROCESS, SEBSD_KPERM(SEBSD_P_DYNTRANSITION), &sid);
+	else
+		error = sebsd_request_sid(cred, data, p - data, 0,
+		    SEBSD_KC_FILE, SEBSD_KC_SOCK_FILE, FP(RELABELTO), &sid);
 	if (error == 0)
 		SID_SET(label, sid);
 	return (error);
+}
+
+static int
+sebsd_cred_internalize_label(struct label *label, char *element,
+    char *data, int *claimed)
+{
+
+	return (internalize(label, element, data, claimed, true));
+}
+
+static int
+sebsd_vnode_internalize_label(struct label *label, char *element,
+    char *data, int *claimed)
+{
+
+	return (internalize(label, element, data, claimed, false));
 }
 
 /* Credentials. */
@@ -1886,7 +1989,7 @@ static struct mac_policy_ops sebsd_ops = {
 	.mpo_cred_copy_label = sebsd_copy_label,
 	.mpo_cred_externalize_label = sebsd_cred_externalize_label,
 	.mpo_cred_init_label = sebsd_init_label,
-	.mpo_cred_internalize_label = sebsd_internalize_label,
+	.mpo_cred_internalize_label = sebsd_cred_internalize_label,
 	.mpo_cred_relabel = sebsd_cred_relabel,
 
 	.mpo_devfs_create_device = sebsd_devfs_create_device,
@@ -1979,7 +2082,7 @@ static struct mac_policy_ops sebsd_ops = {
 	    sebsd_vnode_execve_will_transition_flags,
 	.mpo_vnode_externalize_label = sebsd_object_externalize_label,
 	.mpo_vnode_init_label = sebsd_init_label,
-	.mpo_vnode_internalize_label = sebsd_internalize_label,
+	.mpo_vnode_internalize_label = sebsd_vnode_internalize_label,
 	.mpo_vnode_relabel = sebsd_vnode_relabel,
 	.mpo_vnode_setlabel_extattr = sebsd_vnode_setlabel_extattr,
 };

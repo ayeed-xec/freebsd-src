@@ -780,6 +780,142 @@ ATF_TC_CLEANUP(setcon, tc)
 	cleanup_mounts();
 }
 
+/*
+ * Contexts that no other test uses and that the policy lets neither
+ * kernel_t nor test_valid_t enter, label or create.  A SID lives as long
+ * as the system, and each pass of sid_refused gives one of them a SID.
+ */
+static const char *const nosid_type[] = {
+	"exec_no_trans_source_t", "fork_no_t", "fork_yes_t", "pipefs_t",
+	"security_t", "sockfs_t", "test_getpgid_no_t", "test_getpgid_target_t",
+	"test_getsched_no_t", "test_getsched_target_t", "test_getsid_no_t",
+	"test_getsid_target_t", "test_kill_target_t", "test_ptrace_traced_t",
+	"test_setpgid_no_t", "test_setpgid_target_t", "test_setsched_no_t",
+	"test_setsched_target_t", "test_siginh_no_t", "tmpfs_file_t",
+};
+
+static u_int
+sid_count(void)
+{
+	size_t len;
+	u_int n;
+
+	len = sizeof(n);
+	ATF_REQUIRE(sysctlbyname("security.mac.sebsd.sids", &n, &len, NULL,
+	    0) == 0);
+	return (n);
+}
+
+static int
+nosid_setcon(void *arg)
+{
+
+	return (setcon(arg));
+}
+
+static int
+nosid_relabel(void *arg)
+{
+
+	return (set_label(MNT "/f", arg));
+}
+
+static int
+nosid_exec(void *arg)
+{
+
+	return (set_attr(SEBSD_ATTR_EXEC, arg));
+}
+
+static int
+nosid_fscreate(void *arg)
+{
+
+	return (set_attr(SEBSD_ATTR_FSCREATE, arg));
+}
+
+/*
+ * Run fn on the context ctx in a child in the domain dom, in enforcing
+ * mode if enforce.  Give the error of fn and the growth of the SID count.
+ */
+static int
+nosid_run(int jid, const char *dom, bool enforce, int (*fn)(void *),
+    char *ctx, u_int *grownp)
+{
+	pid_t pid;
+	u_int n;
+	int v;
+
+	pid = start_child(jid, dom, NULL, fn, ctx);
+	n = sid_count();
+	if (enforce)
+		set_enforce(1);
+	v = finish_child(pid);
+	if (enforce)
+		set_enforce(0);
+	*grownp = sid_count() - n;
+	return (v);
+}
+
+/*
+ * A new context that a subject may not use gets no SID: a refused
+ * relabel or attribute leaves the SID count as it was.  The same setcon
+ * in permissive mode then makes one SID, which shows that the context
+ * had none during the refused requests.
+ */
+ATF_TC_WITH_CLEANUP(sid_refused);
+ATF_TC_HEAD(sid_refused, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sid_refused, tc)
+{
+	static const struct {
+		const char	*dom;
+		int		(*fn)(void *);
+	} op[] = {
+		{ CTX("test_valid_t"), nosid_setcon },
+		{ NULL, nosid_relabel },
+		{ NULL, nosid_exec },
+		{ NULL, nosid_fscreate },
+	};
+	char ctx[128];
+	u_int grown, i, j;
+	int fd, jid;
+
+	require_module();
+	load_policy(tc);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE((fd = open(MNT "/f", O_RDWR | O_CREAT, 0644)) >= 0);
+	close(fd);
+	jid = make_jail("1");
+	for (i = 0; i < 2 * nitems(nosid_type); i++) {
+		snprintf(ctx, sizeof(ctx), "u:object_r:%s:%s",
+		    nosid_type[i / 2], i % 2 == 0 ? "s0:c0" : "s0-s0:c0");
+		for (j = 0; j < nitems(op); j++) {
+			ATF_REQUIRE_INTEQ_MSG(EACCES, nosid_run(jid, op[j].dom,
+			    true, op[j].fn, ctx, &grown), "%s, request %u", ctx,
+			    j);
+			ATF_REQUIRE_INTEQ_MSG(0, grown, "%s, request %u", ctx,
+			    j);
+		}
+		ATF_REQUIRE_INTEQ(0, nosid_run(jid, CTX("test_valid_t"), false,
+		    nosid_setcon, ctx, &grown));
+		if (grown == 1)
+			break;
+		ATF_REQUIRE_INTEQ_MSG(0, grown, "%s", ctx);
+	}
+	jail_remove(jid);
+	if (i == 2 * nitems(nosid_type))
+		atf_tc_skip("each context of the test has a SID; reboot");
+}
+ATF_TC_CLEANUP(sid_refused, tc)
+{
+
+	cleanup_mounts();
+}
+
 static int
 attr_fork_child(void *arg __unused)
 {
@@ -2329,6 +2465,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, scope_set);
 	ATF_TP_ADD_TC(tp, scope_remove);
 	ATF_TP_ADD_TC(tp, setcon);
+	ATF_TP_ADD_TC(tp, sid_refused);
 	ATF_TP_ADD_TC(tp, attr_fork);
 	ATF_TP_ADD_TC(tp, signal);
 	ATF_TP_ADD_TC(tp, file_labels);

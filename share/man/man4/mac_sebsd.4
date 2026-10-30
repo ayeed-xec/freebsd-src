@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 24, 2026
+.Dd October 31, 2026
 .Dt MAC_SEBSD 4
 .Os
 .Sh NAME
@@ -132,6 +132,29 @@ which the
 and
 .Dq genfscon
 rules of the policy give.
+.Pp
+The module keeps each context that labels an object for the life of the
+system.
+A process in a jail with the parameter can ask for a context that no object
+has yet only if the policy lets it use that context: for its own label,
+.Dq process setcurrent
+and
+.Dq process dyntransition ;
+for a file label,
+.Dq relabelto
+in a file class;
+for the exec, fscreate and sockcreate attributes,
+.Dq process transition ,
+.Dq create
+in a file class and
+.Dq create
+in a socket class.
+In permissive mode these checks refuse nothing.
+A process outside each jail needs the
+.Dv PRIV_MAC_SEBSD
+privilege to set a process label and the
+.Dv PRIV_VFS_EXTATTR_SYSTEM
+privilege to set a file label.
 .Ss Jails
 Only a process outside each jail that has the
 .Dv PRIV_MAC_SEBSD
@@ -161,6 +184,9 @@ The loader tunable of the same name sets the mode at boot.
 The newest policy version that the module reads.
 .It Va security.mac.sebsd.audit_dropped
 The number of audit records lost because the queue was full.
+.It Va security.mac.sebsd.sids
+The number of contexts that the module keeps in addition to the initial
+contexts of the policy.
 .El
 .Sh JAIL PARAMETERS
 .Bl -tag -width indent
@@ -203,6 +229,9 @@ A jail create or update gives
 for a parameter that a process may not set, and
 .Er ENOSPC
 for a 65th jail with the parameter.
+A new context gives
+.Er ENOMEM
+when the module keeps 1048576 contexts or 16 megabytes of context text.
 A policy load gives
 .Er EFBIG
 for a policy larger than 16 megabytes and
