@@ -33,7 +33,7 @@
 .\" SUCH DAMAGE.
 .\" from: src/usr.sbin/vnconfig/vnconfig.8,v 1.19 2000/12/27 15:30:29
 .\"
-.Dd June 1, 2024
+.Dd October 31, 2026
 .Dt MDCONFIG 8
 .Os
 .Sh NAME
@@ -46,6 +46,7 @@
 .Op Fl n
 .Oo Fl o Oo Cm no Oc Ns Ar option Oc ...
 .Op Fl f Ar file
+.Op Fl O Ar offset
 .Op Fl s Ar size
 .Op Fl S Ar sectorsize
 .Op Fl u Ar unit
@@ -152,6 +153,24 @@ When printing
 device names, print only the unit number without the
 .Xr md 4
 prefix.
+.It Fl O Ar offset
+For
+.Cm vnode
+backed devices: start the memory disk at
+.Ar offset
+bytes into the backing file.
+The
+.Ar offset
+accepts the same suffixes as
+.Ar size
+and must be a multiple of the sector size.
+If
+.Fl s
+is not given, the size of the memory disk is the size of the file less
+.Ar offset .
+The size of the memory disk must not extend past the end of the file.
+The offset is shown with the options in the output of
+.Nm Fl l v .
 .It Fl s Ar size
 Size of the memory disk.
 .Ar Size
@@ -328,6 +347,13 @@ Resize the
 memory disk to 2 gigabytes:
 .Bd -literal -offset indent
 mdconfig -rs 2g -u md3
+.Ed
+.Pp
+Create a disk from the part of
+.Pa disk.img
+that starts 1 megabyte into the file:
+.Bd -literal -offset indent
+mdconfig -a -t vnode -O 1m -f disk.img
 .Ed
 .Pp
 Create a 1 gigabyte swap backed disk, initialize an
