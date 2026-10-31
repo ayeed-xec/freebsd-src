@@ -425,5 +425,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, offset_einval_size);
 	ATF_TP_ADD_TC(tp, offset_resize);
 	ATF_TP_ADD_TC(tp, nooffset_junk);
-	return (ATF_TP_SUCCESS);
+	return (atf_no_error());
 }
