@@ -29,7 +29,7 @@
  * The page accounting nodes of aprocfs: /<pid>/pagemap with one entry for
  * each virtual page of a process, and /kpagecount and /kpageflags with one
  * entry for each physical page frame, in the binary layout of Linux.  The
- * values come from the pmap and from struct vm_page.
+ * values come from the VM objects and from struct vm_page.
  */
 
 #include <sys/param.h>
@@ -56,8 +56,6 @@
 
 #include <fs/aprocfs/aprocfs.h>
 
-#ifdef PMAP_HAS_PAGE_MAPCOUNT
-
 /* A pagemap entry. */
 #define	APROCFS_PM_PRESENT	(1ULL << 63)	/* in memory */
 #define	APROCFS_PM_SWAP		(1ULL << 62)	/* in swap */
@@ -80,12 +78,13 @@
 static uint64_t	aprocfs_kpagecount(vm_paddr_t pa);
 static uint64_t	aprocfs_kpageflags(vm_paddr_t pa);
 static vm_object_t aprocfs_page_lock(vm_page_t m);
-static bool	aprocfs_page_private(vm_page_t m);
+static vm_object_t aprocfs_page_mappings(vm_page_t m, u_int *countp);
 static void	aprocfs_pagemap_entry(struct aprocfs_bin *ab,
 		    vm_map_entry_t entry, vm_offset_t start, vm_offset_t end,
 		    uint64_t *buf);
 static uint64_t	aprocfs_pagemap_page(struct aprocfs_bin *ab,
 		    vm_map_entry_t entry, vm_offset_t addr);
+static uint64_t	aprocfs_pagemap_pmap(struct aprocfs_bin *ab, vm_offset_t addr);
 
 /*
  * pagemap has one entry for each page from 0 to the end of the user map.
@@ -187,17 +186,13 @@ aprocfs_pagemap_entry(struct aprocfs_bin *ab, vm_map_entry_t entry,
 }
 
 /*
- * One pagemap entry.  The pmap gives the present bit and the frame.  The
- * first object of the chain that has the page, resident or in swap, gives
- * the swap and file bits.  Under memory pressure the pmap can drop the
- * translation of a resident page.  A page of an anonymous object with one
- * mapping per page is still mapped at this address alone, so it stays
- * present.  A page that is not present is in swap when its object holds a
- * swap block for it, even if the page is resident too.  The two parts can
- * disagree for a page that changes during the read.  pmap_mincore() gives
- * no address for a page that is both modified and referenced, so the frame
- * comes from pmap_extract(); a page that went away between the two calls
- * gets its bits from the object.
+ * One pagemap entry, from the first object of the chain that has the page,
+ * resident or in swap.  A valid page of a managed object is present: the
+ * object maps it at this address whether or not the pmap holds a
+ * translation for it now, as the pmap may drop one at any time.  A page
+ * that is not present is in swap when its object holds a swap block for
+ * it, also if the page is resident but not yet valid.  An unmanaged
+ * object, such as a device, has no record of its mappings but the pmap.
  */
 static uint64_t
 aprocfs_pagemap_page(struct aprocfs_bin *ab, vm_map_entry_t entry,
@@ -205,39 +200,28 @@ aprocfs_pagemap_page(struct aprocfs_bin *ab, vm_map_entry_t entry,
 {
 	vm_page_t m;
 	vm_object_t obj;
-	vm_paddr_t pa;
 	vm_pindex_t pindex;
 	uint64_t pme;
-	pmap_t pmap;
 
+	obj = entry->object.vm_object;
+	if (obj != NULL && (obj->flags & OBJ_UNMANAGED) != 0)
+		return (aprocfs_pagemap_pmap(ab, addr));
 	pme = 0;
-	pmap = vmspace_pmap(ab->ab_vm);
-	if ((pmap_mincore(pmap, addr, &pa) & MINCORE_INCORE) != 0) {
-		if (!ab->ab_frames)
-			pme = APROCFS_PM_PRESENT;
-		else if ((pa = pmap_extract(pmap, addr)) != 0)
-			pme = APROCFS_PM_PRESENT |
-			    (atop(pa) & APROCFS_PM_PFRAME);
-	}
-
 	pindex = OFF_TO_IDX(entry->offset + (addr - entry->start));
-	for (obj = entry->object.vm_object; obj != NULL;
-	    obj = obj->backing_object) {
+	for (; obj != NULL; obj = obj->backing_object) {
 		VM_OBJECT_ASSERT_LOCKED(obj);
 		m = vm_page_lookup(obj, pindex);
-		if ((pme & APROCFS_PM_PRESENT) == 0) {
-			if (m != NULL && aprocfs_page_private(m)) {
-				pme |= APROCFS_PM_PRESENT;
-				if (ab->ab_frames)
-					pme |= atop(VM_PAGE_TO_PHYS(m)) &
-					    APROCFS_PM_PFRAME;
-				break;
-			}
-			if ((obj->flags & OBJ_SWAP) != 0 &&
-			    vm_pager_has_page(obj, pindex, NULL, NULL)) {
-				pme |= APROCFS_PM_SWAP;
-				break;
-			}
+		if (m != NULL && vm_page_any_valid(m)) {
+			pme = APROCFS_PM_PRESENT;
+			if (ab->ab_frames)
+				pme |= atop(VM_PAGE_TO_PHYS(m)) &
+				    APROCFS_PM_PFRAME;
+			break;
+		}
+		if ((obj->flags & OBJ_SWAP) != 0 &&
+		    vm_pager_has_page(obj, pindex, NULL, NULL)) {
+			pme = APROCFS_PM_SWAP;
+			break;
 		}
 		if (m != NULL)
 			break;
@@ -247,6 +231,28 @@ aprocfs_pagemap_page(struct aprocfs_bin *ab, vm_map_entry_t entry,
 	    entry->inheritance == VM_INHERIT_SHARE))
 		pme |= APROCFS_PM_FILE;
 	return (pme);
+}
+
+/*
+ * The entry of a page of an unmanaged object, from the pmap.
+ * pmap_mincore() gives no address for a page that is both modified and
+ * referenced, so the frame comes from pmap_extract().
+ */
+static uint64_t
+aprocfs_pagemap_pmap(struct aprocfs_bin *ab, vm_offset_t addr)
+{
+	vm_paddr_t pa;
+	pmap_t pmap;
+
+	pmap = vmspace_pmap(ab->ab_vm);
+	if ((pmap_mincore(pmap, addr, &pa) & MINCORE_INCORE) == 0)
+		return (0);
+	if (!ab->ab_frames)
+		return (APROCFS_PM_PRESENT | APROCFS_PM_FILE);
+	if ((pa = pmap_extract(pmap, addr)) == 0)
+		return (0);
+	return (APROCFS_PM_PRESENT | APROCFS_PM_FILE |
+	    (atop(pa) & APROCFS_PM_PFRAME));
 }
 
 /*
@@ -314,19 +320,23 @@ aprocfs_page_lock(vm_page_t m)
 }
 
 /*
- * A valid managed page of an anonymous object whose pages have at most
- * one mapping each.  That mapping is the address that the object maps the
- * page at, so the page is mapped even when the pmap dropped the
- * translation under memory pressure.
+ * Lock the object of a page and count the user map entries that map the
+ * page.  The count walks the shadows of the object; when it cannot get the
+ * lock of a shadow, release the object and start again.  Returns the
+ * locked object, or NULL for a page without one.
  */
-static bool
-aprocfs_page_private(vm_page_t m)
+static vm_object_t
+aprocfs_page_mappings(vm_page_t m, u_int *countp)
 {
+	vm_object_t obj;
 
-	VM_OBJECT_ASSERT_LOCKED(m->object);
-	return ((m->object->flags & (OBJ_ANON | OBJ_ONEMAPPING | OBJ_DEAD)) ==
-	    (OBJ_ANON | OBJ_ONEMAPPING) && (m->oflags & VPO_UNMANAGED) == 0 &&
-	    vm_page_any_valid(m));
+	while ((obj = aprocfs_page_lock(m)) != NULL) {
+		if (vm_object_page_mappings(obj, m->pindex, countp) == 0)
+			return (obj);
+		VM_OBJECT_RUNLOCK(obj);
+		maybe_yield();
+	}
+	return (NULL);
 }
 
 static uint64_t
@@ -334,18 +344,14 @@ aprocfs_kpagecount(vm_paddr_t pa)
 {
 	vm_object_t obj;
 	vm_page_t m;
-	int count;
+	u_int count;
 
 	m = PHYS_TO_VM_PAGE(pa);
 	if (m == NULL)
 		return (0);
-	obj = aprocfs_page_lock(m);
+	obj = aprocfs_page_mappings(m, &count);
 	if (obj == NULL)
 		return (0);
-	VM_OBJECT_ASSERT_LOCKED(m->object);
-	count = pmap_page_mapcount(m);
-	if (count == 0 && aprocfs_page_private(m))
-		count = 1;
 	VM_OBJECT_RUNLOCK(obj);
 	return (count);
 }
@@ -357,6 +363,7 @@ aprocfs_kpageflags(vm_paddr_t pa)
 	vm_object_t obj;
 	vm_page_t m;
 	uint64_t flags;
+	u_int count;
 
 	m = PHYS_TO_VM_PAGE(pa);
 	if (m == NULL)
@@ -369,7 +376,7 @@ aprocfs_kpageflags(vm_paddr_t pa)
 		flags |= APROCFS_KPF_ACTIVE;
 	if (vm_page_wired(m) || as.queue == PQ_UNSWAPPABLE)
 		flags |= APROCFS_KPF_UNEVICTABLE;
-	obj = aprocfs_page_lock(m);
+	obj = aprocfs_page_mappings(m, &count);
 	if (obj == NULL)
 		return (flags);
 	VM_OBJECT_ASSERT_LOCKED(m->object);
@@ -390,11 +397,9 @@ aprocfs_kpageflags(vm_paddr_t pa)
 			flags |= APROCFS_KPF_REFERENCED;
 		if (m->dirty != 0 || pmap_is_modified(m))
 			flags |= APROCFS_KPF_DIRTY;
-		if (pmap_page_is_mapped(m) || aprocfs_page_private(m))
+		if (count != 0)
 			flags |= APROCFS_KPF_MMAP;
 	}
 	VM_OBJECT_RUNLOCK(obj);
 	return (flags);
 }
-
-#endif /* PMAP_HAS_PAGE_MAPCOUNT */

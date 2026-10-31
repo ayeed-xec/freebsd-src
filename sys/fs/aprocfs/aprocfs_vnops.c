@@ -92,10 +92,8 @@ struct aprocfs_ent {
 
 static const struct aprocfs_ent aprocfs_root_ents[] = {
 	{ "filesystems", APROCFS_FILESYSTEMS },
-#ifdef PMAP_HAS_PAGE_MAPCOUNT
 	{ "kpagecount",	APROCFS_KPAGECOUNT },
 	{ "kpageflags",	APROCFS_KPAGEFLAGS },
-#endif
 	{ "meminfo",	APROCFS_MEMINFO },
 	{ "modules",	APROCFS_MODULES },
 	{ "mounts",	APROCFS_MOUNTSLINK },
@@ -159,9 +157,7 @@ static const struct aprocfs_ent aprocfs_proc_ents[] = {
 	{ "fdinfo",	APROCFS_FDINFODIR },
 	{ "maps",	APROCFS_MAPS },
 	{ "mounts",	APROCFS_MOUNTS },
-#ifdef PMAP_HAS_PAGE_MAPCOUNT
 	{ "pagemap",	APROCFS_PAGEMAP },
-#endif
 	{ "stat",	APROCFS_STAT },
 	{ "status",	APROCFS_STATUS },
 	{ "task",	APROCFS_TASKDIR },
@@ -1018,11 +1014,9 @@ aprocfs_open(struct vop_open_args *ap)
 	}
 	if ((ap->a_mode & FWRITE) != 0)
 		return (EACCES);
-#ifdef PMAP_HAS_PAGE_MAPCOUNT
 	if (key->ak_type == APROCFS_KPAGECOUNT ||
 	    key->ak_type == APROCFS_KPAGEFLAGS)
 		return (aprocfs_kpage_open(vp->v_mount));
-#endif
 	return (0);
 }
 

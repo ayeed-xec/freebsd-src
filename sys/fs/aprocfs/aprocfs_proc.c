@@ -303,13 +303,11 @@ aprocfs_bin_start(struct thread *td, struct aprocfs_bin *ab)
 {
 
 	switch (ab->ab_key->ak_type) {
-#ifdef PMAP_HAS_PAGE_MAPCOUNT
 	case APROCFS_KPAGECOUNT:
 	case APROCFS_KPAGEFLAGS:
 		return (aprocfs_kpage_start(ab));
 	case APROCFS_PAGEMAP:
 		return (aprocfs_pagemap_start(td, ab));
-#endif
 	default:
 		return (EINVAL);
 	}
@@ -321,13 +319,11 @@ aprocfs_bin_fill(struct aprocfs_bin *ab, uint64_t first, u_int n,
 {
 
 	switch (ab->ab_key->ak_type) {
-#ifdef PMAP_HAS_PAGE_MAPCOUNT
 	case APROCFS_KPAGECOUNT:
 	case APROCFS_KPAGEFLAGS:
 		return (aprocfs_kpage_fill(ab, first, n, buf));
 	case APROCFS_PAGEMAP:
 		return (aprocfs_pagemap_fill(ab, first, n, buf));
-#endif
 	default:
 		return (EINVAL);
 	}
@@ -338,11 +334,9 @@ aprocfs_bin_end(struct thread *td, struct aprocfs_bin *ab)
 {
 
 	switch (ab->ab_key->ak_type) {
-#ifdef PMAP_HAS_PAGE_MAPCOUNT
 	case APROCFS_PAGEMAP:
 		aprocfs_pagemap_end(td, ab);
 		break;
-#endif
 	default:
 		break;
 	}
