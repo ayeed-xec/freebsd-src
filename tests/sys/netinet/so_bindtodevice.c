@@ -111,6 +111,7 @@ do_options(const char *ifname)
 {
 	char buf[IFNAMSIZ + 8], longname[IFNAMSIZ + 1];
 	socklen_t len;
+	uint32_t cookie;
 	int s, u;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -139,6 +140,16 @@ do_options(const char *ifname)
 	memset(longname, 'a', sizeof(longname));
 	check_errno(setsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, longname,
 	    sizeof(longname)), EINVAL, "long name");
+	/* SO_USER_COOKIE, the SO_MARK of bionic-freebsd, reads back. */
+	cookie = 0x5a5a;
+	if (setsockopt(s, SOL_SOCKET, SO_USER_COOKIE, &cookie,
+	    sizeof(cookie)) != 0)
+		err(1, "SO_USER_COOKIE set");
+	cookie = 0;
+	len = sizeof(cookie);
+	if (getsockopt(s, SOL_SOCKET, SO_USER_COOKIE, &cookie, &len) != 0 ||
+	    cookie != 0x5a5a)
+		errx(1, "SO_USER_COOKIE get: %#x", cookie);
 	u = socket(PF_LOCAL, SOCK_DGRAM, 0);
 	if (u < 0)
 		err(1, "socket");

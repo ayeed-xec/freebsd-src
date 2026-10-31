@@ -4279,6 +4279,10 @@ integer:
 			optval = so->so_max_pacing_rate;
 			goto integer;
 
+		case SO_USER_COOKIE:
+			optval = so->so_user_cookie;
+			goto integer;
+
 		case SO_BINDTODEVICE:
 			if (so->so_proto->pr_domain->dom_family != AF_INET &&
 			    so->so_proto->pr_domain->dom_family != AF_INET6) {
