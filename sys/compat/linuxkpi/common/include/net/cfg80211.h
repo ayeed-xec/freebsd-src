@@ -1370,11 +1370,13 @@ wiphy_dev(struct wiphy *wiphy)
 #define	wiphy_lock(_w)		mutex_lock(&(_w)->mtx)
 #define	wiphy_unlock(_w)	mutex_unlock(&(_w)->mtx)
 
+void linuxkpi_wiphy_rfkill_set_hw_state(struct wiphy *, bool);
+
 static __inline void
 wiphy_rfkill_set_hw_state_reason(struct wiphy *wiphy, bool blocked,
     enum rfkill_hard_block_reasons reason)
 {
-	TODO();
+	linuxkpi_wiphy_rfkill_set_hw_state(wiphy, blocked);
 }
 
 /* -------------------------------------------------------------------------- */
