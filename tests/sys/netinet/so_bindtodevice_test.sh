@@ -1,0 +1,175 @@
+#
+# Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+#
+
+. $(atf_get_srcdir)/../common/vnet.subr
+
+# Two epair(4) pairs between the jail "h" (the host side) and the jail "p"
+# (the peer): X is 198.51.100.0/24, Y is 203.0.113.0/24.
+setup()
+{
+	vnet_init
+	X=$(vnet_mkepair)
+	Y=$(vnet_mkepair)
+	vnet_mkjail h ${X}a ${Y}a
+	vnet_mkjail p ${X}b ${Y}b
+	# The option and the raw socket need the raw socket privilege.
+	jail -m name=h allow.raw_sockets=1
+	jexec h ifconfig ${X}a 198.51.100.1/24 up
+	jexec h ifconfig ${Y}a 203.0.113.1/24 up
+	jexec h ifconfig lo0 127.0.0.1/8 up
+	jexec p ifconfig ${X}b 198.51.100.2/24 up
+	jexec p ifconfig ${Y}b 203.0.113.2/24 up
+	H=$(atf_get_srcdir)/so_bindtodevice
+}
+
+# Start a helper in jail $1 with output to file $2; wait for "ready".
+start()
+{
+	j=$1
+	f=$2
+	shift 2
+	jexec $j $H "$@" > $f &
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		grep -q ready $f 2>/dev/null && return
+		sleep 0.2
+	done
+	atf_fail "helper not ready: $*"
+}
+
+opkts()
+{
+	jexec $1 netstat -I $2 -n | awk 'NR == 2 { print $(NF - 2) }'
+}
+
+atf_test_case options cleanup
+options_head()
+{
+	atf_set descr "Set, get and remove SO_BINDTODEVICE; its errors"
+	atf_set require.user root
+	atf_set require.progs jexec
+}
+options_body()
+{
+	setup
+	atf_check -s exit:0 jexec h $H options ${X}a
+	# The set needs the privilege of a raw socket.
+	atf_check -s exit:1 -e match:"Operation not permitted" \
+	    jexec -U nobody h $H send ${X}a 198.51.100.2 7
+}
+options_cleanup()
+{
+	vnet_cleanup
+}
+
+atf_test_case udp_input cleanup
+udp_input_head()
+{
+	atf_set descr "A bound UDP socket gets the datagrams of its interface"
+	atf_set require.user root
+}
+udp_input_body()
+{
+	setup
+	start h bx recv ${X}a 4444 2 3
+	start h by recv ${Y}a 4444 2 3
+	jexec p $H send - 198.51.100.1 4444
+	jexec p $H send - 203.0.113.1 4444
+	wait
+	atf_check -o inline:"ready\nfrom 198.51.100.2\n" cat bx
+	atf_check -o inline:"ready\nfrom 203.0.113.2\n" cat by
+
+	# A socket without the binding gets both (no change).
+	start h b recv - 4445 2 3
+	jexec p $H send - 198.51.100.1 4445
+	jexec p $H send - 203.0.113.1 4445
+	wait
+	atf_check -o inline:"ready\nfrom 198.51.100.2\nfrom 203.0.113.2\n" \
+	    cat b
+}
+udp_input_cleanup()
+{
+	vnet_cleanup
+}
+
+atf_test_case output cleanup
+output_head()
+{
+	atf_set descr "A bound socket sends on its interface, not by the route"
+	atf_set require.user root
+}
+output_body()
+{
+	setup
+	# The route to 198.51.100.2 is on X; the bound socket uses Y.
+	x0=$(opkts h ${X}a)
+	y0=$(opkts h ${Y}a)
+	atf_check jexec h $H send ${Y}a 198.51.100.2 5555
+	atf_check jexec h $H ping ${Y}a 198.51.100.2
+	sleep 0.5
+	[ $(opkts h ${X}a) -eq $x0 ] || atf_fail "a packet left on X"
+	[ $(opkts h ${Y}a) -gt $y0 ] || atf_fail "no packet left on Y"
+
+	# The limited broadcast of a bound socket leaves on its interface,
+	# with no route (the dhcp case).
+	start p bp recv - 6666 1 3
+	atf_check jexec h $H send ${Y}a 255.255.255.255 6666 broadcast
+	wait
+	atf_check -o inline:"ready\nfrom 203.0.113.1\n" cat bp
+}
+output_cleanup()
+{
+	vnet_cleanup
+}
+
+atf_test_case tcp_listen cleanup
+tcp_listen_head()
+{
+	atf_set descr "A bound TCP listener takes the connections of its link"
+	atf_set require.user root
+	atf_set require.progs nc
+}
+tcp_listen_body()
+{
+	setup
+	start h t listen ${X}a 7777 3
+	atf_check -s exit:0 jexec p nc -z -w 2 198.51.100.1 7777
+	atf_check -s not-exit:0 jexec p nc -z -w 2 203.0.113.1 7777
+	wait
+	atf_check -o inline:"ready\nfrom 198.51.100.2\n" cat t
+}
+tcp_listen_cleanup()
+{
+	vnet_cleanup
+}
+
+atf_init_test_cases()
+{
+	atf_add_test_case options
+	atf_add_test_case udp_input
+	atf_add_test_case output
+	atf_add_test_case tcp_listen
+}

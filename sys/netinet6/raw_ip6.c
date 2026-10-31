@@ -230,6 +230,8 @@ rip6_input(struct mbuf **mp, int *offp, int proto)
 			 * packets from that FIB.
 			 */
 			continue;
+		if (!in_pcbbindif_match(inp, ifp->if_index))
+			continue;
 		if (inp->in6p_cksum != -1) {
 			RIP6STAT_INC(rip6s_isum);
 			if (m->m_pkthdr.len - (*offp + inp->in6p_cksum) < 2 ||
@@ -589,6 +591,9 @@ rip6_ctloutput(struct socket *so, struct sockopt *sopt)
 		    sopt->sopt_level == SOL_SOCKET &&
 		    sopt->sopt_name == SO_SETFIB)
 			return (ip6_ctloutput(so, sopt));
+		if (sopt->sopt_level == SOL_SOCKET &&
+		    sopt->sopt_name == SO_BINDTODEVICE)
+			return (in_pcbbindif_ctl(inp, sopt));
 		return (EINVAL);
 	}
 

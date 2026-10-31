@@ -3889,6 +3889,15 @@ sosetopt(struct socket *so, struct sockopt *sopt)
 			SOCK_UNLOCK(so);
 			break;
 
+		case SO_BINDTODEVICE:
+			if (so->so_proto->pr_domain->dom_family != AF_INET &&
+			    so->so_proto->pr_domain->dom_family != AF_INET6) {
+				error = ENOPROTOOPT;
+				goto bad;
+			}
+			error = so->so_proto->pr_ctloutput(so, sopt);
+			break;
+
 		case SO_SETFIB:
 			error = so->so_proto->pr_ctloutput(so, sopt);
 			break;
@@ -4269,6 +4278,15 @@ integer:
 		case SO_MAX_PACING_RATE:
 			optval = so->so_max_pacing_rate;
 			goto integer;
+
+		case SO_BINDTODEVICE:
+			if (so->so_proto->pr_domain->dom_family != AF_INET &&
+			    so->so_proto->pr_domain->dom_family != AF_INET6) {
+				error = ENOPROTOOPT;
+				break;
+			}
+			error = so->so_proto->pr_ctloutput(so, sopt);
+			break;
 
 		case SO_SPLICE: {
 			off_t n;
