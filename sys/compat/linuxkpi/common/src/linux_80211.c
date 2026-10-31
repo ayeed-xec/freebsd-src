@@ -57,6 +57,7 @@
 #include <sys/sysctl.h>
 #include <sys/queue.h>
 #include <sys/taskqueue.h>
+#include <sys/rfkill.h>
 #include <sys/libkern.h>
 
 #include <net/if.h>
@@ -177,6 +178,7 @@ static void lkpi_sw_scan_task(void *, int);
 static void lkpi_80211_txq_tx_one(struct lkpi_sta *, struct mbuf *);
 static void lkpi_80211_txq_task(void *, int);
 static void lkpi_80211_lhw_rxq_task(void *, int);
+static void lkpi_80211_rfkill_task(void *, int);
 static void lkpi_ieee80211_free_skb_mbuf(void *);
 #ifdef LKPI_80211_WME
 static int lkpi_wme_update(struct lkpi_hw *, struct ieee80211vap *, bool);
@@ -6721,6 +6723,7 @@ linuxkpi_ieee80211_alloc_hw(size_t priv_len, const struct ieee80211_ops *ops)
 	/* Deferred RX path. */
 	LKPI_80211_LHW_RXQ_LOCK_INIT(lhw);
 	TASK_INIT(&lhw->rxq_task, 0, lkpi_80211_lhw_rxq_task, lhw);
+	TASK_INIT(&lhw->rfkill_task, 0, lkpi_80211_rfkill_task, lhw);
 	mbufq_init(&lhw->rxq, 32 * NAPI_POLL_WEIGHT);
 	lhw->rxq_stopped = false;
 
@@ -6760,6 +6763,8 @@ linuxkpi_ieee80211_iffree(struct ieee80211_hw *hw)
 	LKPI_80211_LHW_RXQ_LOCK(lhw);
 	lhw->rxq_stopped = true;
 	LKPI_80211_LHW_RXQ_UNLOCK(lhw);
+
+	taskqueue_drain(taskqueue_thread, &lhw->rfkill_task);
 
 	/* Drain taskq, won't be restarted due to rxq_stopped being set. */
 	while (taskqueue_cancel(taskqueue_thread, &lhw->rxq_task, NULL) != 0)
@@ -6865,6 +6870,30 @@ linuxkpi_set_ieee80211_dev(struct ieee80211_hw *hw)
 	}
 
 	/* XXX-BZ do we also need to set wiphy name? */
+}
+
+/*
+ * The hard radio switch of a driver goes to rfkill(4) through a task: a
+ * driver can report it from an interrupt, and rfkill_set_hw_state() sleeps.
+ */
+static void
+lkpi_80211_rfkill_task(void *arg, int pending __unused)
+{
+	struct lkpi_hw *lhw = arg;
+
+	if (lhw->ic != NULL && lhw->ic->ic_rfkill != NULL)
+		rfkill_set_hw_state(lhw->ic->ic_rfkill,
+		    atomic_load_bool(&lhw->rfkill_hard));
+}
+
+void
+linuxkpi_wiphy_rfkill_set_hw_state(struct wiphy *wiphy, bool blocked)
+{
+	struct lkpi_hw *lhw;
+
+	lhw = wiphy_priv(wiphy);
+	atomic_store_bool(&lhw->rfkill_hard, blocked);
+	taskqueue_enqueue(taskqueue_thread, &lhw->rfkill_task);
 }
 
 struct ieee80211_hw *
@@ -9537,3 +9566,4 @@ ieee80211_emulate_switch_vif_chanctx(struct ieee80211_hw *hw,
 MODULE_VERSION(linuxkpi_wlan, 1);
 MODULE_DEPEND(linuxkpi_wlan, linuxkpi, 1, 1, 1);
 MODULE_DEPEND(linuxkpi_wlan, wlan, 1, 1, 1);
+MODULE_DEPEND(linuxkpi_wlan, rfkill, 1, 1, 1);
