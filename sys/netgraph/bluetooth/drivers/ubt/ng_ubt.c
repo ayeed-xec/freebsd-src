@@ -123,6 +123,7 @@
 
 #include <sys/mbuf.h>
 #include <sys/taskqueue.h>
+#include <sys/rfkill.h>
 
 #include <netgraph/ng_message.h>
 #include <netgraph/netgraph.h>
@@ -139,6 +140,7 @@ static device_detach_t	ubt_detach;
 
 static void		ubt_task_schedule(ubt_softc_p, int);
 static task_fn_t	ubt_task;
+static void		ubt_rfkill_set_block(void *, bool);
 
 #define	ubt_xfer_start(sc, i)	usbd_transfer_start((sc)->sc_xfer[(i)])
 
@@ -792,6 +794,9 @@ ubt_attach(device_t dev)
 	/* Claim second interface belonging to the Bluetooth part */
 	usbd_set_parent_iface(uaa->device, iface_index[1], uaa->info.bIfaceIndex);
 
+	sc->sc_rfkill = rfkill_register(RFKILL_TYPE_BLUETOOTH,
+	    device_get_nameunit(dev), ubt_rfkill_set_block, sc);
+
 	return (0); /* success */
 
 detach:
@@ -805,11 +810,35 @@ detach:
  * USB context.
  */
 
+/*
+ * A blocked radio (rfkill(4)) stops each USB transfer and drops the frames
+ * that the stack sends; an unblock starts the transfers again if the hook
+ * is connected.
+ */
+static void
+ubt_rfkill_set_block(void *arg, bool blocked)
+{
+	struct ubt_softc	*sc = arg;
+
+	UBT_NG_LOCK(sc);
+	sc->sc_blocked = blocked;
+	if (blocked)
+		ubt_task_schedule(sc, UBT_FLAG_T_STOP_ALL);
+	else if (sc->sc_hook != NULL)
+		ubt_task_schedule(sc, UBT_FLAG_T_START_ALL);
+	UBT_NG_UNLOCK(sc);
+}
+
 int
 ubt_detach(device_t dev)
 {
 	struct ubt_softc	*sc = device_get_softc(dev);
 	node_p			node = sc->sc_node;
+
+	if (sc->sc_rfkill != NULL) {
+		rfkill_unregister(sc->sc_rfkill);
+		sc->sc_rfkill = NULL;
+	}
 
 	/* Destroy Netgraph node */
 	if (node != NULL) {
@@ -1697,7 +1726,8 @@ ng_ubt_connect(hook_p hook)
 	NG_HOOK_FORCE_QUEUE(NG_HOOK_PEER(hook));
 
 	UBT_NG_LOCK(sc);
-	ubt_task_schedule(sc, UBT_FLAG_T_START_ALL);
+	if (!sc->sc_blocked)
+		ubt_task_schedule(sc, UBT_FLAG_T_START_ALL);
 	UBT_NG_UNLOCK(sc);
 
 	return (0);
@@ -1926,6 +1956,10 @@ ng_ubt_rcvdata(hook_p hook, item_p item)
 		error = EINVAL;
 		goto done;
 	}
+	if (sc->sc_blocked) {
+		error = ENETDOWN;
+		goto done;
+	}
 
 	/* Deatch mbuf and get HCI frame type */
 	NGI_GET_M(item, m);
@@ -2056,4 +2090,5 @@ MODULE_DEPEND(ng_ubt, netgraph, NG_ABI_VERSION, NG_ABI_VERSION, NG_ABI_VERSION);
 MODULE_DEPEND(ng_ubt, ng_hci, NG_BLUETOOTH_VERSION, NG_BLUETOOTH_VERSION, NG_BLUETOOTH_VERSION);
 MODULE_DEPEND(ng_ubt, ng_bluetooth, NG_BLUETOOTH_VERSION, NG_BLUETOOTH_VERSION, NG_BLUETOOTH_VERSION);
 MODULE_DEPEND(ng_ubt, usb, 1, 1, 1);
+MODULE_DEPEND(ng_ubt, rfkill, 1, 1, 1);
 USB_PNP_HOST_INFO(ubt_devs);
