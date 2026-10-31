@@ -2242,6 +2242,429 @@ ATF_TC_BODY(pagemap_pressure, tc)
 	ATF_REQUIRE_EQ(0, munmap(p + first * pg, (npages - first) * pg));
 }
 
+/*
+ * A forked process that runs a step function: step 0 at the start, then
+ * one step for each byte from the parent.  It answers each step with a
+ * byte and exits when the parent closes its pipe.
+ */
+struct helper {
+	pid_t	pid;
+	int	tohelper;
+	int	toparent;
+};
+
+static void
+helper_start(struct helper *h, void (*step)(void *, int), void *arg)
+{
+	int n, tohelper[2], toparent[2];
+	char b;
+
+	ATF_REQUIRE_EQ(0, pipe(tohelper));
+	ATF_REQUIRE_EQ(0, pipe(toparent));
+	h->pid = fork();
+	ATF_REQUIRE(h->pid >= 0);
+	if (h->pid == 0) {
+		close(tohelper[1]);
+		close(toparent[0]);
+		b = 0;
+		for (n = 0;; n++) {
+			if (step != NULL)
+				step(arg, n);
+			if (write(toparent[1], &b, 1) != 1)
+				_exit(1);
+			if (read(tohelper[0], &b, 1) != 1)
+				_exit(0);
+		}
+	}
+	close(tohelper[0]);
+	close(toparent[1]);
+	h->tohelper = tohelper[1];
+	h->toparent = toparent[0];
+	ATF_REQUIRE_EQ(1, read(h->toparent, &b, 1));
+}
+
+static void
+helper_step(struct helper *h)
+{
+	char b;
+
+	b = 0;
+	ATF_REQUIRE_EQ(1, write(h->tohelper, &b, 1));
+	ATF_REQUIRE_EQ(1, read(h->toparent, &b, 1));
+}
+
+static void
+helper_stop(struct helper *h)
+{
+	int status;
+
+	close(h->tohelper);
+	ATF_REQUIRE_EQ(h->pid, waitpid(h->pid, &status, 0));
+	close(h->toparent);
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* Step 1 writes the first byte of the page at arg. */
+static void
+write_step(void *arg, int n)
+{
+
+	if (n == 1)
+		*(volatile char *)arg = 2;
+}
+
+static uint64_t
+kpagecount(uint64_t pfn)
+{
+
+	return (node_entry(MNT "/kpagecount", pfn));
+}
+
+APROCFS_TC(mappings_cow,
+    "A forked private page counts each process that sees it");
+ATF_TC_BODY(mappings_cow, tc)
+{
+	struct helper h1, h2;
+	volatile char *p;
+	uint64_t cpme, pme0, pme1;
+	size_t pg;
+
+	mount_pagemap();
+	pg = getpagesize();
+	p = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	p[0] = 1;
+	p[pg] = 1;
+	helper_start(&h1, write_step, __DEVOLATILE(char *, p));
+	helper_start(&h2, NULL, NULL);
+	pme0 = pagemap_entry(getpid(), p);
+	pme1 = pagemap_entry(getpid(), p + pg);
+	ATF_REQUIRE(PM_PFN(pme0) != 0 && PM_PFN(pme1) != 0);
+	/* The second helper did not touch the page, and it sees it. */
+	cpme = pagemap_entry(h2.pid, p);
+	ATF_CHECK((cpme & PM_PRESENT) != 0);
+	ATF_CHECK_EQ(PM_PFN(pme0), PM_PFN(cpme));
+	ATF_CHECK_EQ(3, kpagecount(PM_PFN(pme0)));
+	ATF_CHECK_EQ(3, kpagecount(PM_PFN(pme1)));
+
+	/* The first helper writes page 0 and gets a copy in a shadow. */
+	helper_step(&h1);
+	cpme = pagemap_entry(h1.pid, p);
+	ATF_REQUIRE((cpme & PM_PRESENT) != 0);
+	ATF_CHECK(PM_PFN(cpme) != PM_PFN(pme0));
+	ATF_CHECK_EQ(1, kpagecount(PM_PFN(cpme)));
+	ATF_CHECK_EQ(2, kpagecount(PM_PFN(pme0)));
+	ATF_CHECK_EQ(3, kpagecount(PM_PFN(pme1)));
+	helper_stop(&h1);
+	ATF_CHECK_EQ(2, kpagecount(PM_PFN(pme1)));
+	helper_stop(&h2);
+	ATF_CHECK_EQ(1, kpagecount(PM_PFN(pme1)));
+}
+
+APROCFS_TC(mappings_file_cow,
+    "A file page counts shared and private mappings until a private copy");
+ATF_TC_BODY(mappings_file_cow, tc)
+{
+	struct helper h;
+	volatile char *p, *s;
+	uint64_t cpme, pme0, pme1;
+	size_t pg;
+	int fd;
+
+	mount_pagemap();
+	pg = getpagesize();
+	fd = open("mapped", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, ftruncate(fd, 2 * pg));
+	s = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	ATF_REQUIRE(s != MAP_FAILED);
+	p = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	s[0] = 1;
+	s[pg] = 1;
+	helper_start(&h, write_step, __DEVOLATILE(char *, p));
+	pme0 = pagemap_entry(getpid(), s);
+	pme1 = pagemap_entry(getpid(), s + pg);
+	ATF_REQUIRE(PM_PFN(pme0) != 0 && PM_PFN(pme1) != 0);
+	/* The private mappings see the file pages until they write. */
+	ATF_CHECK_EQ(PM_PFN(pme0), PM_PFN(pagemap_entry(getpid(), p)));
+	ATF_CHECK_EQ(4, kpagecount(PM_PFN(pme0)));
+	ATF_CHECK_EQ(4, kpagecount(PM_PFN(pme1)));
+
+	/* The helper writes page 0 of its private mapping. */
+	helper_step(&h);
+	cpme = pagemap_entry(h.pid, p);
+	ATF_REQUIRE((cpme & PM_PRESENT) != 0);
+	ATF_CHECK(PM_PFN(cpme) != PM_PFN(pme0));
+	ATF_CHECK_EQ(1, kpagecount(PM_PFN(cpme)));
+	ATF_CHECK_EQ(3, kpagecount(PM_PFN(pme0)));
+	ATF_CHECK_EQ(4, kpagecount(PM_PFN(pme1)));
+	helper_stop(&h);
+	ATF_CHECK_EQ(2, kpagecount(PM_PFN(pme0)));
+	ATF_CHECK_EQ(2, kpagecount(PM_PFN(pme1)));
+	close(fd);
+}
+
+APROCFS_TC(mappings_clip,
+    "A split and a merge of a mapping do not change the count of a page");
+ATF_TC_BODY(mappings_clip, tc)
+{
+	struct helper h;
+	volatile char *p;
+	uint64_t pfn[3];
+	size_t i, pg;
+
+	mount_pagemap();
+	pg = getpagesize();
+	p = mmap(NULL, 3 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED,
+	    -1, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	for (i = 0; i < 3; i++)
+		p[i * pg] = 1;
+	helper_start(&h, NULL, NULL);
+	for (i = 0; i < 3; i++) {
+		pfn[i] = PM_PFN(pagemap_entry(getpid(), p + i * pg));
+		ATF_REQUIRE(pfn[i] != 0);
+		ATF_CHECK_EQ(2, kpagecount(pfn[i]));
+	}
+	ATF_REQUIRE_EQ(0, mprotect(__DEVOLATILE(char *, p) + pg, pg,
+	    PROT_READ));
+	for (i = 0; i < 3; i++)
+		ATF_CHECK_EQ(2, kpagecount(pfn[i]));
+	ATF_REQUIRE_EQ(0, mprotect(__DEVOLATILE(char *, p) + pg, pg,
+	    PROT_READ | PROT_WRITE));
+	for (i = 0; i < 3; i++)
+		ATF_CHECK_EQ(2, kpagecount(pfn[i]));
+	helper_stop(&h);
+	for (i = 0; i < 3; i++)
+		ATF_CHECK_EQ(1, kpagecount(pfn[i]));
+}
+
+APROCFS_TC(mappings_untouched,
+    "A resident file page that the process did not touch is present");
+ATF_TC_BODY(mappings_untouched, tc)
+{
+	volatile char *p;
+	uint64_t pme;
+	size_t i, pg;
+	char *buf;
+	int fd;
+
+	mount_pagemap();
+	pg = getpagesize();
+	buf = malloc(pg);
+	ATF_REQUIRE(buf != NULL);
+	memset(buf, 'x', pg);
+	fd = open("written", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	for (i = 0; i < 4; i++)
+		ATF_REQUIRE_EQ((ssize_t)pg, write(fd, buf, pg));
+	p = mmap(NULL, 4 * pg, PROT_READ, MAP_SHARED, fd, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	for (i = 0; i < 4; i++) {
+		pme = pagemap_entry(getpid(), p + i * pg);
+		ATF_CHECK((pme & (PM_PRESENT | PM_FILE)) ==
+		    (PM_PRESENT | PM_FILE));
+		ATF_CHECK(PM_PFN(pme) != 0);
+		if (PM_PFN(pme) != 0)
+			ATF_CHECK_EQ(1, kpagecount(PM_PFN(pme)));
+	}
+	ATF_REQUIRE_EQ(0, munmap(__DEVOLATILE(char *, p), 4 * pg));
+	close(fd);
+	free(buf);
+}
+
+/* The region that the helper of mappings_pressure unmaps at step 1. */
+struct region {
+	char	*addr;
+	size_t	len;
+};
+
+static void
+unmap_step(void *arg, int n)
+{
+	struct region *r;
+
+	r = arg;
+	if (n == 1 && munmap(r->addr, r->len) != 0)
+		_exit(1);
+}
+
+ATF_TC_WITH_CLEANUP(mappings_pressure);
+ATF_TC_HEAD(mappings_pressure, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Under memory pressure a resident shared page is present and "
+	    "keeps its count");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "aprocfs");
+	/* It fills memory and part of swap, so nothing else may run. */
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+	atf_tc_set_md_var(tc, "timeout", "900");
+}
+ATF_TC_CLEANUP(mappings_pressure, tc)
+{
+	FILE *f;
+	int old;
+
+	/* The body saves vm.mincore_mapped here before it changes it. */
+	f = fopen("mincore_mapped", "r");
+	if (f != NULL) {
+		if (fscanf(f, "%d", &old) == 1)
+			(void)sysctlbyname("vm.mincore_mapped", NULL, NULL,
+			    &old, sizeof(old));
+		fclose(f);
+	}
+	(void)unmount(MNT, MNT_FORCE);
+}
+ATF_TC_BODY(mappings_pressure, tc)
+{
+	struct helper h;
+	struct region r;
+	char path[64];
+	uint64_t swap;
+	uint64_t *cnt, *pm;
+	u_long physmem;
+	size_t both, i, len, nfile, none, npages, pg, swapped, wrong;
+	char *f, *s, *vec1, *vec2;
+	FILE *save;
+	int fd, mapped, old, pfd;
+
+	len = sizeof(swap);
+	ATF_REQUIRE_EQ(0, sysctlbyname("vm.swap_total", &swap, &len, NULL,
+	    0));
+	if (swap < (1UL << 30))
+		atf_tc_skip("less than 1 GB of swap");
+	len = sizeof(physmem);
+	ATF_REQUIRE_EQ(0, sysctlbyname("hw.physmem", &physmem, &len, NULL,
+	    0));
+	pg = getpagesize();
+	npages = (physmem + MIN(1536UL << 20, swap / 2)) / pg;
+	nfile = (64UL << 20) / pg;
+	mount_pagemap();
+
+	/* A file that both processes map, with each page written. */
+	fd = open("mapped", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, ftruncate(fd, nfile * pg));
+	f = mmap(NULL, nfile * pg, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	ATF_REQUIRE(f != MAP_FAILED);
+	for (i = 0; i < nfile; i++)
+		f[i * pg] = 1;
+	s = mmap(NULL, npages * pg, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_SHARED, -1, 0);
+	ATF_REQUIRE(s != MAP_FAILED);
+	r.addr = s;
+	r.len = npages / 4 * pg;
+	helper_start(&h, unmap_step, &r);
+
+	/*
+	 * Write each shared page, then the second half again, so that the
+	 * first half goes to swap.  The pmap drops translations of pages
+	 * that stay in memory, of the file too.
+	 */
+	for (i = 0; i < npages; i++)
+		s[i * pg] = 1;
+	for (i = npages / 2; i < npages; i++)
+		s[i * pg] = 2;
+	pm = malloc(npages * sizeof(*pm));
+	ATF_REQUIRE(pm != NULL);
+	proc_path(path, sizeof(path), getpid(), "pagemap");
+	pfd = open(path, O_RDONLY);
+	ATF_REQUIRE_MSG(pfd >= 0, "open %s: %s", path, strerror(errno));
+	ATF_REQUIRE_EQ((ssize_t)(npages * sizeof(*pm)), pread(pfd, pm,
+	    npages * sizeof(*pm), (off_t)((uintptr_t)s / pg * sizeof(*pm))));
+	both = none = swapped = 0;
+	for (i = 0; i < npages; i++) {
+		if ((pm[i] & (PM_PRESENT | PM_SWAP)) ==
+		    (PM_PRESENT | PM_SWAP))
+			both++;
+		else if ((pm[i] & PM_SWAP) != 0)
+			swapped++;
+		else if ((pm[i] & PM_PRESENT) == 0)
+			none++;
+	}
+	ATF_CHECK_EQ(0, both);
+	ATF_CHECK_MSG(swapped > 0, "no page in swap of %zu", npages);
+	ATF_CHECK_MSG(none == 0, "%zu of %zu written pages have no bit",
+	    none, npages);
+
+	/*
+	 * Both processes unmap the first quarter, and nothing writes any
+	 * more, so the pressure stops.  A present page of the rest has
+	 * the two mappings of the two processes.
+	 */
+	ATF_REQUIRE_EQ(0, munmap(r.addr, r.len));
+	helper_step(&h);
+	wrong = 0;
+	for (i = npages / 4; i < npages; i += 64) {
+		ATF_REQUIRE_EQ((ssize_t)sizeof(*pm), pread(pfd, &pm[i],
+		    sizeof(*pm), (off_t)(((uintptr_t)s / pg + i) *
+		    sizeof(*pm))));
+		if ((pm[i] & PM_PRESENT) == 0)
+			continue;
+		ATF_REQUIRE(PM_PFN(pm[i]) != 0);
+		if (kpagecount(PM_PFN(pm[i])) != 2)
+			wrong++;
+	}
+	ATF_CHECK_MSG(wrong == 0, "%zu present shared pages do not count 2",
+	    wrong);
+
+	/*
+	 * With vm.mincore_mapped set to 0, mincore(2) reports the resident
+	 * pages of the file.  A page that is resident before and after
+	 * the reads of pagemap and kpagecount is present, with the two
+	 * mappings.
+	 */
+	len = sizeof(old);
+	ATF_REQUIRE_EQ(0, sysctlbyname("vm.mincore_mapped", &old, &len, NULL,
+	    0));
+	save = fopen("mincore_mapped", "w");
+	ATF_REQUIRE(save != NULL);
+	fprintf(save, "%d\n", old);
+	fclose(save);
+	mapped = 0;
+	ATF_REQUIRE_EQ(0, sysctlbyname("vm.mincore_mapped", NULL, NULL,
+	    &mapped, sizeof(mapped)));
+	cnt = calloc(nfile, sizeof(*cnt));
+	vec1 = malloc(nfile);
+	vec2 = malloc(nfile);
+	ATF_REQUIRE(cnt != NULL && vec1 != NULL && vec2 != NULL);
+	ATF_REQUIRE_EQ(0, mincore(f, nfile * pg, vec1));
+	ATF_REQUIRE_EQ((ssize_t)(nfile * sizeof(*pm)), pread(pfd, pm,
+	    nfile * sizeof(*pm), (off_t)((uintptr_t)f / pg * sizeof(*pm))));
+	for (i = 0; i < nfile; i++) {
+		if ((pm[i] & PM_PRESENT) != 0)
+			cnt[i] = kpagecount(PM_PFN(pm[i]));
+	}
+	ATF_REQUIRE_EQ(0, mincore(f, nfile * pg, vec2));
+	ATF_REQUIRE_EQ(0, sysctlbyname("vm.mincore_mapped", NULL, NULL,
+	    &old, sizeof(old)));
+	none = wrong = 0;
+	for (i = 0; i < nfile; i++) {
+		if ((vec1[i] & vec2[i] & MINCORE_INCORE) == 0)
+			continue;
+		if ((pm[i] & PM_PRESENT) == 0)
+			none++;
+		else if (cnt[i] != 2)
+			wrong++;
+	}
+	ATF_CHECK_MSG(none == 0, "%zu resident file pages are not present",
+	    none);
+	ATF_CHECK_MSG(wrong == 0, "%zu resident file pages do not count 2",
+	    wrong);
+	helper_stop(&h);
+	close(pfd);
+	free(cnt);
+	free(vec1);
+	free(vec2);
+	free(pm);
+	ATF_REQUIRE_EQ(0, munmap(s + r.len, npages * pg - r.len));
+	ATF_REQUIRE_EQ(0, munmap(f, nfile * pg));
+	close(fd);
+}
+
 APROCFS_TC(pagemap_candebug, "pagemap needs p_candebug()");
 ATF_TC_BODY(pagemap_candebug, tc)
 {
@@ -2450,6 +2873,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, kpageflags);
 	ATF_TP_ADD_TC(tp, kpage_all);
 	ATF_TP_ADD_TC(tp, pagemap_pressure);
+	ATF_TP_ADD_TC(tp, mappings_cow);
+	ATF_TP_ADD_TC(tp, mappings_file_cow);
+	ATF_TP_ADD_TC(tp, mappings_clip);
+	ATF_TP_ADD_TC(tp, mappings_untouched);
+	ATF_TP_ADD_TC(tp, mappings_pressure);
 	ATF_TP_ADD_TC(tp, pagemap_candebug);
 	ATF_TP_ADD_TC(tp, pagemap_nooption);
 	ATF_TP_ADD_TC(tp, pagemap_uid);
