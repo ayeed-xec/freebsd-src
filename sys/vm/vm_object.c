@@ -701,6 +701,18 @@ vm_object_sub_shadow(vm_object_t object)
 	atomic_subtract_int(&object->shadow_count, 1);
 }
 
+/*
+ * A managed object keeps the list of its shadows, so that
+ * vm_object_page_mappings() can find the entries that see its pages
+ * through them.
+ */
+static inline bool
+vm_object_lists_shadows(vm_object_t object)
+{
+
+	return ((object->flags & OBJ_UNMANAGED) == 0);
+}
+
 static void
 vm_object_backing_remove_locked(vm_object_t object)
 {
@@ -746,7 +758,7 @@ vm_object_backing_insert_locked(vm_object_t object, vm_object_t backing_object)
 	VM_OBJECT_ASSERT_WLOCKED(object);
 
 	atomic_add_int(&backing_object->shadow_count, 1);
-	if ((backing_object->flags & OBJ_ANON) != 0) {
+	if (vm_object_lists_shadows(backing_object)) {
 		VM_OBJECT_ASSERT_WLOCKED(backing_object);
 		LIST_INSERT_HEAD(&backing_object->shadow_head, object,
 		    shadow_list);
@@ -761,7 +773,7 @@ vm_object_backing_insert(vm_object_t object, vm_object_t backing_object)
 
 	VM_OBJECT_ASSERT_WLOCKED(object);
 
-	if ((backing_object->flags & OBJ_ANON) != 0) {
+	if (vm_object_lists_shadows(backing_object)) {
 		VM_OBJECT_WLOCK(backing_object);
 		vm_object_backing_insert_locked(object, backing_object);
 		VM_OBJECT_WUNLOCK(backing_object);
@@ -781,10 +793,10 @@ vm_object_backing_insert_ref(vm_object_t object, vm_object_t backing_object)
 
 	VM_OBJECT_ASSERT_WLOCKED(object);
 
-	if ((backing_object->flags & OBJ_ANON) != 0) {
+	if (vm_object_lists_shadows(backing_object)) {
 		VM_OBJECT_WLOCK(backing_object);
 		KASSERT((backing_object->flags & OBJ_DEAD) == 0,
-		    ("shadowing dead anonymous object"));
+		    ("shadowing dead object"));
 		vm_object_reference_locked(backing_object);
 		vm_object_backing_insert_locked(object, backing_object);
 		vm_object_clear_flag(backing_object, OBJ_ONEMAPPING);
@@ -812,7 +824,7 @@ vm_object_backing_transfer(vm_object_t object, vm_object_t backing_object)
 	new_backing_object = backing_object->backing_object;
 	if (new_backing_object == NULL)
 		return;
-	if ((new_backing_object->flags & OBJ_ANON) != 0) {
+	if (vm_object_lists_shadows(new_backing_object)) {
 		VM_OBJECT_WLOCK(new_backing_object);
 		vm_object_backing_remove_locked(backing_object);
 		vm_object_backing_insert_locked(object, new_backing_object);
