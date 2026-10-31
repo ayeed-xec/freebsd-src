@@ -85,6 +85,8 @@ last memory segment: the number of mappings of the page in all address
 spaces, as
 .Xr pmap_page_mapcount 9
 counts them.
+A page of anonymous memory that only one mapping can reach counts as 1
+when the pmap dropped that mapping under memory pressure.
 A frame with no page, a free page and an unmanaged page give 0.
 See
 .Sx Page accounting .
@@ -512,8 +514,12 @@ entry has these bits:
 .Bl -tag -width "0-54"
 .It 63
 The page is in memory and mapped in the address space.
+A page of anonymous memory that only this mapping can reach is present
+while it is in memory, also when the pmap dropped its translation under
+memory pressure.
 .It 62
-The page is in swap.
+The page has a copy in swap and bit 63 is clear.
+The page can also be in memory.
 .It 61
 The page belongs to a file or to a shared memory object, or is
 anonymous memory that the mapping shares.
@@ -545,7 +551,9 @@ Bit 5: the page is in a page queue.
 .It Dv KPF_ACTIVE
 Bit 6: the page is in the active queue.
 .It Dv KPF_MMAP
-Bit 11: the page is mapped.
+Bit 11: the page is mapped, as
+.Pa kpagecount
+counts it.
 .It Dv KPF_ANON
 Bit 12: the page belongs to anonymous memory.
 .It Dv KPF_SWAPBACKED
@@ -718,3 +726,8 @@ entry of a page in swap does not give the swap type and offset.
 The soft-dirty and exclusive bits of
 .Pa pagemap
 are always 0.
+.Pp
+A page of shared or file memory whose translation the pmap dropped under
+memory pressure has neither bit 63 nor bit 62 in
+.Pa pagemap
+until the next access maps it again.

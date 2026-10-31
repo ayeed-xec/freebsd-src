@@ -80,6 +80,7 @@
 static uint64_t	aprocfs_kpagecount(vm_paddr_t pa);
 static uint64_t	aprocfs_kpageflags(vm_paddr_t pa);
 static vm_object_t aprocfs_page_lock(vm_page_t m);
+static bool	aprocfs_page_private(vm_page_t m);
 static void	aprocfs_pagemap_entry(struct aprocfs_bin *ab,
 		    vm_map_entry_t entry, vm_offset_t start, vm_offset_t end,
 		    uint64_t *buf);
@@ -188,16 +189,21 @@ aprocfs_pagemap_entry(struct aprocfs_bin *ab, vm_map_entry_t entry,
 /*
  * One pagemap entry.  The pmap gives the present bit and the frame.  The
  * first object of the chain that has the page, resident or in swap, gives
- * the swap and file bits.  The two parts can disagree for a page that
- * changes during the read.  pmap_mincore() gives no address for a page
- * that is both modified and referenced, so the frame comes from
- * pmap_extract(); a page that went away between the two calls is not
- * present.
+ * the swap and file bits.  Under memory pressure the pmap can drop the
+ * translation of a resident page.  A page of an anonymous object with one
+ * mapping per page is still mapped at this address alone, so it stays
+ * present.  A page that is not present is in swap when its object holds a
+ * swap block for it, even if the page is resident too.  The two parts can
+ * disagree for a page that changes during the read.  pmap_mincore() gives
+ * no address for a page that is both modified and referenced, so the frame
+ * comes from pmap_extract(); a page that went away between the two calls
+ * gets its bits from the object.
  */
 static uint64_t
 aprocfs_pagemap_page(struct aprocfs_bin *ab, vm_map_entry_t entry,
     vm_offset_t addr)
 {
+	vm_page_t m;
 	vm_object_t obj;
 	vm_paddr_t pa;
 	vm_pindex_t pindex;
@@ -218,13 +224,23 @@ aprocfs_pagemap_page(struct aprocfs_bin *ab, vm_map_entry_t entry,
 	for (obj = entry->object.vm_object; obj != NULL;
 	    obj = obj->backing_object) {
 		VM_OBJECT_ASSERT_LOCKED(obj);
-		if (vm_page_lookup(obj, pindex) != NULL)
-			break;
-		if ((obj->flags & OBJ_SWAP) != 0 &&
-		    vm_pager_has_page(obj, pindex, NULL, NULL)) {
-			pme |= APROCFS_PM_SWAP;
-			break;
+		m = vm_page_lookup(obj, pindex);
+		if ((pme & APROCFS_PM_PRESENT) == 0) {
+			if (m != NULL && aprocfs_page_private(m)) {
+				pme |= APROCFS_PM_PRESENT;
+				if (ab->ab_frames)
+					pme |= atop(VM_PAGE_TO_PHYS(m)) &
+					    APROCFS_PM_PFRAME;
+				break;
+			}
+			if ((obj->flags & OBJ_SWAP) != 0 &&
+			    vm_pager_has_page(obj, pindex, NULL, NULL)) {
+				pme |= APROCFS_PM_SWAP;
+				break;
+			}
 		}
+		if (m != NULL)
+			break;
 		pindex += OFF_TO_IDX(obj->backing_object_offset);
 	}
 	if (obj != NULL && ((obj->flags & OBJ_ANON) == 0 ||
@@ -297,6 +313,22 @@ aprocfs_page_lock(vm_page_t m)
 	}
 }
 
+/*
+ * A valid managed page of an anonymous object whose pages have at most
+ * one mapping each.  That mapping is the address that the object maps the
+ * page at, so the page is mapped even when the pmap dropped the
+ * translation under memory pressure.
+ */
+static bool
+aprocfs_page_private(vm_page_t m)
+{
+
+	VM_OBJECT_ASSERT_LOCKED(m->object);
+	return ((m->object->flags & (OBJ_ANON | OBJ_ONEMAPPING | OBJ_DEAD)) ==
+	    (OBJ_ANON | OBJ_ONEMAPPING) && (m->oflags & VPO_UNMANAGED) == 0 &&
+	    vm_page_any_valid(m));
+}
+
 static uint64_t
 aprocfs_kpagecount(vm_paddr_t pa)
 {
@@ -312,6 +344,8 @@ aprocfs_kpagecount(vm_paddr_t pa)
 		return (0);
 	VM_OBJECT_ASSERT_LOCKED(m->object);
 	count = pmap_page_mapcount(m);
+	if (count == 0 && aprocfs_page_private(m))
+		count = 1;
 	VM_OBJECT_RUNLOCK(obj);
 	return (count);
 }
@@ -356,7 +390,7 @@ aprocfs_kpageflags(vm_paddr_t pa)
 			flags |= APROCFS_KPF_REFERENCED;
 		if (m->dirty != 0 || pmap_is_modified(m))
 			flags |= APROCFS_KPF_DIRTY;
-		if (pmap_page_is_mapped(m))
+		if (pmap_page_is_mapped(m) || aprocfs_page_private(m))
 			flags |= APROCFS_KPF_MMAP;
 	}
 	VM_OBJECT_RUNLOCK(obj);

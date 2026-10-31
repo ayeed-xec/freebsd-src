@@ -1798,6 +1798,7 @@ ATF_TC_BODY(unload_busy, tc)
 
 /* The bits of pagemap and kpageflags that the tests check. */
 #define	PM_PRESENT	(1ULL << 63)
+#define	PM_SWAP		(1ULL << 62)
 #define	PM_FILE		(1ULL << 61)
 #define	PM_PFN(pme)	((pme) & ((1ULL << 55) - 1))
 #define	KPF_UPTODATE	(1ULL << 3)
@@ -2138,6 +2139,109 @@ ATF_TC_BODY(kpage_all, tc)
 	free(buf);
 }
 
+ATF_TC_WITH_CLEANUP(pagemap_pressure);
+ATF_TC_HEAD(pagemap_pressure, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Under memory pressure each written page is present or in swap");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "aprocfs");
+	/* It fills memory and part of swap, so nothing else may run. */
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+	atf_tc_set_md_var(tc, "timeout", "900");
+}
+ATF_TC_CLEANUP(pagemap_pressure, tc)
+{
+	(void)unmount(MNT, MNT_FORCE);
+}
+ATF_TC_BODY(pagemap_pressure, tc)
+{
+	char path[64];
+	uint64_t count, pme, swap;
+	uint64_t *pm;
+	u_long physmem;
+	size_t both, checked, first, i, len, none, npages, pg, swapped, zero;
+	char *p;
+	int cfd, fd;
+
+	len = sizeof(swap);
+	ATF_REQUIRE_EQ(0, sysctlbyname("vm.swap_total", &swap, &len, NULL,
+	    0));
+	if (swap < (1UL << 30))
+		atf_tc_skip("less than 1 GB of swap");
+	len = sizeof(physmem);
+	ATF_REQUIRE_EQ(0, sysctlbyname("hw.physmem", &physmem, &len, NULL,
+	    0));
+	pg = getpagesize();
+	npages = (physmem + MIN(1536UL << 20, swap / 2)) / pg;
+	mount_pagemap();
+	p = mmap(NULL, npages * pg, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	pm = malloc(npages * sizeof(*pm));
+	ATF_REQUIRE(pm != NULL);
+
+	/*
+	 * Write each page, then the second half again, so that the first
+	 * half goes to swap.  Under the pressure the pmap also drops the
+	 * translations of pages that stay in memory.
+	 */
+	for (i = 0; i < npages; i++)
+		p[i * pg] = 1;
+	for (i = npages / 2; i < npages; i++)
+		p[i * pg] = 2;
+	proc_path(path, sizeof(path), getpid(), "pagemap");
+	fd = open(path, O_RDONLY);
+	ATF_REQUIRE_MSG(fd >= 0, "open %s: %s", path, strerror(errno));
+	ATF_REQUIRE_EQ((ssize_t)(npages * sizeof(*pm)), pread(fd, pm,
+	    npages * sizeof(*pm), (off_t)((uintptr_t)p / pg * sizeof(*pm))));
+	both = none = swapped = 0;
+	for (i = 0; i < npages; i++) {
+		if ((pm[i] & (PM_PRESENT | PM_SWAP)) ==
+		    (PM_PRESENT | PM_SWAP))
+			both++;
+		else if ((pm[i] & PM_SWAP) != 0)
+			swapped++;
+		else if ((pm[i] & PM_PRESENT) == 0)
+			none++;
+	}
+	ATF_CHECK_EQ(0, both);
+	ATF_CHECK_MSG(swapped > 0, "no page in swap of %zu", npages);
+	ATF_CHECK_MSG(none == 0, "%zu of %zu written pages have no bit",
+	    none, npages);
+
+	/*
+	 * Unmap the first quarter, so that the pressure stops.  A present
+	 * page in the rest is mapped once, by this process, even if the
+	 * pmap dropped its translation.
+	 */
+	first = npages / 4;
+	ATF_REQUIRE_EQ(0, munmap(p, first * pg));
+	cfd = open(MNT "/kpagecount", O_RDONLY);
+	ATF_REQUIRE_MSG(cfd >= 0, "open kpagecount: %s", strerror(errno));
+	checked = zero = 0;
+	for (i = first; i < npages; i += 64) {
+		ATF_REQUIRE_EQ((ssize_t)sizeof(pme), pread(fd, &pme,
+		    sizeof(pme), (off_t)(((uintptr_t)p / pg + i) *
+		    sizeof(pme))));
+		if ((pme & PM_PRESENT) == 0)
+			continue;
+		ATF_REQUIRE(PM_PFN(pme) != 0);
+		ATF_REQUIRE_EQ((ssize_t)sizeof(count), pread(cfd, &count,
+		    sizeof(count), (off_t)(PM_PFN(pme) * sizeof(count))));
+		checked++;
+		if (count == 0)
+			zero++;
+	}
+	ATF_CHECK(checked > 0);
+	ATF_CHECK_MSG(zero == 0, "%zu of %zu present pages have a count of 0",
+	    zero, checked);
+	close(cfd);
+	close(fd);
+	free(pm);
+	ATF_REQUIRE_EQ(0, munmap(p + first * pg, (npages - first) * pg));
+}
+
 APROCFS_TC(pagemap_candebug, "pagemap needs p_candebug()");
 ATF_TC_BODY(pagemap_candebug, tc)
 {
@@ -2345,6 +2449,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, pagemap_read);
 	ATF_TP_ADD_TC(tp, kpageflags);
 	ATF_TP_ADD_TC(tp, kpage_all);
+	ATF_TP_ADD_TC(tp, pagemap_pressure);
 	ATF_TP_ADD_TC(tp, pagemap_candebug);
 	ATF_TP_ADD_TC(tp, pagemap_nooption);
 	ATF_TP_ADD_TC(tp, pagemap_uid);
