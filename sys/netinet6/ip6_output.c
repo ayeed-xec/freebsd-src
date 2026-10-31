@@ -1609,6 +1609,9 @@ ip6_ctloutput(struct socket *so, struct sockopt *sopt)
 		error = EINVAL;
 
 		if (sopt->sopt_level == SOL_SOCKET &&
+		    sopt->sopt_name == SO_BINDTODEVICE)
+			return (in_pcbbindif_ctl(inp, sopt));
+		if (sopt->sopt_level == SOL_SOCKET &&
 		    sopt->sopt_dir == SOPT_SET) {
 			switch (sopt->sopt_name) {
 			case SO_SETFIB:

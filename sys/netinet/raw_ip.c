@@ -340,6 +340,8 @@ rip_input(struct mbuf **mp, int *offp, int proto)
 			 * packets from that FIB.
 			 */
 			continue;
+		if (!in_pcbbindif_match(inp, ifp->if_index))
+			continue;
 		appended += rip_append(inp, ctx.ip, m, &ripsrc);
 	}
 
@@ -358,6 +360,8 @@ rip_input(struct mbuf **mp, int *offp, int proto)
 			 */
 			continue;
 		if (V_rip_bind_all_fibs == 0 && fib != inp->inp_inc.inc_fibnum)
+			continue;
+		if (!in_pcbbindif_match(inp, ifp->if_index))
 			continue;
 
 		/*
@@ -654,6 +658,9 @@ rip_ctloutput(struct socket *so, struct sockopt *sopt)
 		    sopt->sopt_level == SOL_SOCKET &&
 		    sopt->sopt_name == SO_SETFIB)
 			return (ip_ctloutput(so, sopt));
+		if (sopt->sopt_level == SOL_SOCKET &&
+		    sopt->sopt_name == SO_BINDTODEVICE)
+			return (in_pcbbindif_ctl(inp, sopt));
 		return (EINVAL);
 	}
 
