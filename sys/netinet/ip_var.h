@@ -188,6 +188,7 @@ void kmod_ipstat_dec(int statnum);
 
 struct ip;
 struct inpcb;
+struct thread;
 struct route;
 struct sockopt;
 struct inpcbinfo;
@@ -231,6 +232,8 @@ struct mbuf *
 void	ip_savecontrol(struct inpcb *, struct mbuf **, struct ip *,
 	    struct mbuf *);
 void	ip_fillid(struct ip *, bool);
+int	icmp_dgram_attach_check(struct thread *);
+int	icmp_dgram_setid(struct inpcb *, uint16_t);
 int	rip_ctloutput(struct socket *, struct sockopt *);
 int	ipip_input(struct mbuf **, int *, int);
 int	rsvp_input(struct mbuf **, int *, int);

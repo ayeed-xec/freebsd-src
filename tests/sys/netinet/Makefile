@@ -7,6 +7,7 @@ TESTS_SUBDIRS+=	libalias
 
 ATF_TESTS_C=	broadcast \
 		fibs_multibind_test \
+		icmp_dgram_test \
 		ip_reass_test \
 		ip6_v4mapped_test \
 		so_reuseport_lb_test \
