@@ -43,6 +43,10 @@ setup()
 	jexec h ifconfig lo0 127.0.0.1/8 up
 	jexec p ifconfig ${X}b 198.51.100.2/24 up
 	jexec p ifconfig ${Y}b 203.0.113.2/24 up
+	jexec h ifconfig ${X}a inet6 2001:db8:1::1/64 no_dad
+	jexec h ifconfig ${Y}a inet6 2001:db8:2::1/64 no_dad
+	jexec p ifconfig ${X}b inet6 2001:db8:1::2/64 no_dad
+	jexec p ifconfig ${Y}b inet6 2001:db8:2::2/64 no_dad
 	H=$(atf_get_srcdir)/so_bindtodevice
 }
 
@@ -145,6 +149,28 @@ output_cleanup()
 	vnet_cleanup
 }
 
+atf_test_case output6 cleanup
+output6_head()
+{
+	atf_set descr "A bound IPv6 socket sends on its interface, not by the route"
+	atf_set require.user root
+}
+output6_body()
+{
+	setup
+	# The route to 2001:db8:1::2 is on X; the bound socket uses Y.
+	x0=$(opkts h ${X}a)
+	y0=$(opkts h ${Y}a)
+	atf_check jexec h $H send6 ${Y}a 2001:db8:1::2 5555
+	sleep 0.5
+	[ $(opkts h ${X}a) -eq $x0 ] || atf_fail "a packet left on X"
+	[ $(opkts h ${Y}a) -gt $y0 ] || atf_fail "no packet left on Y"
+}
+output6_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_test_case tcp_listen cleanup
 tcp_listen_head()
 {
@@ -171,5 +197,6 @@ atf_init_test_cases()
 	atf_add_test_case options
 	atf_add_test_case udp_input
 	atf_add_test_case output
+	atf_add_test_case output6
 	atf_add_test_case tcp_listen
 }

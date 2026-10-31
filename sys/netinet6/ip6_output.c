@@ -671,6 +671,10 @@ again:
 		    ro->ro_dst.sin6_family != AF_INET6 ||
 		    !IN6_ARE_ADDR_EQUAL(&ro->ro_dst.sin6_addr, &ip6->ip6_dst)))
 			RO_INVALIDATE_CACHE(ro);
+		/* The route of a bound socket must be on its interface. */
+		if (ro->ro_nh != NULL && inp != NULL && inp->inp_bindif != 0 &&
+		    ro->ro_nh->nh_aifp->if_index != inp->inp_bindif)
+			RO_INVALIDATE_CACHE(ro);
 
 		if (ro->ro_nh != NULL && fwd_tag == NULL &&
 		    ro->ro_dst.sin6_family == AF_INET6 &&
@@ -688,7 +692,8 @@ again:
 				dst_sa.sin6_addr = ip6->ip6_dst;
 			}
 			error = in6_selectroute(&dst_sa, opt, im6o, ro, &ifp,
-			    &nh, fibnum, m->m_pkthdr.flowid);
+			    &nh, fibnum, m->m_pkthdr.flowid,
+			    inp != NULL ? inp->inp_bindif : 0);
 			if (error != 0) {
 				IP6STAT_INC(ip6s_noroute);
 				if (ifp != NULL)
@@ -744,6 +749,26 @@ again:
 				ifp = in6_getlinkifnet(scopeid);
 				if (ifp == NULL) {
 					error = EHOSTUNREACH;
+					goto bad;
+				}
+				*dst = dst_sa;	/* XXX */
+				origifp = ifp;
+				goto nonh6lookup;
+			}
+		}
+
+		/*
+		 * A socket bound to an interface (SO_BINDTODEVICE) sends on
+		 * it, on-link if the route is on another interface.
+		 */
+		if (inp != NULL && inp->inp_bindif != 0) {
+			nh = fib6_lookup(fibnum, &kdst, scopeid, NHR_NONE,
+			    m->m_pkthdr.flowid);
+			if (nh == NULL ||
+			    nh->nh_aifp->if_index != inp->inp_bindif) {
+				ifp = ifnet_byindex(inp->inp_bindif);
+				if (ifp == NULL) {
+					error = ENXIO;
 					goto bad;
 				}
 				*dst = dst_sa;	/* XXX */

@@ -368,8 +368,8 @@ the sysctl
 .Dv SO_BINDTODEVICE
 binds an IPv4 or IPv6 socket of UDP, TCP or a raw socket to the interface
 whose name is the option value; an empty name removes the binding.
-The socket then takes only the packets that arrive on that interface, and an
-IPv4 socket sends each packet on it: by the route if the route is on that
+The socket then takes only the packets that arrive on that interface, and it
+sends each packet on it: by the route if the route is on that
 interface, else to the destination as an on-link address.
 The socket keeps the index of the interface.
 A set needs the privilege to open a raw socket.

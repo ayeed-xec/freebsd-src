@@ -35,6 +35,8 @@
  *		print the source of each UDP datagram, at most COUNT
  *	so_bindtodevice send IFNAME ADDR PORT [broadcast]
  *		send one UDP datagram
+ *	so_bindtodevice send6 IFNAME ADDR PORT
+ *		send one UDP datagram over IPv6
  *	so_bindtodevice ping IFNAME ADDR
  *		send one ICMP echo request on a raw socket
  *	so_bindtodevice listen IFNAME PORT TIMEOUT
@@ -215,6 +217,28 @@ do_send(const char *ifname, const char *addr, int port, bool broadcast)
 }
 
 static int
+do_send6(const char *ifname, const char *addr, int port)
+{
+	struct sockaddr_in6 sin6;
+	int s;
+
+	s = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (s < 0)
+		err(1, "socket");
+	bind_dev(s, ifname);
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_len = sizeof(sin6);
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_port = htons(port);
+	if (inet_pton(AF_INET6, addr, &sin6.sin6_addr) != 1)
+		errx(1, "bad address %s", addr);
+	if (sendto(s, "x", 1, 0, (struct sockaddr *)&sin6,
+	    sizeof(sin6)) != 1)
+		err(1, "sendto");
+	return (0);
+}
+
+static int
 do_ping(const char *ifname, const char *addr)
 {
 	struct sockaddr_in sin;
@@ -278,9 +302,12 @@ main(int argc, char **argv)
 		    atoi(argv[5])));
 	if ((argc == 5 || argc == 6) && strcmp(argv[1], "send") == 0)
 		return (do_send(argv[2], argv[3], atoi(argv[4]), argc == 6));
+	if (argc == 5 && strcmp(argv[1], "send6") == 0)
+		return (do_send6(argv[2], argv[3], atoi(argv[4])));
 	if (argc == 4 && strcmp(argv[1], "ping") == 0)
 		return (do_ping(argv[2], argv[3]));
 	if (argc == 5 && strcmp(argv[1], "listen") == 0)
 		return (do_listen(argv[2], atoi(argv[3]), atoi(argv[4])));
-	errx(1, "usage: so_bindtodevice options|recv|send|ping|listen ...");
+	errx(1,
+	    "usage: so_bindtodevice options|recv|send|send6|ping|listen ...");
 }
