@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 31, 2026
+.Dd November 3, 2026
 .Dt RFKILL 4
 .Os
 .Sh NAME
@@ -106,6 +106,19 @@ and keeps the state for the switches of that type that are registered
 later.
 A write needs the privilege to manage 802.11 interfaces.
 .Pp
+The
+.Dv RFKILLIOCGNAME
+.Xr ioctl 2
+gives the name of the switch
+.Va rn_idx ,
+as its driver registered it, for example the name of the 802.11 device:
+.Bd -literal -offset indent
+struct rfkill_name {
+	uint32_t	rn_idx;
+	char		rn_name[RFKILL_NAMELEN];
+};
+.Ed
+.Pp
 The types and the operations have the values of Linux, and the event has
 the Linux layout of version 1.
 .Sh FILES
@@ -117,7 +130,8 @@ the event device, mode 0644
 .Bl -tag -width Er
 .It Bq Er EINVAL
 A read or a write of less than 8 bytes, an unknown operation or type, or
-an index without a switch.
+an index without a switch, also for
+.Dv RFKILLIOCGNAME .
 .It Bq Er EPERM
 A write without the privilege.
 .It Bq Er EAGAIN
@@ -132,5 +146,5 @@ and no event.
 .Sh HISTORY
 The
 .Nm
-driver first appeared in the android-native fork of
+driver first appeared in the freebsd-android-native fork of
 .Fx 15.1 .

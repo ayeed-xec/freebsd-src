@@ -29,6 +29,7 @@
 #define	_SYS_RFKILL_H_
 
 #include <sys/types.h>
+#include <sys/ioccom.h>
 
 /* The radio types, with the Linux values. */
 #define	RFKILL_TYPE_ALL		0
@@ -56,6 +57,16 @@ struct rfkill_event {
 	uint8_t		soft;
 	uint8_t		hard;
 };
+
+#define	RFKILL_NAMELEN		32
+
+/* The name of the switch rn_idx, for RFKILLIOCGNAME. */
+struct rfkill_name {
+	uint32_t	rn_idx;
+	char		rn_name[RFKILL_NAMELEN];
+};
+
+#define	RFKILLIOCGNAME		_IOWR('R', 1, struct rfkill_name)
 
 #ifdef _KERNEL
 struct rfkill;

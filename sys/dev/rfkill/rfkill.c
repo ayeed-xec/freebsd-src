@@ -58,7 +58,6 @@
 #include <sys/sx.h>
 #include <sys/uio.h>
 
-#define	RFKILL_NAMELEN	32
 #define	RFKILL_QLEN	1000	/* events kept for each open file */
 
 struct rfkill {
@@ -337,6 +336,26 @@ rfkill_write(struct cdev *dev, struct uio *uio, int ioflag)
 }
 
 static int
+rfkill_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
+    struct thread *td)
+{
+	struct rfkill_name *rn;
+	struct rfkill *rf;
+
+	if (cmd != RFKILLIOCGNAME)
+		return (ENOTTY);
+	rn = (struct rfkill_name *)data;
+	sx_slock(&rfkill_sx);
+	TAILQ_FOREACH(rf, &rfkill_list, rf_link)
+		if (rf->rf_idx == rn->rn_idx)
+			break;
+	if (rf != NULL)
+		strlcpy(rn->rn_name, rf->rf_name, sizeof(rn->rn_name));
+	sx_sunlock(&rfkill_sx);
+	return (rf != NULL ? 0 : EINVAL);
+}
+
+static int
 rfkill_poll(struct cdev *dev, int events, struct thread *td)
 {
 	struct rfkill_file *rff;
@@ -404,6 +423,7 @@ static struct cdevsw rfkill_cdevsw = {
 	.d_open = rfkill_open,
 	.d_read = rfkill_read,
 	.d_write = rfkill_write,
+	.d_ioctl = rfkill_ioctl,
 	.d_poll = rfkill_poll,
 	.d_kqfilter = rfkill_kqfilter,
 };
