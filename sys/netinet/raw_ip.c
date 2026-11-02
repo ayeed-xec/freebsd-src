@@ -76,6 +76,8 @@
 
 #include <netipsec/ipsec_support.h>
 
+#include <machine/in_cksum.h>
+
 #include <security/mac/mac_framework.h>
 
 extern ipproto_input_t *ip_protox[];
@@ -361,7 +363,7 @@ rip_input(struct mbuf **mp, int *offp, int proto)
 			 * packets from that FIB.
 			 */
 			continue;
-		if (!in_pcbbindif_match(inp, ifp->if_index))
+		if (!in_pcbbindif_match(inp, if_getindex(ifp)))
 			continue;
 		appended += rip_append(inp, ctx.ip, m, &ripsrc);
 	}
@@ -382,7 +384,7 @@ rip_input(struct mbuf **mp, int *offp, int proto)
 			continue;
 		if (V_rip_bind_all_fibs == 0 && fib != inp->inp_inc.inc_fibnum)
 			continue;
-		if (!in_pcbbindif_match(inp, ifp->if_index))
+		if (!in_pcbbindif_match(inp, if_getindex(ifp)))
 			continue;
 
 		/*
@@ -1195,6 +1197,9 @@ icmp_dgram_attach_check(struct thread *td)
 	struct ucred *cred = td->td_ucred;
 	int i;
 
+	if (cred->cr_gid >= V_ping_group_min &&
+	    cred->cr_gid <= V_ping_group_max)
+		return (0);
 	for (i = 0; i < cred->cr_ngroups; i++)
 		if (cred->cr_groups[i] >= V_ping_group_min &&
 		    cred->cr_groups[i] <= V_ping_group_max)
