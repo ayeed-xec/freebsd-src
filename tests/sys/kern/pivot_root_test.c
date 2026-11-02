@@ -328,5 +328,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, other_processes);
 	ATF_TP_ADD_TC(tp, errors);
 	ATF_TP_ADD_TC(tp, no_mount);
-	return (ATF_TP_ADD_TCS_END());
+	return (atf_no_error());
 }
