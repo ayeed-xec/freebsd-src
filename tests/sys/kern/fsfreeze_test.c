@@ -229,6 +229,52 @@ ATF_TC_CLEANUP(freeze_blocks_writer, tc)
 	cleanup_ufs();
 }
 
+ATF_TC_WITH_CLEANUP(close_does_not_wait);
+ATF_TC_HEAD(close_does_not_wait, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A close on a frozen file system does not wait for the thaw");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(close_does_not_wait, tc)
+{
+	char c;
+	pid_t pid;
+	int fd, pfd[2], status;
+
+	setup_ufs();
+	fd = open(MNT "/file", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, close(fd));
+	ATF_REQUIRE_EQ(0, pipe(pfd));
+	ATF_REQUIRE_EQ_MSG(0, request_in_child(FIOFREEZE), "FIOFREEZE failed");
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(pfd[0]);
+		fd = open(MNT "/file", O_RDONLY);
+		if (fd < 0 || read(fd, &c, 1) != 0 || close(fd) != 0)
+			_exit(1);
+		fd = open(MNT "/file", O_WRONLY);
+		if (fd < 0 || close(fd) != 0)
+			_exit(2);
+		if (write(pfd[1], "c", 1) != 1)
+			_exit(3);
+		_exit(0);
+	}
+	(void)close(pfd[1]);
+	ATF_CHECK_MSG(readable_within(pfd[0], 10000),
+	    "a close waited for the thaw");
+	ATF_REQUIRE_EQ_MSG(0, request_in_child(FIOTHAW), "FIOTHAW failed");
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+ATF_TC_CLEANUP(close_does_not_wait, tc)
+{
+	cleanup_ufs();
+}
+
 ATF_TC_WITH_CLEANUP(freeze_ebusy);
 ATF_TC_HEAD(freeze_ebusy, tc)
 {
@@ -455,6 +501,7 @@ ATF_TC_BODY(other_ioctls_unchanged, tc)
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, freeze_blocks_writer);
+	ATF_TP_ADD_TC(tp, close_does_not_wait);
 	ATF_TP_ADD_TC(tp, freeze_ebusy);
 	ATF_TP_ADD_TC(tp, thaw_einval);
 	ATF_TP_ADD_TC(tp, unprivileged_eperm);
