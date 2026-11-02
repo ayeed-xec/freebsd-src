@@ -221,14 +221,17 @@ coredump(struct thread *td, const char **errmsg)
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	MPASS((p->p_flag & P_HADTHREADS) == 0 || p->p_singlethread == td);
 
-	if (!do_coredump || (!sugid_coredump && (p->p_flag & P_SUGID) != 0) ||
-	    (p->p_flag2 & P2_NOTRACE) != 0) {
+	if (!do_coredump || (!sugid_coredump && (p->p_flag & P_SUGID) != 0 &&
+	    (p->p_flag2 & P2_DUMP_ALLOW) == 0) ||
+	    (p->p_flag2 & (P2_NOTRACE | P2_DUMP_DENY)) != 0) {
 		PROC_UNLOCK(p);
 
 		if (!do_coredump)
 			*errmsg = "denied by kern.coredump";
 		else if ((p->p_flag2 & P2_NOTRACE) != 0)
 			*errmsg = "process has trace disabled";
+		else if ((p->p_flag2 & P2_DUMP_DENY) != 0)
+			*errmsg = "process is not dumpable";
 		else
 			*errmsg = "sugid process denied by kern.sugid_coredump";
 		return (EFAULT);
