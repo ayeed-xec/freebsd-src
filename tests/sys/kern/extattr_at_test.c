@@ -262,5 +262,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, list_system);
 	ATF_TP_ADD_TC(tp, errors);
 	ATF_TP_ADD_TC(tp, old_short_read);
-	return (ATF_TP_ADD_TCS_END());
+	return (atf_no_error());
 }
