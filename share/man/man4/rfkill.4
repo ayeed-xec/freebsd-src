@@ -1,0 +1,136 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 31, 2026
+.Dt RFKILL 4
+.Os
+.Sh NAME
+.Nm rfkill
+.Nd radio switches
+.Sh SYNOPSIS
+.Cd "device rfkill"
+.Pp
+In
+.Xr loader.conf 5 :
+.Cd rfkill_load="YES"
+.Pp
+.In sys/rfkill.h
+.Sh DESCRIPTION
+The
+.Nm
+driver keeps one switch for each radio of the system.
+.Xr wlan 4
+registers a switch for each 802.11 device.
+Each switch has an index, a type, a soft state and a hard state.
+The soft state is set through
+.Pa /dev/rfkill ;
+the driver of the radio reports the hard state, for example a radio button.
+The radio is blocked when either state is set: each vap of a blocked
+802.11 device stops, and a vap that is brought up does not run until the
+radio is unblocked.
+.Pp
+Each open of
+.Pa /dev/rfkill
+gets its own queue of events.
+The open puts one
+.Dv RFKILL_OP_ADD
+event for each switch in the queue; then each new switch, each removed
+switch and each change of a state adds an
+.Dv RFKILL_OP_ADD ,
+.Dv RFKILL_OP_DEL
+or
+.Dv RFKILL_OP_CHANGE
+event.
+An event is
+.Bd -literal -offset indent
+struct rfkill_event {
+	uint32_t	idx;	/* index of the switch */
+	uint8_t		type;	/* RFKILL_TYPE_WLAN, ... */
+	uint8_t		op;	/* RFKILL_OP_* */
+	uint8_t		soft;	/* 1: blocked */
+	uint8_t		hard;	/* 1: blocked */
+};
+.Ed
+.Pp
+A
+.Xr read 2
+gives one event.
+An empty queue blocks the read, or gives
+.Er EAGAIN
+with
+.Dv O_NONBLOCK .
+.Xr poll 2 ,
+.Xr select 2
+and
+.Xr kevent 2
+.Dv EVFILT_READ
+see the queue.
+A queue keeps at most 1000 events; a new event removes the oldest one.
+.Pp
+A
+.Xr write 2
+of one event with
+.Dv RFKILL_OP_CHANGE
+sets the soft state of the switch
+.Va idx .
+A write with
+.Dv RFKILL_OP_CHANGE_ALL
+sets the soft state of each switch of
+.Va type ,
+or of each switch for
+.Dv RFKILL_TYPE_ALL ,
+and keeps the state for the switches of that type that are registered
+later.
+A write needs the privilege to manage 802.11 interfaces.
+.Pp
+The types and the operations have the values of Linux, and the event has
+the Linux layout of version 1.
+.Sh FILES
+.Bl -tag -width /dev/rfkill -compact
+.It Pa /dev/rfkill
+the event device, mode 0644
+.El
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+A read or a write of less than 8 bytes, an unknown operation or type, or
+an index without a switch.
+.It Bq Er EPERM
+A write without the privilege.
+.It Bq Er EAGAIN
+A read with
+.Dv O_NONBLOCK
+and no event.
+.El
+.Sh SEE ALSO
+.Xr wlan 4 ,
+.Xr wtap 4 ,
+.Xr rfkill 9
+.Sh HISTORY
+The
+.Nm
+driver first appeared in the android-native fork of
+.Fx 15.1 .

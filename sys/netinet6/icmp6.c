@@ -1940,6 +1940,13 @@ icmp6_rip6_input(struct mbuf **mp, int off)
 		if (ICMP6_FILTER_WILLBLOCK(icmp6->icmp6_type,
 		    inp->in6p_icmp6filt))
 			continue;
+		if (!in_pcbbindif_match(inp, m->m_pkthdr.rcvif->if_index))
+			continue;
+		/* An ICMPv6 datagram socket gets its echo replies only. */
+		if (inp->inp_socket->so_type == SOCK_DGRAM &&
+		    (icmp6->icmp6_type != ICMP6_ECHO_REPLY ||
+		    inp->inp_lport == 0 || icmp6->icmp6_id != inp->inp_lport))
+			continue;
 		/*
 		 * Recent network drivers tend to allocate a single
 		 * mbuf cluster, rather than to make a couple of

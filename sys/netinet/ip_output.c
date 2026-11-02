@@ -468,6 +468,40 @@ again:
 			src = IA_SIN(ia)->sin_addr;
 		else
 			src.s_addr = INADDR_ANY;
+	} else if (inp != NULL && inp->inp_bindif != 0) {
+		struct nhop_object *nh;
+
+		/*
+		 * A socket bound to an interface (SO_BINDTODEVICE) sends on
+		 * it: by the route if the route is on that interface, else
+		 * to the destination as an on-link address.
+		 */
+		ifp = ifnet_byindex(inp->inp_bindif);
+		if (ifp == NULL) {
+			error = ENXIO;
+			goto bad;
+		}
+		if (ro->ro_nh != NULL)
+			RO_INVALIDATE_CACHE(ro);
+		nh = fib4_lookup(fibnum, dst->sin_addr, 0, NHR_NONE,
+		    m->m_pkthdr.flowid);
+		if (nh != NULL && nh->nh_ifp == ifp) {
+			if (nh->nh_flags & NHF_GATEWAY)
+				gw = &nh->gw_sa;
+			ia = ifatoia(nh->nh_ifa);
+			mtu = nh->nh_mtu;
+		} else {
+			IFP_TO_IA(ifp, ia);
+			mtu = ifp->if_mtu;
+		}
+		isbroadcast = (ifp->if_flags & IFF_BROADCAST) != 0 &&
+		    gw->sa_family == AF_INET && (in_broadcast(ip->ip_dst) ||
+		    (ia != NULL && in_ifaddr_broadcast(
+		    ((const struct sockaddr_in *)gw)->sin_addr, ia)));
+		if (ia != NULL)
+			src = IA_SIN(ia)->sin_addr;
+		else
+			src.s_addr = INADDR_ANY;
 	} else if (ro != &iproute) {
 		if (ro->ro_nh == NULL) {
 			/*
@@ -1104,6 +1138,9 @@ ip_ctloutput(struct socket *so, struct sockopt *sopt)
 	if (sopt->sopt_level != IPPROTO_IP) {
 		error = EINVAL;
 
+		if (sopt->sopt_level == SOL_SOCKET &&
+		    sopt->sopt_name == SO_BINDTODEVICE)
+			return (in_pcbbindif_ctl(inp, sopt));
 		if (sopt->sopt_level == SOL_SOCKET &&
 		    sopt->sopt_dir == SOPT_SET) {
 			switch (sopt->sopt_name) {
