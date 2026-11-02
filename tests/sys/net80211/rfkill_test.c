@@ -163,6 +163,32 @@ ATF_TC_CLEANUP(add_del, tc)
 	cleanup();
 }
 
+ATF_TC_WITH_CLEANUP(name);
+ATF_TC_HEAD(name, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(name, tc)
+{
+	struct rfkill_event ev;
+	struct rfkill_name rn;
+	int fd;
+
+	fd = open_rfkill();
+	wtap_ctl(WTAPIOCTLCRT);
+	read_event(fd, RFKILL_OP_ADD, &ev);
+	memset(&rn, 0, sizeof(rn));
+	rn.rn_idx = ev.idx;
+	ATF_REQUIRE(ioctl(fd, RFKILLIOCGNAME, &rn) == 0);
+	ATF_CHECK_STREQ(rn.rn_name, WTAP_NAME);
+	rn.rn_idx = ev.idx + 1000;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(fd, RFKILLIOCGNAME, &rn) == -1);
+}
+ATF_TC_CLEANUP(name, tc)
+{
+	cleanup();
+}
+
 ATF_TC_WITH_CLEANUP(soft_block);
 ATF_TC_HEAD(soft_block, tc)
 {
@@ -341,6 +367,7 @@ ATF_TC_CLEANUP(errors, tc)
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, add_del);
+	ATF_TP_ADD_TC(tp, name);
 	ATF_TP_ADD_TC(tp, soft_block);
 	ATF_TP_ADD_TC(tp, change_all);
 	ATF_TP_ADD_TC(tp, hard_block);
