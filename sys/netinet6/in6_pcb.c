@@ -1288,7 +1288,7 @@ in6_pcblookup(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 
 	fib = (lookupflags & INPLOOKUP_FIB) ? if_getfib(ifp) : RT_ALL_FIBS;
 	return (in6_pcblookup_hash_smr(pcbinfo, faddr, fport, laddr, lport,
-	    lookupflags, M_NODOM, fib, ifp != NULL ? ifp->if_index : 0));
+	    lookupflags, M_NODOM, fib, ifp != NULL ? if_getindex(ifp) : 0));
 }
 
 struct inpcb *
@@ -1302,7 +1302,7 @@ in6_pcblookup_mbuf(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 	fib = (lookupflags & INPLOOKUP_FIB) ? M_GETFIB(m) : RT_ALL_FIBS;
 	return (in6_pcblookup_hash_smr(pcbinfo, faddr, fport, laddr, lport,
 	    lookupflags, m->m_pkthdr.numa_domain, fib,
-	    ifp != NULL ? ifp->if_index : 0));
+	    ifp != NULL ? if_getindex(ifp) : 0));
 }
 
 void

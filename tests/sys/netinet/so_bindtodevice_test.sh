@@ -152,7 +152,7 @@ output_cleanup()
 atf_test_case output6 cleanup
 output6_head()
 {
-	atf_set descr "A bound IPv6 socket sends on its interface, not by the route"
+	atf_set descr "A bound IPv6 socket sends on its interface"
 	atf_set require.user root
 }
 output6_body()

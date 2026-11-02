@@ -393,7 +393,7 @@ udp_multi_input(struct mbuf *m, int proto, struct sockaddr_in *udp_in)
 			 */
 			continue;
 		/* A socket bound to another interface does not get it. */
-		if (!in_pcbbindif_match(inp, m->m_pkthdr.rcvif->if_index))
+		if (!in_pcbbindif_match(inp, if_getindex(m->m_pkthdr.rcvif)))
 			continue;
 
 		/*
