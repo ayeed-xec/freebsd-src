@@ -55,17 +55,21 @@ set_range(const char *range)
 	    strlen(range) + 1) == 0, "%s: %s", RANGE_SYSCTL, strerror(errno));
 }
 
-/* Become the test user in a child; the parent waits for exit 0. */
+/*
+ * Become the test user in a child, with the test group as the effective group
+ * and, for "ngroups" 1, as the supplementary group.  The parent waits for
+ * exit 0.
+ */
 static pid_t
-as_user(void)
+as_user(int ngroups)
 {
 	gid_t gid = TEST_GID;
 	pid_t pid;
 
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
-	if (pid == 0 && (setgroups(1, &gid) != 0 || setgid(TEST_GID) != 0 ||
-	    setuid(TEST_UID) != 0))
+	if (pid == 0 && (setgroups(ngroups, &gid) != 0 ||
+	    setgid(TEST_GID) != 0 || setuid(TEST_UID) != 0))
 		_exit(100);
 	return (pid);
 }
@@ -124,7 +128,7 @@ ATF_TC_BODY(echo_as_user, tc)
 	pid_t pid;
 
 	set_range("61238 61238");
-	pid = as_user();
+	pid = as_user(1);
 	if (pid == 0) {
 		struct sockaddr_in sin;
 		socklen_t len;
@@ -149,6 +153,28 @@ ATF_TC_CLEANUP(echo_as_user, tc)
 	set_range("1 0");
 }
 
+ATF_TC_WITH_CLEANUP(range_egid);
+ATF_TC_HEAD(range_egid, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(range_egid, tc)
+{
+	pid_t pid;
+
+	/* The effective group alone is in the range. */
+	set_range("61238 61238");
+	pid = as_user(0);
+	if (pid == 0)
+		_exit(socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP) >= 0 ? 0 : 1);
+	wait_child(pid);
+}
+ATF_TC_CLEANUP(range_egid, tc)
+{
+	set_range("1 0");
+}
+
 ATF_TC_WITH_CLEANUP(outside_range);
 ATF_TC_HEAD(outside_range, tc)
 {
@@ -160,7 +186,7 @@ ATF_TC_BODY(outside_range, tc)
 	pid_t pid;
 
 	set_range("1 0");
-	pid = as_user();
+	pid = as_user(1);
 	if (pid == 0)
 		_exit(socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP) == -1 &&
 		    errno == EACCES ? 0 : 1);
@@ -253,6 +279,7 @@ ATF_TC_BODY(echo6, tc)
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, echo_as_user);
+	ATF_TP_ADD_TC(tp, range_egid);
 	ATF_TP_ADD_TC(tp, outside_range);
 	ATF_TP_ADD_TC(tp, rules);
 	ATF_TP_ADD_TC(tp, echo6);
