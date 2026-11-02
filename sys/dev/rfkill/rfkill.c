@@ -195,7 +195,7 @@ rfkill_unregister(struct rfkill *rf)
 }
 
 bool
-rfkill_blocked(struct rfkill *rf)
+rfkill_is_blocked(struct rfkill *rf)
 {
 	return (rf != NULL && atomic_load_bool(&rf->rf_blocked));
 }
