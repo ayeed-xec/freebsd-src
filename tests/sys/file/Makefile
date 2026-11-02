@@ -18,6 +18,7 @@ PROGS+=		flock_helper
 PROGS+=		o_tmpfile_helper
 
 LIBADD.o_tmpfile_test=	jail pthread util
+LIBADD.o_tmpfile_helper=	geom
 
 LIBADD.closefrom_test=	util
 

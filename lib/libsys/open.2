@@ -294,8 +294,11 @@ The
 flag requires
 .Dv CAP_CREATE
 on a capability directory descriptor.
-It is supported by tmpfs and UFS with or without soft updates,
-but not by UFS with soft-updates journaling or gjournal.
+It is supported by tmpfs and by UFS, also with soft-updates journaling
+or gjournal.
+After a crash, the journal recovery of
+.Xr fsck_ffs 8
+frees an unnamed file.
 Nullfs forwards the operation to its lower file system.
 .Pp
 Exactly one of the flags
