@@ -450,4 +450,12 @@ MIASM =  \
 	mremap.o \
 	rfork_ids.o \
 	epoll_ctl.o \
-	epoll_pwait2.o
+	epoll_pwait2.o \
+	extattr_get_at.o \
+	extattr_set_at.o \
+	extattr_list_at.o \
+	ioprio_get.o \
+	ioprio_set.o \
+	sched_setattr.o \
+	sched_getattr.o \
+	pivot_root.o
