@@ -71,6 +71,7 @@ LIBADD.thr_sigqueueinfo_test+=	pthread
 ATF_TESTS_C+=	timerfd
 LIBADD.timerfd+=	pthread
 ATF_TESTS_C+=	tty_pts
+ATF_TESTS_C+=	umtx_ro_wait_test
 ATF_TESTS_C+=	unix_dgram
 ATF_TESTS_C+=	unix_passfd_dgram
 TEST_METADATA.unix_passfd_dgram+=	is_exclusive="true"
