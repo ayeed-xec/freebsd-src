@@ -1908,7 +1908,7 @@ MLINKS+=refcount.9 refcount_acquire.9 \
 	refcount.9 refcount_release_if_not_last.9
 MLINKS+=resource_int_value.9 resource_long_value.9 \
 	resource_int_value.9 resource_string_value.9
-MLINKS+=rfkill.9 rfkill_blocked.9 \
+MLINKS+=rfkill.9 rfkill_is_blocked.9 \
 	rfkill.9 rfkill_register.9 \
 	rfkill.9 rfkill_set_hw_state.9 \
 	rfkill.9 rfkill_unregister.9

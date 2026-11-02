@@ -1982,7 +1982,7 @@ ieee80211_start_locked(struct ieee80211vap *vap)
 	IEEE80211_LOCK_ASSERT(ic);
 
 	/* A vap of a blocked radio (rfkill(4)) starts at the unblock. */
-	if (rfkill_blocked(ic->ic_rfkill)) {
+	if (rfkill_is_blocked(ic->ic_rfkill)) {
 		vap->iv_flags_ext |= IEEE80211_FEXT_RESUME;
 		return;
 	}

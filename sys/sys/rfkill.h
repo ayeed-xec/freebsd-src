@@ -76,7 +76,7 @@ typedef void	rfkill_set_block_t(void *arg, bool blocked);
 
 struct rfkill	*rfkill_register(int type, const char *name,
 		    rfkill_set_block_t *set_block, void *arg);
-bool		 rfkill_blocked(struct rfkill *rf);
+bool		 rfkill_is_blocked(struct rfkill *rf);
 void		 rfkill_set_hw_state(struct rfkill *rf, bool blocked);
 void		 rfkill_unregister(struct rfkill *rf);
 #endif
