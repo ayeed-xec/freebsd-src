@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 29, 2025
+.Dd November 3, 2026
 .Dt IOCTL 2
 .Os
 .Sh NAME
@@ -99,7 +99,40 @@ added to the queue, other resource limitations may cause a write
 not larger than the send queue's space to be blocked.
 One such limitation would be a lack of network buffers for a write
 to a network connection.
+.It Dv FIOFREEZE
+Freeze the file system that holds the file or directory that
+.Fa fd
+references.
+The file system writes all of its dirty data and metadata to disk and
+then suspends all write operations.
+A process that tries to modify the frozen file system blocks until the
+file system is thawed.
+Reads and the close of a descriptor do not block.
+The file system stays frozen after the descriptor is closed and after
+the process exits.
+A frozen file system cannot be unmounted, unless
+.Dv MNT_FORCE
+is specified to
+.Xr unmount 2 .
+A forced unmount thaws the file system first.
+The request takes no argument.
+.It Dv FIOTHAW
+Thaw a file system that
+.Dv FIOFREEZE
+froze, and let the blocked write operations continue.
+Any process with the required privilege can thaw the file system,
+through a descriptor of any file of that file system.
+The request takes no argument.
 .El
+.Pp
+.Dv FIOFREEZE
+and
+.Dv FIOTHAW
+apply to regular files and directories, and require the
+.Dv PRIV_VFS_MOUNT
+privilege.
+They are not permitted in a
+.Xr jail 8 .
 .Sh RETURN VALUES
 If an error has occurred, a value of -1 is returned and
 .Va errno
@@ -142,11 +175,34 @@ The
 argument
 points outside the process's allocated address space.
 .El
+.Pp
+The
+.Dv FIOFREEZE
+and
+.Dv FIOTHAW
+requests can also fail if:
+.Bl -tag -width Er
+.It Bq Er EPERM
+The caller does not have the required privilege, or is in a jail.
+.It Bq Er EBUSY
+.Dv FIOFREEZE
+was requested and the file system is already frozen, its writes are
+suspended for another reason, or it is being unmounted.
+.It Bq Er EOPNOTSUPP
+.Dv FIOFREEZE
+was requested and the file system is not local or cannot suspend its
+writes.
+.It Bq Er EINVAL
+.Dv FIOTHAW
+was requested and the file system is not frozen.
+.El
 .Sh SEE ALSO
 .Xr execve 2 ,
 .Xr fcntl 2 ,
+.Xr unmount 2 ,
 .Xr intro 4 ,
-.Xr tty 4
+.Xr tty 4 ,
+.Xr ufs 4
 .Sh HISTORY
 The
 .Fn ioctl

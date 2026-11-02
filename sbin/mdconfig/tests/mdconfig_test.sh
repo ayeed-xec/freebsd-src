@@ -315,6 +315,40 @@ query_verbose_cleanup()
 	cleanup_common
 }
 
+atf_test_case attach_vnode_offset cleanup
+attach_vnode_offset_head()
+{
+	atf_set "descr" "Tests out -O on a vnode disk without -s"
+}
+attach_vnode_offset_body()
+{
+	local md
+
+	atf_check -s exit:0 -x "truncate -s 1m xxx"
+	atf_check -s exit:0 -o save:mdconfig.out \
+	    -x "mdconfig -a -t vnode -O 4k -f xxx"
+	md=$(cat mdconfig.out)
+	atf_check -s exit:0 -o match:'^md[0-9]+$' -x "echo $md"
+	check_diskinfo "$md" "1044480" "2040"
+	atf_check -s exit:0 -o match:"[[:space:]]offset=4096$" \
+	    -x "mdconfig -lv -u $md"
+}
+attach_vnode_offset_cleanup()
+{
+	cleanup_common
+}
+
+atf_test_case attach_offset_not_vnode
+attach_offset_not_vnode_head()
+{
+	atf_set "descr" "Tests that -O needs -t vnode"
+}
+attach_offset_not_vnode_body()
+{
+	atf_check -s exit:1 -e match:"O can only be used with -t vnode" \
+	    -x "mdconfig -a -t swap -s 1m -O 4k"
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case attach_vnode_non_explicit_type
@@ -327,4 +361,6 @@ atf_init_test_cases()
 	atf_add_test_case attach_with_specific_unit_number
 	atf_add_test_case attach_size_rounddown
 	atf_add_test_case query_verbose
+	atf_add_test_case attach_vnode_offset
+	atf_add_test_case attach_offset_not_vnode
 }

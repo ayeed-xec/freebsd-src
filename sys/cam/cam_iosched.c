@@ -33,6 +33,7 @@
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/bio.h>
+#include <sys/ioprio.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mutex.h>
@@ -332,6 +333,8 @@ struct cam_iosched_softc {
 	int		load;			/* EMA of 'load average' of disk / 2^16 */
 
 	struct bio_queue_head write_queue;
+	struct bio_queue_head rt_queue;	/* realtime class, first */
+	struct bio_queue_head idle_queue;	/* idle class, last */
 	struct iop_stats read_stats, write_stats, trim_stats;
 	struct sysctl_ctx_list	sysctl_ctx;
 	struct sysctl_oid	*sysctl_tree;
@@ -771,11 +774,50 @@ cam_iosched_has_flagged_work(struct cam_iosched_softc *isc)
 	return !!(isc->flags & CAM_IOSCHED_FLAG_WORK_FLAGS);
 }
 
+#ifdef CAM_IOSCHED_DYNAMIC
+/*
+ * The queue of a read or a write by its I/O priority class
+ * (ioprio_set(2)), or NULL for the read and write queues.  An ordered
+ * request keeps its place among the others.
+ */
+static inline struct bio_queue_head *
+cam_iosched_prio_queue(struct cam_iosched_softc *isc, const struct bio *bp)
+{
+	if ((bp->bio_cmd != BIO_READ && bp->bio_cmd != BIO_WRITE) ||
+	    (bp->bio_flags & BIO_ORDERED) != 0)
+		return (NULL);
+	switch (IOPRIO_PRIO_CLASS(bp->bio_ioprio)) {
+	case IOPRIO_CLASS_RT:
+		return (&isc->rt_queue);
+	case IOPRIO_CLASS_IDLE:
+		return (&isc->idle_queue);
+	default:
+		return (NULL);
+	}
+}
+
+/*
+ * An idle request goes to the drive only when no other read or write is
+ * queued or in flight.
+ */
+static inline bool
+cam_iosched_idle_ok(struct cam_iosched_softc *isc)
+{
+	return (bioq_first(&isc->bio_queue) == NULL &&
+	    bioq_first(&isc->write_queue) == NULL &&
+	    isc->read_stats.pending == 0 && isc->write_stats.pending == 0);
+}
+#endif
+
 static inline bool
 cam_iosched_has_io(struct cam_iosched_softc *isc)
 {
 #ifdef CAM_IOSCHED_DYNAMIC
 	if (do_dynamic_iosched) {
+		if (bioq_first(&isc->rt_queue) != NULL ||
+		    (bioq_first(&isc->idle_queue) != NULL &&
+		    cam_iosched_idle_ok(isc)))
+			return (true);
 		struct bio *rbp = bioq_first(&isc->bio_queue);
 		struct bio *wbp = bioq_first(&isc->write_queue);
 		bool can_write = wbp != NULL &&
@@ -1177,6 +1219,8 @@ cam_iosched_init(struct cam_iosched_softc **iscp, struct cam_periph *periph,
 #ifdef CAM_IOSCHED_DYNAMIC
 	if (do_dynamic_iosched) {
 		bioq_init(&isc->write_queue);
+		bioq_init(&isc->rt_queue);
+		bioq_init(&isc->idle_queue);
 		isc->read_bias = default_read_bias;
 		isc->current_read_bias = 0;
 		isc->quanta = min(hz, 200);
@@ -1344,12 +1388,37 @@ cam_iosched_flush(struct cam_iosched_softc *isc, struct devstat *stp, int err)
 	bioq_flush(&isc->bio_queue, stp, err);
 	bioq_flush(&isc->trim_queue, stp, err);
 #ifdef CAM_IOSCHED_DYNAMIC
-	if (do_dynamic_iosched)
+	if (do_dynamic_iosched) {
 		bioq_flush(&isc->write_queue, stp, err);
+		bioq_flush(&isc->rt_queue, stp, err);
+		bioq_flush(&isc->idle_queue, stp, err);
+	}
 #endif
 }
 
 #ifdef CAM_IOSCHED_DYNAMIC
+/*
+ * A realtime request goes first and is not rate limited.  An idle request
+ * goes last.
+ */
+static struct bio *
+cam_iosched_get_prio(struct cam_iosched_softc *isc)
+{
+	struct iop_stats *ios;
+	struct bio *bp;
+
+	bp = bioq_takefirst(&isc->rt_queue);
+	if (bp == NULL && cam_iosched_idle_ok(isc))
+		bp = bioq_takefirst(&isc->idle_queue);
+	if (bp == NULL)
+		return (NULL);
+	ios = bp->bio_cmd == BIO_READ ? &isc->read_stats : &isc->write_stats;
+	ios->queued--;
+	ios->total++;
+	ios->pending++;
+	return (bp);
+}
+
 static struct bio *
 cam_iosched_get_write(struct cam_iosched_softc *isc)
 {
@@ -1573,6 +1642,8 @@ cam_iosched_next_bio(struct cam_iosched_softc *isc)
 	 * if so, those are next.
 	 */
 	if (do_dynamic_iosched) {
+		if ((bp = cam_iosched_get_prio(isc)) != NULL)
+			return (bp);
 		if ((bp = cam_iosched_get_write(isc)) != NULL)
 			return bp;
 	}
@@ -1653,6 +1724,10 @@ cam_iosched_next_bio(struct cam_iosched_softc *isc)
 void
 cam_iosched_queue_work(struct cam_iosched_softc *isc, struct bio *bp)
 {
+#ifdef CAM_IOSCHED_DYNAMIC
+	struct bio_queue_head *pq;
+	struct iop_stats *ios;
+#endif
 
 	/*
 	 * A BIO_SPEEDUP from the upper layers means that they have a block
@@ -1712,6 +1787,14 @@ cam_iosched_queue_work(struct cam_iosched_softc *isc, struct bio *bp)
 #endif
 	}
 #ifdef CAM_IOSCHED_DYNAMIC
+	else if (do_dynamic_iosched &&
+	    (pq = cam_iosched_prio_queue(isc, bp)) != NULL) {
+		bioq_insert_tail(pq, bp);
+		ios = bp->bio_cmd == BIO_READ ? &isc->read_stats :
+		    &isc->write_stats;
+		ios->in++;
+		ios->queued++;
+	}
 	else if (do_dynamic_iosched && isc->read_bias != 0 &&
 	    (bp->bio_cmd != BIO_READ)) {
 		if (cam_iosched_sort_queue(isc))

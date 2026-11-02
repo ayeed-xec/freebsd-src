@@ -360,6 +360,42 @@ struct sched_param {
         int     sched_priority;
 };
 
+#include <sys/cdefs.h>
+#include <sys/_types.h>
+
+#if __BSD_VISIBLE
+/*
+ * The policy, the flags, the nice value and the priority of a thread in one
+ * structure, for sched_setattr(2) and sched_getattr(2).  The layout is the
+ * layout of the Linux structure.
+ */
+struct sched_attr {
+	__uint32_t	size;		/* size of the structure */
+	__uint32_t	sched_policy;	/* SCHED_OTHER, SCHED_FIFO, SCHED_RR */
+	__uint64_t	sched_flags;	/* SCHED_FLAG_* */
+	__int32_t	sched_nice;	/* nice value, SCHED_OTHER */
+	__uint32_t	sched_priority;	/* SCHED_FIFO, SCHED_RR */
+	__uint64_t	sched_runtime;	/* not used */
+	__uint64_t	sched_deadline;	/* not used */
+	__uint64_t	sched_period;	/* not used */
+	__uint32_t	sched_util_min;	/* 0: no utilization clamp */
+	__uint32_t	sched_util_max;	/* 1024: no utilization clamp */
+};
+
+#define	SCHED_ATTR_SIZE_VER0		48
+#define	SCHED_ATTR_SIZE_VER1		56
+
+#define	SCHED_FLAG_RESET_ON_FORK	0x01
+#define	SCHED_FLAG_RECLAIM		0x02
+#define	SCHED_FLAG_DL_OVERRUN		0x04
+#define	SCHED_FLAG_KEEP_POLICY		0x08
+#define	SCHED_FLAG_KEEP_PARAMS		0x10
+#define	SCHED_FLAG_UTIL_CLAMP_MIN	0x20
+#define	SCHED_FLAG_UTIL_CLAMP_MAX	0x40
+
+#define	SCHED_UTIL_MAX			1024
+#endif
+
 /*
  * POSIX scheduling declarations for userland.
  */
@@ -381,6 +417,10 @@ int     sched_getscheduler(pid_t);
 int     sched_rr_get_interval(pid_t, struct timespec *);
 int     sched_setparam(pid_t, const struct sched_param *);
 int     sched_setscheduler(pid_t, int, const struct sched_param *);
+#if __BSD_VISIBLE
+int	sched_getattr(pid_t, struct sched_attr *, unsigned int, unsigned int);
+int	sched_setattr(pid_t, struct sched_attr *, unsigned int);
+#endif
 int     sched_yield(void);
 __END_DECLS
 

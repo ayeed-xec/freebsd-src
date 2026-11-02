@@ -170,6 +170,9 @@
 #define	MADV_NOCORE	8	/* do not include these pages in a core file */
 #define	MADV_CORE	9	/* revert to including pages in a core file */
 #define	MADV_PROTECT	10	/* protect process from pageout kill */
+#define	MADV_DOFORK	11	/* fork(2) inherits as mmap(2) set */
+#define	MADV_KEEPONFORK	12	/* undo MADV_WIPEONFORK */
+#define	MADV_WIPEONFORK	13	/* fork(2) child gets zero-filled pages */
 
 /*
  * Return bits from mincore

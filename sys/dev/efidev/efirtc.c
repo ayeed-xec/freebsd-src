@@ -178,6 +178,54 @@ efirtc_settime(device_t dev, struct timespec *ts)
 	return (efi_set_time(&tm));
 }
 
+/*
+ * Firmware that has no wakeup timer returns EFI_UNSUPPORTED, which efirt
+ * reports as ENOSYS.
+ */
+static int
+efirtc_getalarm(device_t dev, struct clocktime *ct, bool *enabled,
+    bool *pending)
+{
+	struct efi_tm tm;
+	uint8_t en, pend;
+	int error;
+
+	error = efi_get_waketime(&en, &pend, &tm);
+	if (error != 0)
+		return (error == ENOSYS ? EOPNOTSUPP : error);
+
+	ct->sec = tm.tm_sec;
+	ct->min = tm.tm_min;
+	ct->hour = tm.tm_hour;
+	ct->day = tm.tm_mday;
+	ct->mon = tm.tm_mon;
+	ct->year = tm.tm_year;
+	ct->dow = 0;
+	ct->nsec = tm.tm_nsec;
+	*enabled = en != 0;
+	*pending = pend != 0;
+	return (0);
+}
+
+static int
+efirtc_setalarm(device_t dev, const struct clocktime *ct, bool enabled)
+{
+	struct efi_tm tm;
+	int error;
+
+	bzero(&tm, sizeof(tm));
+	if (enabled) {
+		tm.tm_sec = ct->sec;
+		tm.tm_min = ct->min;
+		tm.tm_hour = ct->hour;
+		tm.tm_mday = ct->day;
+		tm.tm_mon = ct->mon;
+		tm.tm_year = ct->year;
+	}
+	error = efi_set_waketime(enabled ? 1 : 0, &tm);
+	return (error == ENOSYS ? EOPNOTSUPP : error);
+}
+
 static device_method_t efirtc_methods[] = {
 	/* Device interface */
 	DEVMETHOD(device_identify,	efirtc_identify),
@@ -188,6 +236,8 @@ static device_method_t efirtc_methods[] = {
 	/* Clock interface */
 	DEVMETHOD(clock_gettime,	efirtc_gettime),
 	DEVMETHOD(clock_settime,	efirtc_settime),
+	DEVMETHOD(clock_getalarm,	efirtc_getalarm),
+	DEVMETHOD(clock_setalarm,	efirtc_setalarm),
 
 	DEVMETHOD_END
 };
