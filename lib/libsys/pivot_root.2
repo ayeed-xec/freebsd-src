@@ -50,7 +50,7 @@ which must be a directory under
 The call mounts the old root on
 .Fa put_old
 with
-.Xr nullfs 5 .
+.Xr nullfs 4 .
 Then each process of the jail whose root, current, or jail directory is the
 old root gets
 .Fa new_root
@@ -73,7 +73,7 @@ and
 parameters of
 .Xr jail 8 ,
 and the
-.Xr nullfs 5
+.Xr nullfs 4
 module must be loaded.
 .Sh RETURN VALUES
 .Rv -std pivot_root
@@ -129,7 +129,7 @@ failed.
 The call can also fail with the errors of
 .Xr nmount 2
 for the
-.Xr nullfs 5
+.Xr nullfs 4
 mount; then nothing changed.
 .Sh SEE ALSO
 .Xr chroot 2 ,
@@ -137,7 +137,7 @@ mount; then nothing changed.
 .Xr nmount 2 ,
 .Xr reboot 2 ,
 .Xr unmount 2 ,
-.Xr nullfs 5 ,
+.Xr nullfs 4 ,
 .Xr jail 8
 .Sh STANDARDS
 The
