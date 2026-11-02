@@ -713,7 +713,12 @@ vn_close1(struct vnode *vp, int flags, struct ucred *file_cred,
 	lock_flags = vp->v_type != VFIFO && MNT_EXTENDED_SHARED(vp->v_mount) ?
 	    LK_SHARED : LK_EXCLUSIVE;
 
-	vn_start_write(vp, &mp, V_WAIT);
+	/*
+	 * A close does not write to a frozen file system, and the thread
+	 * that froze it must be able to exit, so do not wait for the thaw.
+	 */
+	if (vn_start_write(vp, &mp, V_WAIT | V_NOWAITFROZEN) != 0)
+		mp = NULL;
 	vn_lock(vp, lock_flags | LK_RETRY);
 	AUDIT_ARG_VNODE1(vp);
 	if ((flags & (FWRITE | FOPENFAILED)) == FWRITE) {
@@ -2249,7 +2254,9 @@ vn_start_write_refed(struct mount *mp, int flags)
 		}
 		mflags |= PRI_MAX_KERN;
 		while ((mp->mnt_kern_flag & MNTK_SUSPEND) != 0) {
-			if ((flags & V_NOWAIT) != 0) {
+			if ((flags & V_NOWAIT) != 0 ||
+			    ((flags & V_NOWAITFROZEN) != 0 &&
+			    (mp->mnt_kern_flag & MNTK_FROZEN) != 0)) {
 				error = EWOULDBLOCK;
 				goto unlock;
 			}
@@ -2305,7 +2312,7 @@ vn_start_write(struct vnode *vp, struct mount **mpp, int flags)
 		vfs_ref(mp);
 
 	error = vn_start_write_refed(mp, flags);
-	if (error != 0 && (flags & V_NOWAIT) == 0)
+	if (error != 0 && (flags & (V_NOWAIT | V_NOWAITFROZEN)) == 0)
 		*mpp = NULL;
 	return (error);
 }
@@ -2605,6 +2612,8 @@ vfs_freeze(struct mount *mp)
 	mp->mnt_kern_flag |= MNTK_FROZEN;
 	/* The suspending thread may exit before the thaw. */
 	mp->mnt_susp_owner = NULL;
+	/* Let the V_NOWAITFROZEN sleepers in vn_start_write() return. */
+	wakeup(&mp->mnt_flag);
 	MNT_IUNLOCK(mp);
 out:
 	sx_xunlock(&vfs_freeze_lock);
