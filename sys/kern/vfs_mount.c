@@ -3360,14 +3360,6 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 	}
 
 	jpath = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
-	if (strcmp(pr->pr_path, "/") == 0)
-		nlen = strlcpy(jpath, nbuf, MAXPATHLEN);
-	else
-		nlen = snprintf(jpath, MAXPATHLEN, "%s%s", pr->pr_path, nbuf);
-	if (nlen >= MAXPATHLEN) {
-		error = ENAMETOOLONG;
-		goto out;
-	}
 
 	/* FreeBSD has no mount move: show the old root at put_old. */
 	ma = mount_arg(NULL, "fstype", "nullfs", -1);
@@ -3382,6 +3374,16 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 		sx_xunlock(&allprison_lock);
 		pivot_root_unmount(td, obuf);
 		error = EBUSY;
+		goto out;
+	}
+	if (strcmp(pr->pr_path, "/") == 0)
+		nlen = strlcpy(jpath, nbuf, MAXPATHLEN);
+	else
+		nlen = snprintf(jpath, MAXPATHLEN, "%s%s", pr->pr_path, nbuf);
+	if (nlen >= MAXPATHLEN) {
+		sx_xunlock(&allprison_lock);
+		pivot_root_unmount(td, obuf);
+		error = ENAMETOOLONG;
 		goto out;
 	}
 	pwd_pivot(pr, rvp, nvp);
