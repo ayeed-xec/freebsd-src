@@ -927,8 +927,8 @@ icmp6_dgram_send(struct socket *so, int flags, struct mbuf *m,
 	int error;
 
 	inp = sotoinpcb(so);
-	error = icmp_dgram_setid(inp, 0);
-	if (error == 0 && m->m_pkthdr.len < (int)sizeof(*icmp6))
+	error = 0;
+	if (m->m_pkthdr.len < (int)sizeof(*icmp6))
 		error = EINVAL;
 	if (error == 0 && m->m_len < (int)sizeof(*icmp6) &&
 	    (m = m_pullup(m, sizeof(*icmp6))) == NULL)
@@ -939,6 +939,8 @@ icmp6_dgram_send(struct socket *so, int flags, struct mbuf *m,
 		    icmp6->icmp6_code != 0)
 			error = EINVAL;
 	}
+	if (error == 0)
+		error = icmp_dgram_setid(inp, 0);
 	if (error != 0) {
 		m_freem(m);
 		m_freem(control);

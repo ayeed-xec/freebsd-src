@@ -1297,8 +1297,8 @@ icmp_dgram_send(struct socket *so, int pruflags, struct mbuf *m,
 	int error;
 
 	inp = sotoinpcb(so);
-	error = icmp_dgram_setid(inp, 0);
-	if (error == 0 && m->m_pkthdr.len < ICMP_MINLEN)
+	error = 0;
+	if (m->m_pkthdr.len < ICMP_MINLEN)
 		error = EINVAL;
 	if (error == 0 && m->m_len < ICMP_MINLEN &&
 	    (m = m_pullup(m, ICMP_MINLEN)) == NULL)
@@ -1308,6 +1308,8 @@ icmp_dgram_send(struct socket *so, int pruflags, struct mbuf *m,
 		if (icp->icmp_type != ICMP_ECHO || icp->icmp_code != 0)
 			error = EINVAL;
 	}
+	if (error == 0)
+		error = icmp_dgram_setid(inp, 0);
 	if (error != 0) {
 		m_freem(m);
 		m_freem(control);
