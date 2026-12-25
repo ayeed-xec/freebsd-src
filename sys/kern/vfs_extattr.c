@@ -896,6 +896,15 @@ extattr_at_lookup(struct thread *td, int fd, const char *path, int flag,
 
 	if ((flag & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0)
 		return (EINVAL);
+	if ((flag & AT_EMPTY_PATH) == 0) {
+		char c;
+
+		error = copyin(path, &c, sizeof(c));
+		if (error != 0)
+			return (error);
+		if (c == '\0')
+			return (ENOENT);
+	}
 	NDINIT_ATRIGHTS(&nd, LOOKUP, at2cnpflags(flag, AT_SYMLINK_NOFOLLOW |
 	    AT_EMPTY_PATH) | AUDITVNODE1, UIO_USERSPACE, path, fd, rightsp);
 	error = namei(&nd);
