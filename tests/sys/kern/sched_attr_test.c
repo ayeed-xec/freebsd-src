@@ -315,5 +315,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, size_rules);
 	ATF_TP_ADD_TC(tp, errors);
 	ATF_TP_ADD_TC(tp, process_id);
-	return (ATF_TP_ADD_TCS_END());
+	return (atf_no_error());
 }

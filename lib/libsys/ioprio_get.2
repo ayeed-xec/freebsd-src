@@ -131,8 +131,8 @@ and the level that its nice value gives.
 .Pp
 The scheduler uses the class only in a kernel with
 .Cd "options CAM_IOSCHED_DYNAMIC"
-and with the dynamic scheduler enabled; see
-.Xr cam_iosched 9 .
+and with the dynamic scheduler on, the default of the loader tunable
+.Va kern.cam.iosched.dynamic .
 Other disk drivers keep the order of arrival.
 .Sh RETURN VALUES
 The
