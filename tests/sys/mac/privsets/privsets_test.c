@@ -27,6 +27,7 @@
 
 #include <sys/param.h>
 #include <sys/mac.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
@@ -181,8 +182,7 @@ ATF_TC_HEAD(drop_effective, tc)
 }
 ATF_TC_BODY(drop_effective, tc)
 {
-	char name[64];
-	size_t len;
+	void *p;
 	pid_t pid;
 
 	pid = fork();
@@ -190,21 +190,20 @@ ATF_TC_BODY(drop_effective, tc)
 		uint64_t all = PRIVSETS_CAP_ALL;
 		uint64_t eff = all & ~PRIVSETS_CAP_BIT(CAP_SYS_ADMIN);
 
-		len = sizeof(name);
-		if (sysctlbyname("kern.nisdomainname", name, &len, NULL,
-		    0) != 0)
+		p = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
+		    MAP_ANON | MAP_PRIVATE, -1, 0);
+		if (p == MAP_FAILED)
 			_exit(1);
 		if (ps_set(eff, all, 0) != 0)
 			_exit(2);
-		/* The write of the NIS domain name needs CAP_SYS_ADMIN. */
-		if (sysctlbyname("kern.nisdomainname", NULL, NULL, name,
-		    len) != -1 || errno != EPERM)
+		/* MADV_PROTECT needs CAP_SYS_ADMIN. */
+		if (madvise(p, PAGE_SIZE, MADV_PROTECT) != -1 ||
+		    errno != EPERM)
 			_exit(3);
 		/* The permitted set still has it: raise it again. */
 		if (ps_set(all, all, 0) != 0)
 			_exit(4);
-		if (sysctlbyname("kern.nisdomainname", NULL, NULL, name,
-		    len) != 0)
+		if (madvise(p, PAGE_SIZE, MADV_PROTECT) != 0)
 			_exit(5);
 		_exit(0);
 	}
@@ -315,20 +314,20 @@ ATF_TC_BODY(keep_caps, tc)
 
 		if (ps_securebits(PRIVSETS_SECBIT_KEEP_CAPS) != 0)
 			_exit(1);
-		if (ps_set(raw, raw, 0) != 0)
-			_exit(2);
+		/* CAP_SETUID stays effective until the uid change. */
 		if (setresuid(TEST_UID, TEST_UID, TEST_UID) != 0)
-			_exit(3);
+			_exit(2);
 		ps_get(&ps);
-		if (ps.ps_permitted != raw || ps.ps_effective != 0)
-			_exit(4);
+		if (ps.ps_permitted != PRIVSETS_CAP_ALL ||
+		    ps.ps_effective != 0)
+			_exit(3);
 		if (can_raw())
-			_exit(5);
+			_exit(4);
 		if (ps_set(raw, raw, 0) != 0)
-			_exit(6);
+			_exit(5);
 		/* uid 61236 opens a raw socket with CAP_NET_RAW. */
 		if (!can_raw())
-			_exit(7);
+			_exit(6);
 		_exit(0);
 	}
 	wait_child(pid);
@@ -366,8 +365,9 @@ ATF_TC_BODY(ambient_exec, tc)
 	if (pid == 0) {
 		uint64_t nbs = PRIVSETS_CAP_BIT(CAP_NET_BIND_SERVICE);
 
+		/* CAP_SETUID stays effective until the uid change. */
 		if (ps_securebits(PRIVSETS_SECBIT_KEEP_CAPS) != 0 ||
-		    ps_set(nbs, nbs, nbs) != 0)
+		    ps_set(PRIVSETS_CAP_ALL, PRIVSETS_CAP_ALL, nbs) != 0)
 			_exit(10);
 		memset(&pa, 0, sizeof(pa));
 		pa.pa_sets.ps_ambient = nbs;
