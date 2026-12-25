@@ -1280,9 +1280,14 @@ static int
 icmp_dgram_bind(struct socket *so, struct sockaddr *nam, struct thread *td)
 {
 	struct sockaddr_in *addr = (struct sockaddr_in *)nam;
+	struct sockaddr_in sin;
 	int error;
 
-	error = rip_bind(so, nam, td);
+	if (nam->sa_len != sizeof(sin))
+		return (EINVAL);
+	sin = *addr;
+	sin.sin_port = 0;
+	error = rip_bind(so, (struct sockaddr *)&sin, td);
 	if (error == 0)
 		error = icmp_dgram_setid(sotoinpcb(so), addr->sin_port);
 	return (error);
