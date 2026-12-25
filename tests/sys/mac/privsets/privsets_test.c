@@ -437,5 +437,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, ambient_exec);
 	ATF_TP_ADD_TC(tp, securebits_lock);
 	ATF_TP_ADD_TC(tp, no_change);
-	return (ATF_TP_ADD_TCS_END());
+	return (atf_no_error());
 }

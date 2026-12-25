@@ -37,6 +37,7 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -373,5 +374,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, hard_block);
 	ATF_TP_ADD_TC(tp, privilege);
 	ATF_TP_ADD_TC(tp, errors);
-	return (ATF_TP_ADD_TCS_END());
+	return (atf_no_error());
 }

@@ -283,5 +283,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, outside_range);
 	ATF_TP_ADD_TC(tp, rules);
 	ATF_TP_ADD_TC(tp, echo6);
-	return (ATF_TP_ADD_TCS_END());
+	return (atf_no_error());
 }
