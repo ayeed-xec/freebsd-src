@@ -393,11 +393,19 @@ FBSD_1.8 {
 FBSD_1.9 {
 	epoll_ctl;
 	epoll_pwait2;
+	extattr_get_at;
+	extattr_list_at;
+	extattr_set_at;
+	ioprio_get;
+	ioprio_set;
 	mremap;
 	pdrfork;
 	pdrfork_thread;
+	pivot_root;
 	renameat2;
 	rfork_ids;
+	sched_getattr;
+	sched_setattr;
 	syncfs;
 	thr_get_name;
 	thr_sigqueueinfo;

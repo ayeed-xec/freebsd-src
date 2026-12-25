@@ -1,0 +1,209 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 31, 2026
+.Dt SCHED_SETATTR 2
+.Os
+.Sh NAME
+.Nm sched_setattr ,
+.Nm sched_getattr
+.Nd set or get the scheduling policy, flags and nice value of a thread
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sched.h
+.Ft int
+.Fn sched_setattr "pid_t pid" "struct sched_attr *attr" "unsigned int flags"
+.Ft int
+.Fn sched_getattr "pid_t pid" "struct sched_attr *attr" "unsigned int size" "unsigned int flags"
+.Sh DESCRIPTION
+The
+.Fn sched_setattr
+system call sets the scheduling policy, the priority, the nice value and the
+reset flag of a thread in one call.
+The
+.Fn sched_getattr
+system call gets them.
+The
+.Fa pid
+argument is 0 for the calling thread, a thread id, or a process id for the
+first thread of that process, as for
+.Xr sched_setscheduler 2 .
+The
+.Fa flags
+argument must be 0.
+.Pp
+The
+.Vt sched_attr
+structure has the layout of the Linux structure:
+.Bd -literal
+struct sched_attr {
+	uint32_t	size;
+	uint32_t	sched_policy;
+	uint64_t	sched_flags;
+	int32_t		sched_nice;
+	uint32_t	sched_priority;
+	uint64_t	sched_runtime;	/* not used */
+	uint64_t	sched_deadline;	/* not used */
+	uint64_t	sched_period;	/* not used */
+	uint32_t	sched_util_min;
+	uint32_t	sched_util_max;
+};
+.Ed
+.Pp
+The
+.Va sched_policy
+field is
+.Dv SCHED_OTHER ,
+.Dv SCHED_FIFO
+or
+.Dv SCHED_RR .
+For
+.Dv SCHED_OTHER ,
+.Va sched_priority
+must be 0 and
+.Va sched_nice
+is the new nice value of the thread, as for
+.Xr setpriority 2 .
+For the realtime policies,
+.Va sched_priority
+is in the range of
+.Xr sched_get_priority_min 2
+and
+.Xr sched_get_priority_max 2 ,
+and
+.Va sched_nice
+is ignored.
+.Pp
+The
+.Va sched_flags
+field is the bitwise OR of zero or more of:
+.Bl -tag -width SCHED_FLAG_RESET_ON_FORK
+.It Dv SCHED_FLAG_RESET_ON_FORK
+Set the reset flag of
+.Dv SCHED_RESET_ON_FORK ;
+without it, the call clears the flag.
+.It Dv SCHED_FLAG_KEEP_POLICY
+Keep the current policy and ignore
+.Va sched_policy .
+.It Dv SCHED_FLAG_KEEP_PARAMS
+Keep the current priority and nice value.
+.El
+.Pp
+The
+.Dv SCHED_FLAG_UTIL_CLAMP_MIN
+and
+.Dv SCHED_FLAG_UTIL_CLAMP_MAX
+flags give
+.Er EOPNOTSUPP :
+the system has no utilization clamp.
+.Fn sched_getattr
+gives
+.Va sched_util_min
+0 and
+.Va sched_util_max
+1024, the full range.
+.Pp
+The
+.Va size
+field of a structure for
+.Fn sched_setattr
+is its size,
+.Dv SCHED_ATTR_SIZE_VER0
+(48) or larger; 0 means
+.Dv SCHED_ATTR_SIZE_VER0 .
+The bytes after the structure of the kernel must be 0.
+.Fn sched_getattr
+copies at most
+.Fa size
+bytes and sets
+.Va size
+to the number of bytes that it copied.
+.Sh RETURN VALUES
+.Rv -std
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+The
+.Fa flags
+argument is not 0, the policy or the priority is not valid, a flag is not
+known, or the
+.Fa size
+of
+.Fn sched_getattr
+is smaller than
+.Dv SCHED_ATTR_SIZE_VER0
+or larger than the page size.
+.It Bq Er E2BIG
+The size of the structure for
+.Fn sched_setattr
+is not valid, or a byte after the known structure is not 0.
+The kernel writes the size of its structure to
+.Va size .
+.It Bq Er EOPNOTSUPP
+A utilization clamp flag is set.
+.It Bq Er ESRCH
+No thread was found.
+.It Bq Er EPERM
+The caller cannot schedule the thread, or does not have the privilege for a
+realtime policy, for a move to
+.Dv SCHED_OTHER
+without
+.Dv SCHED_FLAG_RESET_ON_FORK
+from another policy or from a thread with the reset flag, or for a lower nice
+value.
+.It Bq Er ECAPMODE
+The process is in capability mode and
+.Fa pid
+is not the calling thread.
+.It Bq Er EFAULT
+The
+.Fa attr
+argument points outside the address space of the process.
+.El
+.Sh SEE ALSO
+.Xr rtprio 2 ,
+.Xr sched_setscheduler 2 ,
+.Xr setpriority 2
+.Sh STANDARDS
+The calls and the structure are compatible with the Linux system calls of the
+same names, with the
+.Fx
+policy values.
+The Linux
+.Dv SCHED_DEADLINE ,
+.Dv SCHED_BATCH
+and
+.Dv SCHED_IDLE
+policies give
+.Er EINVAL .
+.Sh HISTORY
+The
+.Fn sched_setattr
+and
+.Fn sched_getattr
+system calls first appeared in the android-native fork of
+.Fx 15.1 .

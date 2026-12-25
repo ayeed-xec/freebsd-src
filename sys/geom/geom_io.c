@@ -44,6 +44,7 @@
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/bio.h>
+#include <sys/ioprio.h>
 #include <sys/ktr.h>
 #include <sys/proc.h>
 #include <sys/sbuf.h>
@@ -216,6 +217,7 @@ g_clone_bio(struct bio *bp)
 		bp2->bio_ma_n = bp->bio_ma_n;
 		bp2->bio_ma_offset = bp->bio_ma_offset;
 		bp2->bio_attribute = bp->bio_attribute;
+		bp2->bio_ioprio = bp->bio_ioprio;
 		if (bp->bio_cmd == BIO_ZONE)
 			bcopy(&bp->bio_zone, &bp2->bio_zone,
 			    sizeof(bp->bio_zone));
@@ -252,6 +254,7 @@ g_duplicate_bio(struct bio *bp)
 	bp2->bio_ma_n = bp->bio_ma_n;
 	bp2->bio_ma_offset = bp->bio_ma_offset;
 	bp2->bio_attribute = bp->bio_attribute;
+	bp2->bio_ioprio = bp->bio_ioprio;
 	bp->bio_children++;
 #ifdef KTR
 	if (KTR_GEOM_ENABLED) {
@@ -545,6 +548,8 @@ g_io_request(struct bio *bp, struct g_consumer *cp)
 	bp->bio_from = cp;
 	bp->bio_to = pp;
 	bp->bio_error = 0;
+	if (bp->bio_ioprio == 0)
+		bp->bio_ioprio = ioprio_effective(curthread);
 	bp->bio_error_compat = 0;
 	bp->bio_completed = 0;
 

@@ -470,6 +470,7 @@ void prison_free(struct prison *pr);
 void prison_free_locked(struct prison *pr);
 void prison_hold(struct prison *pr);
 void prison_hold_locked(struct prison *pr);
+void prison_pivot(struct prison *, struct vnode *, const char *);
 void prison_proc_hold(struct prison *);
 void prison_proc_free(struct prison *);
 void prison_proc_link(struct prison *, struct proc *);

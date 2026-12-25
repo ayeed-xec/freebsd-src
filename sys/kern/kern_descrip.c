@@ -4478,6 +4478,64 @@ pwd_set_rootvnode(void)
 }
 
 /*
+ * Give the processes of prison `pr' whose current, root, jail or alternate
+ * root directory is `olddp' the directory `newdp' in its place, for
+ * pivot_root(2).  Child prisons do not change.
+ */
+void
+pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
+{
+	struct pwddesc *pdp;
+	struct pwd *newpwd, *oldpwd;
+	struct proc *p;
+
+	newpwd = pwd_alloc();
+	sx_slock(&allproc_lock);
+	LIST_FOREACH(p, &pr->pr_proclist, p_jaillist) {
+		PROC_LOCK(p);
+		pdp = pdhold(p);
+		PROC_UNLOCK(p);
+		if (pdp == NULL)
+			continue;
+		PWDDESC_XLOCK(pdp);
+		oldpwd = PWDDESC_XLOCKED_LOAD_PWD(pdp);
+		if (oldpwd == NULL ||
+		    (oldpwd->pwd_cdir != olddp &&
+		    oldpwd->pwd_rdir != olddp &&
+		    oldpwd->pwd_jdir != olddp &&
+		    oldpwd->pwd_adir != olddp)) {
+			PWDDESC_XUNLOCK(pdp);
+			pddrop(pdp);
+			continue;
+		}
+		if (oldpwd->pwd_cdir == olddp) {
+			vrefact(newdp);
+			newpwd->pwd_cdir = newdp;
+		}
+		if (oldpwd->pwd_rdir == olddp) {
+			vrefact(newdp);
+			newpwd->pwd_rdir = newdp;
+		}
+		if (oldpwd->pwd_jdir == olddp) {
+			vrefact(newdp);
+			newpwd->pwd_jdir = newdp;
+		}
+		if (oldpwd->pwd_adir == olddp) {
+			vrefact(newdp);
+			newpwd->pwd_adir = newdp;
+		}
+		pwd_fill(oldpwd, newpwd);
+		pwd_set(pdp, newpwd);
+		PWDDESC_XUNLOCK(pdp);
+		pwd_drop(oldpwd);
+		pddrop(pdp);
+		newpwd = pwd_alloc();
+	}
+	sx_sunlock(&allproc_lock);
+	pwd_drop(newpwd);
+}
+
+/*
  * Scan all active processes and prisons to see if any of them have a current
  * or root directory of `olddp'. If so, replace them with the new mount point.
  */

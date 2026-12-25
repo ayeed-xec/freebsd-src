@@ -3845,6 +3845,7 @@ kern/kern_fork.c		standard
 kern/kern_hhook.c		standard
 kern/kern_idle.c		standard
 kern/kern_intr.c		standard
+kern/kern_ioprio.c		standard
 kern/kern_jail.c		standard
 kern/kern_jaildesc.c		standard
 kern/kern_jailmeta.c		standard

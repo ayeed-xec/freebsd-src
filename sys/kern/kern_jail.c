@@ -3405,6 +3405,26 @@ prison_kill_processes_cb(struct proc *p, void *arg __unused)
 }
 
 /*
+ * Make `newdp', with the host path `path', the root of prison `pr', for
+ * pivot_root(2).  The caller holds allprison_lock exclusively, which
+ * jail_get(2) and the other writers of pr_path hold too.
+ */
+void
+prison_pivot(struct prison *pr, struct vnode *newdp, const char *path)
+{
+	struct vnode *olddp;
+
+	sx_assert(&allprison_lock, SA_XLOCKED);
+	vrefact(newdp);
+	mtx_lock(&pr->pr_mtx);
+	olddp = pr->pr_root;
+	pr->pr_root = newdp;
+	strlcpy(pr->pr_path, path, sizeof(pr->pr_path));
+	mtx_unlock(&pr->pr_mtx);
+	vrele(olddp);
+}
+
+/*
  * Note the iteration does not guarantee acting on all processes.
  * Most notably there may be fork or jail_attach in progress.
  */

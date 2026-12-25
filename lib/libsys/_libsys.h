@@ -45,6 +45,7 @@ struct rfork_ids;
 struct rlimit;
 struct rtprio;
 struct rusage;
+struct sched_attr;
 struct sched_param;
 struct sctp_sndrcvinfo;
 struct sembuf;
@@ -482,6 +483,14 @@ typedef void * (__sys_mremap_t)(void *, size_t, size_t, int, void *);
 typedef pid_t (__sys_rfork_ids_t)(int, struct rfork_ids *);
 typedef int (__sys_epoll_ctl_t)(int, int, int, struct epoll_event *);
 typedef int (__sys_epoll_pwait2_t)(int, struct epoll_event *, int, const struct timespec *, const sigset_t *);
+typedef ssize_t (__sys_extattr_get_at_t)(int, const char *, int, int, const char *, void *, size_t);
+typedef ssize_t (__sys_extattr_set_at_t)(int, const char *, int, int, const char *, const void *, size_t, int);
+typedef ssize_t (__sys_extattr_list_at_t)(int, const char *, int, void *, size_t);
+typedef int (__sys_ioprio_get_t)(int, int);
+typedef int (__sys_ioprio_set_t)(int, int, int);
+typedef int (__sys_sched_setattr_t)(pid_t, struct sched_attr *, u_int);
+typedef int (__sys_sched_getattr_t)(pid_t, struct sched_attr *, u_int, u_int);
+typedef int (__sys_pivot_root_t)(const char *, const char *);
 
 _Noreturn void __sys__exit(int rval);
 int __sys_fork(void);
@@ -898,6 +907,14 @@ void * __sys_mremap(void * old_address, size_t old_size, size_t new_size, int fl
 pid_t __sys_rfork_ids(int flags, struct rfork_ids * ids);
 int __sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event * event);
 int __sys_epoll_pwait2(int epfd, struct epoll_event * events, int maxevents, const struct timespec * timeout, const sigset_t * sigmask);
+ssize_t __sys_extattr_get_at(int fd, const char * path, int flag, int attrnamespace, const char * attrname, void * data, size_t nbytes);
+ssize_t __sys_extattr_set_at(int fd, const char * path, int flag, int attrnamespace, const char * attrname, const void * data, size_t nbytes, int options);
+ssize_t __sys_extattr_list_at(int fd, const char * path, int flag, void * data, size_t nbytes);
+int __sys_ioprio_get(int which, int who);
+int __sys_ioprio_set(int which, int who, int ioprio);
+int __sys_sched_setattr(pid_t pid, struct sched_attr * attr, u_int flags);
+int __sys_sched_getattr(pid_t pid, struct sched_attr * attr, u_int size, u_int flags);
+int __sys_pivot_root(const char * new_root, const char * put_old);
 __END_DECLS
 
 #endif /* __LIBSYS_H_ */

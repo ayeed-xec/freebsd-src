@@ -1,0 +1,180 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 31, 2026
+.Dt IOPRIO_GET 2
+.Os
+.Sh NAME
+.Nm ioprio_get ,
+.Nm ioprio_set
+.Nd get or set the I/O priority of threads
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/ioprio.h
+.Ft int
+.Fn ioprio_get "int which" "int who"
+.Ft int
+.Fn ioprio_set "int which" "int who" "int ioprio"
+.Sh DESCRIPTION
+Each thread has an I/O priority: a class and a level.
+.Xr geom 4
+tags each disk request with the I/O priority of the thread that starts it,
+and the dynamic
+.Xr cam 4
+I/O scheduler orders the requests by the class.
+A new thread or process gets the I/O priority of the thread that creates it.
+The I/O priority stays across
+.Xr execve 2 .
+.Pp
+The
+.Fa ioprio
+value is
+.Fn IOPRIO_PRIO_VALUE class level .
+.Fn IOPRIO_PRIO_CLASS ioprio
+and
+.Fn IOPRIO_PRIO_DATA ioprio
+give the class and the level of a value.
+The classes are:
+.Bl -tag -width IOPRIO_CLASS_NONE
+.It Dv IOPRIO_CLASS_RT
+Realtime.
+The scheduler sends these requests first.
+.It Dv IOPRIO_CLASS_BE
+Best effort.
+The scheduler sends these requests in its usual order.
+.It Dv IOPRIO_CLASS_IDLE
+Idle.
+The scheduler sends these requests only when no other read or write
+is queued or in flight.
+.It Dv IOPRIO_CLASS_NONE
+No class.
+The thread is best effort, at the level
+.Pq nice + 20 / 5
+of its
+.Xr setpriority 2
+nice value, at most 7.
+.El
+.Pp
+The levels are 0, the highest, to 7.
+The scheduler does not use the level.
+.Pp
+The
+.Fa which
+and
+.Fa who
+arguments select the threads:
+.Bl -tag -width IOPRIO_WHO_PROCESS
+.It Dv IOPRIO_WHO_PROCESS
+A
+.Fa who
+of 0 is the calling thread.
+A
+.Fa who
+above
+.Dv PID_MAX
+is a thread id; another
+.Fa who
+names the first thread of that process.
+.It Dv IOPRIO_WHO_PGRP
+Each thread of each process of the process group
+.Fa who ,
+or of the group of the caller if
+.Fa who
+is 0.
+.It Dv IOPRIO_WHO_USER
+Each thread of each process whose real user id is
+.Fa who ,
+or the real user id of the caller if
+.Fa who
+is 0.
+.El
+.Pp
+The
+.Fn ioprio_set
+system call sets
+.Fa ioprio
+for each selected thread that the caller can schedule.
+A class of
+.Dv IOPRIO_CLASS_NONE
+removes the class.
+.Pp
+The
+.Fn ioprio_get
+system call returns the highest I/O priority of the selected threads.
+For a thread with no class it returns
+.Dv IOPRIO_CLASS_NONE
+and the level that its nice value gives.
+.Pp
+The scheduler uses the class only in a kernel with
+.Cd "options CAM_IOSCHED_DYNAMIC"
+and with the dynamic scheduler on, the default of the loader tunable
+.Va kern.cam.iosched.dynamic .
+Other disk drivers keep the order of arrival.
+.Sh RETURN VALUES
+The
+.Fn ioprio_get
+system call returns the I/O priority.
+The
+.Fn ioprio_set
+system call returns 0.
+On error both return \-1 and set
+.Va errno
+to indicate the error.
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+The
+.Fa which
+argument is not valid, or the class or the level of
+.Fa ioprio
+is out of range.
+.It Bq Er ESRCH
+No thread was found.
+.It Bq Er EPERM
+The caller cannot schedule a selected process, or the class is
+.Dv IOPRIO_CLASS_RT
+and the caller does not have the privilege to set a realtime priority.
+.It Bq Er ECAPMODE
+The process is in capability mode and the call selects a thread other than
+the calling thread.
+.El
+.Sh SEE ALSO
+.Xr rtprio 2 ,
+.Xr sched_setscheduler 2 ,
+.Xr setpriority 2 ,
+.Xr cam 4 ,
+.Xr geom 4
+.Sh STANDARDS
+The calls and the values are compatible with the Linux system calls of the
+same names.
+.Sh HISTORY
+The
+.Fn ioprio_get
+and
+.Fn ioprio_set
+system calls first appeared in the android-native fork of
+.Fx 15.1 .
