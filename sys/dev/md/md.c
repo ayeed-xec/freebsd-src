@@ -125,9 +125,14 @@ struct md_req {
 	char		*md_file;	/* pathname of file to mount */
 	enum uio_seg	md_file_seg;	/* location of md_file */
 	char		*md_label;	/* label of the device (userspace) */
+	off_t		md_offset;	/* offset into file (vnode only) */
 	int		*md_units;	/* pointer to units array (kernel) */
 	size_t		md_units_nitems; /* items in md_units array */
 };
+
+#ifdef __LP64__
+CTASSERT(sizeof(struct md_ioctl) == 448);
+#endif
 
 #ifdef COMPAT_FREEBSD32
 struct md_ioctl32 {
@@ -142,6 +147,7 @@ struct md_ioctl32 {
 	int		md_fwheads;
 	int		md_fwsectors;
 	uint32_t	md_label;
+	off_t		md_offset;
 	int		md_pad[MDNPAD];
 }
 #ifdef __amd64__
@@ -287,6 +293,7 @@ struct md_s {
 			struct vnode *vnode;
 			char file[PATH_MAX];
 			vm_offset_t kva;
+			off_t offset;
 		} s_vnode;
 
 		/* MD_SWAP related fields */
@@ -909,7 +916,7 @@ mdstart_vnode(struct md_s *sc, struct bio *bp)
 	vp = sc->s_vnode.vnode;
 	piov = NULL;
 	ma_offs = bp->bio_ma_offset;
-	off = bp->bio_offset;
+	off = bp->bio_offset + sc->s_vnode.offset;
 	len = bp->bio_length;
 	mapped = false;
 
@@ -950,7 +957,7 @@ mdstart_vnode(struct md_s *sc, struct bio *bp)
 		return (EOPNOTSUPP);
 	}
 
-	auio.uio_offset = (vm_ooffset_t)bp->bio_offset;
+	auio.uio_offset = (vm_ooffset_t)off;
 	auio.uio_resid = bp->bio_length;
 	auio.uio_segflg = UIO_SYSSPACE;
 	auio.uio_td = td;
@@ -1475,6 +1482,15 @@ mdcreate_vnode(struct md_s *sc, struct md_req *mdr, struct thread *td)
 	error = VOP_GETATTR(nd.ni_vp, &vattr, td->td_ucred);
 	if (error != 0)
 		goto bad;
+	if ((mdr->md_options & MD_OFFSET) != 0) {
+		if ((u_quad_t)mdr->md_offset > vattr.va_size ||
+		    (u_quad_t)mdr->md_mediasize >
+		    vattr.va_size - mdr->md_offset) {
+			error = EINVAL;
+			goto bad;
+		}
+		sc->s_vnode.offset = mdr->md_offset;
+	}
 	if ((mdr->md_options & MD_MUSTDEALLOC) != 0) {
 		error = VOP_PATHCONF(nd.ni_vp, _PC_DEALLOC_PRESENT, &v);
 		if (error != 0)
@@ -1500,7 +1516,7 @@ mdcreate_vnode(struct md_s *sc, struct md_req *mdr, struct thread *td)
 	snprintf(sc->ident, sizeof(sc->ident), "MD-DEV%ju-INO%ju",
 	    (uintmax_t)vattr.va_fsid, (uintmax_t)vattr.va_fileid);
 	sc->flags = mdr->md_options & (MD_ASYNC | MD_CACHE | MD_FORCE |
-	    MD_VERIFY | MD_MUSTDEALLOC);
+	    MD_VERIFY | MD_MUSTDEALLOC | MD_OFFSET);
 	if (!(flags & FWRITE))
 		sc->flags |= MD_READONLY;
 	sc->s_vnode.vnode = nd.ni_vp;
@@ -1598,11 +1614,24 @@ mddestroy(struct md_s *sc, struct thread *td)
 static int
 mdresize(struct md_s *sc, struct md_req *mdr)
 {
+	struct vattr vattr;
 	int error, res;
 	vm_pindex_t oldpages, newpages;
 
 	switch (sc->type) {
 	case MD_VNODE:
+		if ((sc->flags & MD_OFFSET) == 0)
+			break;
+		vn_lock(sc->s_vnode.vnode, LK_SHARED | LK_RETRY);
+		error = VOP_GETATTR(sc->s_vnode.vnode, &vattr, sc->cred);
+		VOP_UNLOCK(sc->s_vnode.vnode);
+		if (error != 0)
+			return (error);
+		if ((u_quad_t)sc->s_vnode.offset > vattr.va_size ||
+		    (u_quad_t)mdr->md_mediasize >
+		    vattr.va_size - sc->s_vnode.offset)
+			return (EINVAL);
+		break;
 	case MD_NULL:
 		break;
 	case MD_SWAP:
@@ -1736,6 +1765,10 @@ kern_mdattach_locked(struct thread *td, struct md_req *mdr)
 	else
 		sectsize = mdr->md_sectorsize;
 	if (sectsize > maxphys || mdr->md_mediasize < sectsize)
+		return (EINVAL);
+	if ((mdr->md_options & MD_OFFSET) != 0 &&
+	    (mdr->md_type != MD_VNODE || mdr->md_offset < 0 ||
+	    mdr->md_offset % sectsize != 0))
 		return (EINVAL);
 	if (mdr->md_options & MD_AUTOUNIT)
 		sc = mdnew(-1, &error, mdr->md_type);
@@ -1884,6 +1917,7 @@ kern_mdquery_locked(struct md_req *mdr)
 	mdr->md_options = sc->flags;
 	mdr->md_mediasize = sc->mediasize;
 	mdr->md_sectorsize = sc->sectorsize;
+	mdr->md_offset = sc->type == MD_VNODE ? sc->s_vnode.offset : 0;
 	error = 0;
 	if (mdr->md_label != NULL) {
 		error = copyout(sc->label, mdr->md_label,
@@ -1921,6 +1955,7 @@ kern_mdquery(struct md_req *mdr)
 	(mdr)->md_options = (mdio)->md_options;				\
 	(mdr)->md_fwheads = (mdio)->md_fwheads;				\
 	(mdr)->md_fwsectors = (mdio)->md_fwsectors;			\
+	(mdr)->md_offset = (mdio)->md_offset;				\
 	(mdr)->md_units = &(mdio)->md_pad[0];				\
 	(mdr)->md_units_nitems = nitems((mdio)->md_pad);		\
 } while(0)
@@ -1934,6 +1969,7 @@ kern_mdquery(struct md_req *mdr)
 	(mdio)->md_options = (mdr)->md_options;				\
 	(mdio)->md_fwheads = (mdr)->md_fwheads;				\
 	(mdio)->md_fwsectors = (mdr)->md_fwsectors;			\
+	(mdio)->md_offset = (mdr)->md_offset;				\
 } while(0)
 
 static int

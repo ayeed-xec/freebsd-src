@@ -1,0 +1,159 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 31, 2026
+.Dt MSGBUF 4
+.Os
+.Sh NAME
+.Nm msgbuf
+.Nd kernel message buffer reader device
+.Sh SYNOPSIS
+.Pa /dev/msgbuf
+.Sh DESCRIPTION
+The
+.Pa /dev/msgbuf
+device gives read-only access to the kernel message buffer, the buffer
+that
+.Xr dmesg 8
+shows.
+Unlike
+.Pa /dev/klog ,
+which
+.Xr syslogd 8
+reads, the device does not remove data from the buffer, and more than one
+process can read it at the same time.
+.Pp
+Each open file has its own read position.
+The first read gives the oldest complete line in the buffer.
+When the buffer has wrapped around, its first line is probably
+incomplete, and the device skips it.
+Each next read continues after the data that the previous read gave.
+When no complete line is ready, a read blocks until the kernel writes a
+new line.
+If the file has the
+.Dv O_NONBLOCK
+flag, the read fails with
+.Er EAGAIN
+instead.
+.Pp
+A read gives only complete lines, each with its newline.
+If the first line does not fit in the buffer of the read, the read gives
+the part of the line that fits, and the next read gives the rest.
+If the kernel overwrites data before the reader reads it, the device skips
+to the next complete line after the oldest data.
+It does not report the loss.
+.Pp
+Each line starts with a priority in the form
+.Dq Li < Ns Ar N Ns Li > ,
+where
+.Ar N
+is a decimal value.
+Messages from
+.Xr log 9
+carry their priority.
+The value includes the facility, for example 118 for data that a
+process writes to
+.Pa /dev/console ,
+which is
+.Dv LOG_CONSOLE
+with the level
+.Dv LOG_INFO .
+The device gives the prefix
+.Dq Li <4>
+.Pq Dv LOG_WARNING
+to each line that has no priority, for example the output of
+.Xr printf 9 .
+If the
+.Va kern.msgbuf_show_timestamp
+sysctl is not 0, a timestamp in brackets follows the priority.
+.Pp
+The device supports
+.Xr poll 2 ,
+.Xr select 2 ,
+and the
+.Dv EVFILT_READ
+filter of
+.Xr kqueue 2 .
+They report the file as readable when a complete line is ready.
+For
+.Dv EVFILT_READ ,
+the data field holds the number of bytes in the buffer that the reader
+did not read.
+The device notices new output with a delay of up to 100 milliseconds.
+.Pp
+The same check as for the
+.Va kern.msgbuf
+sysctl controls access.
+An open succeeds for any user when the
+.Va security.bsd.unprivileged_read_msgbuf
+sysctl is 1, the default, and only for the superuser when it is 0.
+In a
+.Xr jail 8 ,
+an open succeeds only when the jail has the
+.Va allow.read_msgbuf
+parameter.
+An open for writing fails.
+.Pp
+The
+.Va kern.console_loglevel
+sysctl sets which messages the kernel prints on the console; see
+.Xr printf 9 .
+It does not change the data in the message buffer.
+.Sh FILES
+.Bl -tag -width ".Pa /dev/msgbuf"
+.It Pa /dev/msgbuf
+the message buffer reader device
+.El
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EPERM
+An open was for writing.
+.It Bq Er EPERM
+The access check for the message buffer failed.
+.It Bq Er EAGAIN
+The file has the
+.Dv O_NONBLOCK
+flag, and no complete line is ready.
+.It Bq Er EINVAL
+The buffer of a read is 3 bytes or smaller.
+.It Bq Er EINTR
+A signal interrupted a blocked read.
+.El
+.Sh SEE ALSO
+.Xr kqueue 2 ,
+.Xr poll 2 ,
+.Xr syslog 3 ,
+.Xr dmesg 8 ,
+.Xr jail 8 ,
+.Xr syslogd 8 ,
+.Xr printf 9
+.Sh HISTORY
+The
+.Nm
+device first appeared in the freebsd-android-native fork of
+.Fx 15.1 .
+.Sh AUTHORS
+.An Ayeed Shaikh Aq Mt Ayeed.AI10@race.reva.edu.in

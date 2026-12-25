@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd March 30, 2020
+.Dd November 3, 2026
 .Dt MOUNT 2
 .Os
 .Sh NAME
@@ -365,6 +365,13 @@ The specified file system is the root file system.
 .It Bq Er EBUSY
 A process is holding a reference to a file located
 on the file system.
+.It Bq Er EBUSY
+The file system is frozen with
+.Dv FIOFREEZE
+and
+.Dv MNT_FORCE
+was not specified, or a freeze started during the unmount.
+A forced unmount thaws the file system first.
 .It Bq Er EIO
 An I/O error occurred while writing cached file system information.
 .It Bq Er EFAULT
@@ -375,6 +382,7 @@ points outside the process's allocated address space.
 .El
 .Sh SEE ALSO
 .Xr lsvfs 1 ,
+.Xr ioctl 2 ,
 .Xr mksnap_ffs 8 ,
 .Xr mount 8 ,
 .Xr umount 8
