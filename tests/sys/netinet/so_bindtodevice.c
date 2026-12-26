@@ -33,7 +33,7 @@
  *		the set, get and error rules of the option
  *	so_bindtodevice recv IFNAME PORT COUNT TIMEOUT
  *		print the source of each UDP datagram, at most COUNT
- *	so_bindtodevice send IFNAME ADDR PORT [broadcast]
+ *	so_bindtodevice send IFNAME ADDR PORT [broadcast | dontroute]
  *		send one UDP datagram
  *	so_bindtodevice send6 IFNAME ADDR PORT
  *		send one UDP datagram over IPv6

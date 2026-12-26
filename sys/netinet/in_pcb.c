@@ -1315,6 +1315,7 @@ in_pcbladdr(const struct inpcb *inp, struct in_addr *faddr,
 	/*
 	 * A socket bound to an interface (SO_BINDTODEVICE) sends on it, so
 	 * if the route is not on that interface, use one of its addresses.
+	 * SO_DONTROUTE makes no use of a route.
 	 */
 	if (inp->inp_bindif != 0) {
 		struct in_ifaddr *ia;
@@ -1323,8 +1324,10 @@ in_pcbladdr(const struct inpcb *inp, struct in_addr *faddr,
 		ifp = in_pcbbindif_ifp(inp->inp_bindif);
 		if (ifp == NULL)
 			return (ENXIO);
-		nh = fib4_lookup(inp->inp_inc.inc_fibnum, *faddr, 0, NHR_NONE,
-		    0);
+		nh = NULL;
+		if ((inp->inp_socket->so_options & SO_DONTROUTE) == 0)
+			nh = fib4_lookup(inp->inp_inc.inc_fibnum, *faddr, 0,
+			    NHR_NONE, 0);
 		if (nh == NULL || nh->nh_ifp != ifp) {
 			CK_STAILQ_FOREACH(ia, &V_in_ifaddrhead, ia_link) {
 				if (ia->ia_ifp == ifp &&

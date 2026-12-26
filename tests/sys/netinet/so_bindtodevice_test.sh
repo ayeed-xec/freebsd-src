@@ -127,6 +127,10 @@ output_body()
 	atf_check jexec h $H send ${Y}a 198.51.100.2 5555
 	atf_check jexec h $H ping ${Y}a 198.51.100.3
 	atf_check jexec h $H send ${Y}a 198.51.100.4 5555 dontroute
+	# SO_DONTROUTE does not use the gateway of a route on Y.
+	atf_check -o ignore jexec h route add default 203.0.113.2
+	atf_check jexec h $H send ${Y}a 192.0.2.7 5555 dontroute
+	atf_check -o match:"192\.0\.2\.7\).*on ${Y}a" jexec h arp -an
 	atf_check -o match:"198\.51\.100\.2\).*on ${Y}a" \
 	    -o match:"198\.51\.100\.3\).*on ${Y}a" \
 	    -o match:"198\.51\.100\.4\).*on ${Y}a" \
