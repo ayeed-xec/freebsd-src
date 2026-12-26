@@ -38,9 +38,13 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* A user id that no other process of the test system has. */
@@ -367,6 +371,66 @@ ATF_TC_BODY(bio_tag, tc)
 	ATF_CHECK_EQ(read_tag(fd), V(BE, 4));
 }
 
+/*
+ * Other reads that never stop must not hold back an idle read for ever.  The
+ * class has an effect only with the dynamic CAM I/O scheduler.
+ */
+ATF_TC(idle_wait);
+ATF_TC_HEAD(idle_wait, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.config", "disks");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(idle_wait, tc)
+{
+	struct timespec end, start;
+	pid_t pids[16];
+	char *disk, *disks;
+	void *buf;
+	size_t len;
+	u_int i;
+	int fd;
+	bool dynamic;
+
+	/* Without the dynamic I/O scheduler there is no idle class. */
+	len = sizeof(dynamic);
+	if (sysctlbyname("kern.cam.iosched.dynamic", &dynamic, &len, NULL,
+	    0) != 0 || !dynamic)
+		atf_tc_skip("kern.cam.iosched.dynamic is not on");
+	disks = strdup(atf_tc_get_config_var(tc, "disks"));
+	ATF_REQUIRE(disks != NULL);
+	disk = strtok(disks, " ");
+	ATF_REQUIRE(disk != NULL);
+	fd = open(disk, O_RDONLY);
+	ATF_REQUIRE_MSG(fd >= 0, "open %s: %s", disk, strerror(errno));
+	ATF_REQUIRE_EQ(0, posix_memalign(&buf, 4096, 131072));
+	for (i = 0; i < nitems(pids); i++) {
+		pids[i] = fork();
+		ATF_REQUIRE(pids[i] >= 0);
+		if (pids[i] == 0) {
+			while (pread(fd, buf, 131072, i * 131072) == 131072)
+				;
+			_exit(1);
+		}
+	}
+	sleep(1);
+	ATF_REQUIRE_EQ(0, ioprio_set(IOPRIO_WHO_PROCESS, 0,
+	    IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0)));
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &start));
+	/* The timeout of the test ends a read that waits for ever. */
+	ATF_REQUIRE_EQ(4096, pread(fd, buf, 4096, 0));
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &end));
+	for (i = 0; i < nitems(pids); i++) {
+		ATF_CHECK_EQ(0, kill(pids[i], SIGKILL));
+		ATF_CHECK_EQ(pids[i], waitpid(pids[i], NULL, 0));
+	}
+	ATF_CHECK_MSG(end.tv_sec - start.tv_sec <= 10,
+	    "the idle read took %jd seconds",
+	    (intmax_t)(end.tv_sec - start.tv_sec));
+	free(disks);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, default_value);
@@ -379,5 +443,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, errors);
 	ATF_TP_ADD_TC(tp, capability_mode);
 	ATF_TP_ADD_TC(tp, bio_tag);
+	ATF_TP_ADD_TC(tp, idle_wait);
 	return (atf_no_error());
 }

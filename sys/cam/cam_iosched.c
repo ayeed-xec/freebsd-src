@@ -796,6 +796,31 @@ cam_iosched_prio_queue(struct cam_iosched_softc *isc, const struct bio *bp)
 	}
 }
 
+/* The seconds after which an idle request stops waiting for the others. */
+#define	CAM_IOSCHED_IDLE_WAIT	5
+
+/*
+ * An idle request can hold a buffer or a vnode that other threads need, so
+ * it must not wait without limit.  Put each one that waited too long into
+ * the queue that it would have without the idle class.
+ */
+static void
+cam_iosched_age_idle(struct cam_iosched_softc *isc)
+{
+	struct bintime now;
+	struct bio *bp;
+
+	getbinuptime(&now);
+	while ((bp = bioq_first(&isc->idle_queue)) != NULL &&
+	    now.sec - bp->bio_t0.sec > CAM_IOSCHED_IDLE_WAIT) {
+		bioq_remove(&isc->idle_queue, bp);
+		if (isc->read_bias != 0 && bp->bio_cmd != BIO_READ)
+			bioq_insert_tail(&isc->write_queue, bp);
+		else
+			bioq_insert_tail(&isc->bio_queue, bp);
+	}
+}
+
 /*
  * An idle request goes to the drive only when no other read or write is
  * queued or in flight.
@@ -1642,6 +1667,7 @@ cam_iosched_next_bio(struct cam_iosched_softc *isc)
 	 * if so, those are next.
 	 */
 	if (do_dynamic_iosched) {
+		cam_iosched_age_idle(isc);
 		if ((bp = cam_iosched_get_prio(isc)) != NULL)
 			return (bp);
 		if ((bp = cam_iosched_get_write(isc)) != NULL)
