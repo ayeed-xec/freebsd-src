@@ -674,7 +674,7 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(thr_get_name_args), .sy_call = (sy_call_t *)sys_thr_get_name, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 605 = thr_get_name */
 	{ .sy_narg = AS(mremap_args), .sy_call = (sy_call_t *)sys_mremap, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 606 = mremap */
 	{ .sy_narg = AS(rfork_ids_args), .sy_call = (sy_call_t *)sys_rfork_ids, .sy_auevent = AUE_RFORK, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 607 = rfork_ids */
-	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 608 = reserved for local use */
+	{ .sy_narg = AS(mname_args), .sy_call = (sy_call_t *)sys_mname, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 608 = mname */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 609 = reserved for local use */
 	{ .sy_narg = AS(epoll_ctl_args), .sy_call = (sy_call_t *)sys_epoll_ctl, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 610 = epoll_ctl */
 	{ .sy_narg = AS(epoll_pwait2_args), .sy_call = (sy_call_t *)sys_epoll_pwait2, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 611 = epoll_pwait2 */

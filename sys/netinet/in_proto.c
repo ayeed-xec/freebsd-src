@@ -61,6 +61,7 @@
 #ifdef INET
 /* netinet/raw_ip.c */
 extern struct protosw rip_protosw;
+extern struct protosw icmp_dgram_protosw;
 /* netinet/udp_usrreq.c */
 extern struct protosw udp_protosw, udplite_protosw;
 /* netinet/tcp_usrreq.c */
@@ -79,7 +80,7 @@ struct domain inetdomain = {
 #endif
 	.dom_ifattach =		in_domifattach,
 	.dom_ifdetach =		in_domifdetach,
-	.dom_nprotosw =		14,
+	.dom_nprotosw =		15,
 	.dom_protosw = {
 		&tcp_protosw,
 		&udp_protosw,
@@ -90,6 +91,7 @@ struct domain inetdomain = {
 		NULL, NULL,
 #endif
 		&udplite_protosw,
+		&icmp_dgram_protosw,
 		&rip_protosw,
 		/* Spacer 8 times for loadable protocols. XXXGL: why 8? */
 		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
