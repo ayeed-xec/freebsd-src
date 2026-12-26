@@ -46,6 +46,7 @@
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
+#include <sys/mount.h>
 #include <sys/mutex.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
@@ -492,13 +493,22 @@ privsets_vnode_execve_will_transition_flags(struct ucred *old,
     struct image_params *imgp, struct label *execlabel, int *flagsp)
 {
 	struct privsets cur, ps;
+	struct proc *p;
 
 	*flagsp = MAC_EXEC_ANYWAY;
-	/* A set-id exec changes the credential anyway. */
-	if (((imgp->attr->va_mode & S_ISUID) != 0 &&
+	p = imgp->proc;
+	/*
+	 * A set-id exec changes the credential anyway.  Where the kernel
+	 * ignores the set-id bits, a transition would only set P_SUGID.
+	 */
+	if ((((imgp->attr->va_mode & S_ISUID) != 0 &&
 	    imgp->attr->va_uid != old->cr_uid) ||
 	    ((imgp->attr->va_mode & S_ISGID) != 0 &&
-	    imgp->attr->va_gid != old->cr_gid))
+	    imgp->attr->va_gid != old->cr_gid)) &&
+	    (old->cr_flags & CRED_FLAG_CAPMODE) == 0 &&
+	    (vp->v_mount->mnt_flag & MNT_NOSUID) == 0 &&
+	    (p->p_flag & P_TRACED) == 0 &&
+	    (p->p_flag2 & P2_NO_NEW_PRIVS) == 0)
 		return (1);
 	privsets_current(old, &cur);
 	privsets_exec(old, old->cr_ruid, old->cr_uid, false, &ps);

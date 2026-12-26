@@ -453,6 +453,64 @@ ATF_TC_CLEANUP(exec_drop, tc)
 	system("umount mnt");
 }
 
+/* An exec that ignores the set-id bits and keeps the sets is not set-id. */
+ATF_TC_WITH_CLEANUP(setid_ignored);
+ATF_TC_HEAD(setid_ignored, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets tmpfs");
+}
+ATF_TC_BODY(setid_ignored, tc)
+{
+	char copy[PATH_MAX + 32], path[PATH_MAX];
+	const char *stage;
+	pid_t pid;
+	int i, status;
+
+	/* The first exec can change the sets; the second one does not. */
+	if ((stage = getenv("PRIVSETS_TEST_CHILD")) != NULL) {
+		if (strcmp(stage, "done") == 0)
+			_exit(issetugid() != 0 ? 1 :
+			    geteuid() == TEST_UID ? 0 : 2);
+		if (strcmp(stage, "setuid") == 0 &&
+		    ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
+			_exit(3);
+		setenv("PRIVSETS_TEST_CHILD", "done", 1);
+		execl(stage, stage, "setid_ignored", (char *)NULL);
+		_exit(4);
+	}
+
+	self_path(path, sizeof(path));
+	nosuid_copy(path, copy, sizeof(copy));
+	ATF_REQUIRE(system("cp mnt/prog setuid") == 0);
+	ATF_REQUIRE(chmod(copy, 04755) == 0 && chmod("setuid", 04755) == 0);
+	ATF_REQUIRE(chmod(".", 0755) == 0);
+	for (i = 0; i < 2; i++) {
+		pid = fork();
+		if (pid == 0) {
+			if (setresuid(TEST_UID, TEST_UID, TEST_UID) != 0)
+				_exit(10);
+			setenv("PRIVSETS_TEST_CHILD", i == 0 ? copy : "setuid",
+			    1);
+			execl(path, path, "setid_ignored", (char *)NULL);
+			_exit(11);
+		}
+		if (i == 1) {
+			/* The traced exec stops with SIGTRAP. */
+			ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+			ATF_REQUIRE_MSG(WIFSTOPPED(status), "child status %#x",
+			    status);
+			ATF_REQUIRE(ptrace(PT_CONTINUE, pid, (caddr_t)1,
+			    0) == 0);
+		}
+		wait_child(pid);
+	}
+}
+ATF_TC_CLEANUP(setid_ignored, tc)
+{
+	system("umount mnt");
+}
+
 /*
  * Start this program as TEST_UID, with "caps" as its ambient set, and wait
  * until it runs with a credential that no longer changes at an exec.
@@ -640,6 +698,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, keep_caps);
 	ATF_TP_ADD_TC(tp, ambient_exec);
 	ATF_TP_ADD_TC(tp, exec_drop);
+	ATF_TP_ADD_TC(tp, setid_ignored);
 	ATF_TP_ADD_TC(tp, debug);
 	ATF_TP_ADD_TC(tp, dac);
 	ATF_TP_ADD_TC(tp, securebits_lock);
