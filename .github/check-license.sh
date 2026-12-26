@@ -45,7 +45,7 @@ export LC_ALL=C
 
 # The brackets keep the patterns from matching this file.
 gpl='GPL[- ]?v?[0-9]|GNU ([A-Za-z]+ )?Gen[e]ral Public License'
-gpl="$gpl|SPDX-License-Identifier:.*GP[L]|MODULE_LICENS[E]|EXPORT_SYMBOL_GP[L]"
+gpl="$gpl|SPDX-License-Identifier:.*GP[L]|MODULE_LICENS[E]|EXPORT_SYMBOL_GP[L]|under the GP[L]"
 permissive='SPDX-License-Identifier: \(?(BSD-[23]-Clause|MIT|ISC|Apache-2\.0)'
 permissive="$permissive|Redistribution and use in source and binary forms"
 permissive="$permissive|Permission to use, copy, modify"
@@ -104,8 +104,10 @@ if grep '[^A-Za-z0-9._/+@=,-]' "$tmp/paths" > "$tmp/found"; then
 	fail "paths with a character that is not allowed:"
 	cat "$tmp/found"
 fi
-git diff --no-ext-diff --find-renames --raw "$base" "$head" |
-    grep '^:[0-7]* 160000' > "$tmp/found" && fail "submodules are not allowed"
+git diff --no-ext-diff --find-renames --raw "$base" "$head" > "$tmp/raw"
+if grep -q '^:[0-7]* 160000' "$tmp/raw"; then
+	fail "submodules are not allowed"
+fi
 
 git diff --no-ext-diff --find-renames --name-only --diff-filter=AT \
     "$base" "$head" > "$tmp/new"
@@ -136,8 +138,8 @@ done < "$tmp/new"
 # "file:line: text" for each added line.
 # A PR can call a file binary in .gitattributes or with a NUL byte.
 git diff --no-ext-diff --no-textconv --no-color --text --find-renames \
-    --unified=0 --src-prefix=a/ --dst-prefix=b/ "$base" "$head" |
-    tr -d '\000' > "$tmp/diff"
+    --unified=0 --src-prefix=a/ --dst-prefix=b/ "$base" "$head" > "$tmp/bytes"
+tr -d '\000' < "$tmp/bytes" > "$tmp/diff"
 awk '/^diff --git / { header = 1; next }
 	header && /^\+\+\+ / { file = substr($0, 7); next }
 	/^@@ / {
