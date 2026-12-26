@@ -142,6 +142,7 @@ int
 aprocfs_netfill(struct thread *td, const struct aprocfs_key *key,
     struct sbuf *sb)
 {
+	int error;
 
 	switch (key->ak_type) {
 	case APROCFS_NETDEVSTAT:
@@ -163,7 +164,11 @@ aprocfs_netfill(struct thread *td, const struct aprocfs_key *key,
 	case APROCFS_UDP6:
 	case APROCFS_RAW:
 	case APROCFS_RAW6:
-		return (aprocfs_do_inet(td, key->ak_type, sb));
+		/* kernel_sysctl(9) does not set the vnet for the handler. */
+		CURVNET_SET(TD_TO_VNET(td));
+		error = aprocfs_do_inet(td, key->ak_type, sb);
+		CURVNET_RESTORE();
+		return (error);
 	case ASYSFS_NETADDR:
 		return (aprocfs_do_netaddr(td, key, sb));
 	default:
