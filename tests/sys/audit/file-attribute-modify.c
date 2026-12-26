@@ -1330,6 +1330,34 @@ ATF_TC_CLEANUP(extattr_delete_link_failure, tc)
 }
 
 
+ATF_TC_WITH_CLEANUP(extattr_set_at_failure);
+ATF_TC_HEAD(extattr_set_at_failure, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "extattr_set_at(2) is audited with its descriptor and path");
+}
+
+ATF_TC_BODY(extattr_set_at_failure, tc)
+{
+	FILE *pipefd;
+
+	snprintf(extregex, sizeof(extregex),
+	    "extattr_set_file.*at fd 1.*%s.*%s.*failure", path, name);
+	ATF_REQUIRE((filedesc = open(".", O_RDONLY | O_DIRECTORY)) != -1);
+	pipefd = setup(fds, auclass);
+	/* Failure reason: file does not exist */
+	ATF_REQUIRE_EQ(-1, extattr_set_at(filedesc, path, 0,
+	    EXTATTR_NAMESPACE_USER, name, buff, sizeof(buff), 0));
+	check_audit(fds, extregex, pipefd);
+	close(filedesc);
+}
+
+ATF_TC_CLEANUP(extattr_set_at_failure, tc)
+{
+	cleanup();
+}
+
+
 ATF_TC_WITH_CLEANUP(syncfs_success);
 ATF_TC_HEAD(syncfs_success, tc)
 {
@@ -1417,6 +1445,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, extattr_delete_fd_failure);
 	ATF_TP_ADD_TC(tp, extattr_delete_link_success);
 	ATF_TP_ADD_TC(tp, extattr_delete_link_failure);
+	ATF_TP_ADD_TC(tp, extattr_set_at_failure);
 	ATF_TP_ADD_TC(tp, syncfs_success);
 
 	return (atf_no_error());

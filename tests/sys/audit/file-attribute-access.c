@@ -1199,7 +1199,7 @@ ATF_TC_WITH_CLEANUP(extattr_get_at_failure);
 ATF_TC_HEAD(extattr_get_at_failure, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "extattr_get_at(2) is audited with its path");
+	    "extattr_get_at(2) is audited with its descriptor and path");
 }
 
 ATF_TC_BODY(extattr_get_at_failure, tc)
@@ -1207,15 +1207,44 @@ ATF_TC_BODY(extattr_get_at_failure, tc)
 	FILE *pipefd;
 
 	snprintf(extregex, sizeof(extregex),
-	    "extattr_get_file.*%s.*%s.*failure", path, name);
+	    "extattr_get_file.*at fd 1.*%s.*%s.*failure", path, name);
+	ATF_REQUIRE((filedesc = open(".", O_RDONLY | O_DIRECTORY)) != -1);
 	pipefd = setup(fds, auclass);
 	/* Failure reason: file does not exist */
-	ATF_REQUIRE_EQ(-1, extattr_get_at(AT_FDCWD, path, 0,
+	ATF_REQUIRE_EQ(-1, extattr_get_at(filedesc, path, 0,
 	    EXTATTR_NAMESPACE_USER, name, NULL, 0));
 	check_audit(fds, extregex, pipefd);
+	close(filedesc);
 }
 
 ATF_TC_CLEANUP(extattr_get_at_failure, tc)
+{
+	cleanup();
+}
+
+
+ATF_TC_WITH_CLEANUP(extattr_list_at_failure);
+ATF_TC_HEAD(extattr_list_at_failure, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "extattr_list_at(2) is audited with its descriptor and path");
+}
+
+ATF_TC_BODY(extattr_list_at_failure, tc)
+{
+	FILE *pipefd;
+
+	snprintf(extregex, sizeof(extregex),
+	    "extattr_list_file.*at fd 1.*%s.*failure", path);
+	ATF_REQUIRE((filedesc = open(".", O_RDONLY | O_DIRECTORY)) != -1);
+	pipefd = setup(fds, auclass);
+	/* Failure reason: file does not exist */
+	ATF_REQUIRE_EQ(-1, extattr_list_at(filedesc, path, 0, NULL, 0));
+	check_audit(fds, extregex, pipefd);
+	close(filedesc);
+}
+
+ATF_TC_CLEANUP(extattr_list_at_failure, tc)
 {
 	cleanup();
 }
@@ -1277,6 +1306,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, extattr_list_link_success);
 	ATF_TP_ADD_TC(tp, extattr_list_link_failure);
 	ATF_TP_ADD_TC(tp, extattr_get_at_failure);
+	ATF_TP_ADD_TC(tp, extattr_list_at_failure);
 
 	return (atf_no_error());
 }

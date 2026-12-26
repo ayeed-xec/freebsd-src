@@ -982,6 +982,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 	case AUE_EXTATTR_SET_LINK:
 	case AUE_EXTATTR_LIST_LINK:
 	case AUE_EXTATTR_DELETE_LINK:
+		ATFD1_TOKENS(1);
 		UPATH1_VNODE1_TOKENS;
 		EXTATTR_TOKENS(2);
 		break;
