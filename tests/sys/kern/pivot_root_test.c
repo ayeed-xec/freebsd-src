@@ -324,7 +324,7 @@ ATF_TC_CLEANUP(no_mount, tc)
 
 /*
  * Start NRACE processes that enter the jail while another process calls
- * pivot_root(2): by jail_attach(2) after different delays, or by fork(2) in a
+ * pivot_root(2) after a random delay: by jail_attach(2), or by fork(2) in a
  * loop from a process of the jail.  After the call each of them must have the
  * new root.
  */
