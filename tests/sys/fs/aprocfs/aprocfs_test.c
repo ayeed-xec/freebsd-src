@@ -2278,6 +2278,8 @@ helper_start(struct helper *h, void (*step)(void *, int), void *arg)
 	}
 	close(tohelper[0]);
 	close(toparent[1]);
+	/* A later helper must not keep the pipe of this one open. */
+	ATF_REQUIRE_EQ(0, fcntl(tohelper[1], F_SETFD, FD_CLOFORK));
 	h->tohelper = tohelper[1];
 	h->toparent = toparent[0];
 	ATF_REQUIRE_EQ(1, read(h->toparent, &b, 1));
