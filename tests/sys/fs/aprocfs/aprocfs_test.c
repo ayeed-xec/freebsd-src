@@ -1678,7 +1678,7 @@ APROCFS_TC(fd_follow_jail,
     "fd/<n> of a file that the host opened is not followed in a jail");
 ATF_TC_BODY(fd_follow_jail, tc)
 {
-	char cwd[PATH_MAX], path[PATH_MAX + 32];
+	char cwd[PATH_MAX], new[PATH_MAX + 32], path[PATH_MAX + 32];
 	pid_t child;
 	int fd, jfd, jid, status;
 
@@ -1693,15 +1693,18 @@ ATF_TC_BODY(fd_follow_jail, tc)
 	if (child == 0) {
 		if (jail_attach(jid) != 0)
 			_exit(10);
+		snprintf(new, sizeof(new), "%s/named", cwd);
 		snprintf(path, sizeof(path), "%s/" MNT "/self/fd/%d", cwd, fd);
-		if (open(path, O_RDWR) != -1 || errno != EOPNOTSUPP)
+		if (linkat(AT_FDCWD, path, AT_FDCWD, new,
+		    AT_SYMLINK_FOLLOW) != -1 || errno != EXDEV)
 			_exit(11);
 		jfd = open(cwd, O_TMPFILE | O_RDWR, 0600);
 		if (jfd == -1)
 			_exit(12);
 		snprintf(path, sizeof(path), "%s/" MNT "/self/fd/%d", cwd,
 		    jfd);
-		if (open(path, O_RDWR) == -1)
+		if (linkat(AT_FDCWD, path, AT_FDCWD, new,
+		    AT_SYMLINK_FOLLOW) != 0)
 			_exit(13);
 		_exit(0);
 	}
