@@ -176,6 +176,7 @@ struct vm_object {
 	} un_pager;
 	struct ucred *cred;
 	void *umtx_data;
+	LIST_HEAD(, vm_map_entry) mappings; /* entries of user maps */
 };
 
 /*
@@ -374,6 +375,8 @@ int  vm_object_kvme_type(vm_object_t object, struct vnode **vpp);
 void vm_object_madvise(vm_object_t, vm_pindex_t, vm_pindex_t, int);
 boolean_t vm_object_page_clean(vm_object_t object, vm_ooffset_t start,
     vm_ooffset_t end, int flags);
+int vm_object_page_mappings(vm_object_t object, vm_pindex_t pindex,
+    u_int *countp);
 void vm_object_page_noreuse(vm_object_t object, vm_pindex_t start,
     vm_pindex_t end);
 void vm_object_page_remove(vm_object_t object, vm_pindex_t start,

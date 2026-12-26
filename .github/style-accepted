@@ -1,0 +1,43 @@
+# Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+#
+# Findings of checkstyle9.pl that are not faults.  Each line has the message, a
+# tab, and the added line without its indent, or * for each line.  Write the
+# reason above the entry.  check-style.sh reads this list.
+
+# A cast of *s, not a multiplication.
+spaces required around that '*' (ctx:VxV)	sbuf_printf(sb, "\\%03o", (u_char)*s);
+
+# The entries of procctl_cmds_info[] in kern_procctl.c have this form.
+that open brace { should be on the previous line	{ .lock_tree = PCTL_UNLOCKED, .one_proc = true,
+
+# mac_framework.h has each of these macros on one line.
+line over 80 characters	#define mac_posixshm_check_mprotect_enabled() __predict_false(mac_posixshm_check_mprotect_fp_flag)
+line over 80 characters	#define mac_proc_check_exec_anon_enabled() __predict_false(mac_proc_check_exec_anon_fp_flag)
+line over 80 characters	#define mac_vnode_check_mprotect_enabled() __predict_false(mac_vnode_check_mprotect_fp_flag)
+
+# in_proto.c and in6_proto.c declare each struct protosw.
+externs should be avoided in .c files	extern struct protosw icmp_dgram_protosw;
+externs should be avoided in .c files	extern struct protosw icmp6_dgram_protosw;

@@ -25,10 +25,9 @@
 # SUCH DAMAGE.
 #
 
-.PATH: ${SRCTOP}/sys/fs/asysfs
+.PATH: ${SRCTOP}/sys/dev/rfkill
 
-KMOD=	asysfs
-SRCS=	vnode_if.h \
-	asysfs.c
+KMOD=	rfkill
+SRCS=	rfkill.c
 
 .include <bsd.kmod.mk>

@@ -35,7 +35,7 @@ fs_head()
 
 disk()
 {
-	atf_check truncate -s 64m image
+	atf_check truncate -s "${1:-64m}" image
 	atf_check -o save:md.unit mdconfig -a -t vnode -f "$(pwd)/image"
 	device="/dev/$(cat md.unit)"
 	atf_check mkdir mnt
@@ -55,6 +55,46 @@ ufs_mount()
 	esac
 	atf_check mount "$device" "$(pwd)/mnt"
 	atf_check chmod 0777 mnt
+}
+
+# GEOM makes the journal provider on a later taste; wait for it.
+journal_wait()
+{
+	for i in $(jot 50); do
+		[ -c "$1.journal" ] && return
+		sleep 0.2
+	done
+	atf_fail "no provider $1.journal"
+}
+
+# UFS on a gjournal provider; gjournal wants a journal of 100 MB or more.
+# With -h the journal attaches to this disk name only, not to its ufsid
+# label.  The argument is the UFS version.
+gjournal_mount()
+{
+	disk 256m
+	atf_check -o ignore -e ignore gjournal label -h -s 128m "$device"
+	journal_wait "$device"
+	atf_check -o ignore newfs -O "${1:-2}" -J "$device.journal"
+	atf_check mount -o async "$device.journal" "$(pwd)/mnt"
+	atf_check chmod 0777 mnt
+}
+
+# Attach the crash image as a disk, as fsck_ffs -p checks disks only.
+crash_disk()
+{
+	atf_check -o save:image.unit mdconfig -a -t vnode -f "$(pwd)/crash.img"
+	crashdev="/dev/$(cat image.unit)"
+}
+
+# Check a crash image: the recovery of fsck_ffs -p, then a full check that
+# finds no unreferenced inode.
+crash_check()
+{
+	atf_check -o save:recover.log -e ignore fsck_ffs -p "$1"
+	atf_check -o save:check.log fsck_ffs -fn "$1"
+	atf_check -s exit:1 grep -E 'UNREF FILE|CLEAR\?|SALVAGE\?|MODIFIED' \
+	    check.log
 }
 
 cases()
@@ -79,9 +119,14 @@ fs_cleanup()
 			umount -f "$(pwd)/$name"
 		fi
 	done
-	if [ -f md.unit ]; then
-		mdconfig -d -u "$(cat md.unit)"
-	fi
+	for unit in image.unit md.unit; do
+		if [ -f $unit ]; then
+			# A stopped journal comes back on a label of the disk
+			# (ufsid), so detach by force, as the mirror tests do.
+			gjournal stop -f "$(cat $unit).journal" 2>/dev/null
+			mdconfig -d -u "$(cat $unit)" -o force
+		fi
+	done
 }
 
 atf_test_case tmpfs cleanup
@@ -128,9 +173,22 @@ suj_head() { fs_head; }
 suj_body()
 {
 	ufs_mount -O 2 -j
-	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" error "$(pwd)/mnt" 45
+	cases
 }
 suj_cleanup() { fs_cleanup; }
+
+atf_test_case gjournal cleanup
+gjournal_head()
+{
+	fs_head
+	atf_set "require.kmods" "geom_journal"
+}
+gjournal_body()
+{
+	gjournal_mount
+	cases
+}
+gjournal_cleanup() { fs_cleanup; }
 
 atf_test_case msdosfs cleanup
 msdosfs_head() { fs_head; }
@@ -189,6 +247,104 @@ crash_body()
 	    check.log
 }
 crash_cleanup() { fs_cleanup; }
+
+atf_test_case crash_suj cleanup
+crash_suj_head() { fs_head; }
+crash_suj_body()
+{
+	ufs_mount -O 2 -j
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" crash "$(pwd)/mnt" \
+	    "$device" "$(pwd)/crash.img"
+	crash_disk
+	crash_check "$crashdev"
+	atf_check -o match:'SU\+J Recovering' cat recover.log
+}
+crash_suj_cleanup() { fs_cleanup; }
+
+atf_test_case crash_suj_named cleanup
+crash_suj_named_head() { fs_head; }
+crash_suj_named_body()
+{
+	ufs_mount -O 2 -j
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" crashname \
+	    "$(pwd)/mnt" "$device" "$(pwd)/crash.img" "$(pwd)/mnt/named"
+	crash_disk
+	crash_check "$crashdev"
+	atf_check umount "$(pwd)/mnt"
+	atf_check mount -o ro "$crashdev" "$(pwd)/mnt"
+	atf_check -o inline:unnamed cat mnt/named
+}
+crash_suj_named_cleanup() { fs_cleanup; }
+
+atf_test_case crash_suj_fresh cleanup
+crash_suj_fresh_head() { fs_head; }
+crash_suj_fresh_body()
+{
+	ufs_mount -O 2 -j
+	# newfs -j leaves the root directory with a full block, and the first
+	# new name truncates it.  A crash can catch that truncation half done,
+	# also for ordinary files: let it finish first.
+	atf_check touch mnt/first
+	atf_check umount "$(pwd)/mnt"
+	atf_check mount "$device" "$(pwd)/mnt"
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" crashfresh \
+	    "$(pwd)/mnt" "$device" "$(pwd)/crash.img" "$(pwd)/mnt/named"
+	crash_disk
+	atf_check -o ignore -e ignore fsck_ffs -p "$crashdev"
+	# The journal recovery can leave wrong free counts in the superblock,
+	# also for ordinary files.
+	atf_check -o save:check.log fsck_ffs -fn "$crashdev"
+	atf_check -s exit:1 grep -E \
+	    'UNREF|CLEAR\?|MARKED FREE|INCORRECT|SUMMARY INFORMATION|BIT MAPS' \
+	    check.log
+	atf_check umount "$(pwd)/mnt"
+	atf_check mount -o ro "$crashdev" "$(pwd)/mnt"
+	atf_check -o inline:unnamed cat mnt/named
+}
+crash_suj_fresh_cleanup() { fs_cleanup; }
+
+# The argument is the UFS version.
+crash_gjournal_check()
+{
+	gjournal_mount "$1"
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" crashjournal \
+	    "$(pwd)/mnt" "$device" "$(pwd)/crash.img"
+	# The copy has the journal id and the disk name of the original: put
+	# it in place of the original disk, as after a reboot.
+	atf_check umount "$(pwd)/mnt"
+	atf_check gjournal stop "$device.journal"
+	atf_check mdconfig -d -u "$(cat md.unit)"
+	atf_check mdconfig -a -t vnode -f "$(pwd)/crash.img" -u "$(cat md.unit)"
+	journal_wait "$device"
+	# The crash left the inode counted as unreferenced, and the fast
+	# gjournal check of fsck_ffs -p frees it.
+	# dumpfs shows the count of UFS2 only.
+	[ "$1" = 1 ] || atf_check -o match:'unrefs[[:space:]]+1$' \
+	    dumpfs "$device.journal"
+	crash_check "$device.journal"
+	[ "$1" = 1 ] || atf_check -o match:'unrefs[[:space:]]+0$' \
+	    dumpfs "$device.journal"
+	atf_check mount -o ro "$device.journal" "$(pwd)/mnt"
+	atf_check -o inline:named cat mnt/neighbor
+}
+
+atf_test_case crash_gjournal cleanup
+crash_gjournal_head()
+{
+	fs_head
+	atf_set "require.kmods" "geom_journal"
+}
+crash_gjournal_body() { crash_gjournal_check 2; }
+crash_gjournal_cleanup() { fs_cleanup; }
+
+atf_test_case crash_gjournal_ufs1 cleanup
+crash_gjournal_ufs1_head()
+{
+	fs_head
+	atf_set "require.kmods" "geom_journal"
+}
+crash_gjournal_ufs1_body() { crash_gjournal_check 1; }
+crash_gjournal_ufs1_cleanup() { fs_cleanup; }
 
 atf_test_case path_unmount cleanup
 path_unmount_head() { fs_head; }
@@ -273,9 +429,15 @@ atf_init_test_cases()
 	atf_add_test_case softupdates
 	atf_add_test_case nullfs
 	atf_add_test_case suj
+	atf_add_test_case gjournal
 	atf_add_test_case msdosfs
 	atf_add_test_case readonly
 	atf_add_test_case no_inodes
 	atf_add_test_case inode_quota
 	atf_add_test_case crash
+	atf_add_test_case crash_suj
+	atf_add_test_case crash_suj_named
+	atf_add_test_case crash_suj_fresh
+	atf_add_test_case crash_gjournal
+	atf_add_test_case crash_gjournal_ufs1
 }
