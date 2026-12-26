@@ -25,8 +25,9 @@
 
 name: Fork checks
 
-# Checks for each pull request to the Android branch: style(9) and the commit
-# messages, then a GENERIC kernel with all modules for amd64 and arm64.
+# Checks for each pull request to the Android branch: style(9), the licenses
+# and the commit messages, then a GENERIC kernel with all modules for amd64
+# and arm64.
 # The upstream workflows only run for pull requests to main.
 
 on:
@@ -36,6 +37,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: fork-checks-${{ github.ref }}
@@ -81,6 +83,16 @@ jobs:
           test -s "$RUNNER_TEMP/messages"
           ! grep -iE 'co-authored-by:.*(claude|codex|anthropic|openai)|generated with|claude' \
               "$RUNNER_TEMP/messages"
+
+  license:
+    name: Licenses and GPL markers
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: sh .github/check-license.sh HEAD^1 HEAD
 
   kernel:
     name: Kernel and modules, ${{ matrix.target }}
