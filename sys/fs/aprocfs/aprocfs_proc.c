@@ -541,7 +541,7 @@ aprocfs_unix_list(struct thread *td, const char *name, struct sbuf *sb)
 	struct xunpgen *xug;
 	kvaddr_t *conns, *cp, *last;
 	char *buf, *end;
-	size_t i, len, nconns, plen;
+	size_t len, nconns, plen;
 	u_int refs, st;
 	int error;
 
