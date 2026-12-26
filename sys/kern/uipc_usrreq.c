@@ -1127,6 +1127,7 @@ uipc_sosend_stream_or_seqpacket(struct socket *so, struct sockaddr *addr,
 	struct uio *uio;
 	struct mchain mc, cmc;
 	size_t resid, sent;
+	u_int hiwat;
 	bool nonblock, eor, aio, atomic;
 	int error;
 
@@ -1177,7 +1178,9 @@ uipc_sosend_stream_or_seqpacket(struct socket *so, struct sockaddr *addr,
 			uio = uio0;
 			resid = uio->uio_resid;
 		}
-		if (atomic && uio->uio_resid > so->so_snd.sb_hiwat) {
+		/* setsockopt(2) can change it, and a record must not split. */
+		hiwat = atomic_load_int(&so->so_snd.sb_hiwat);
+		if (atomic && uio->uio_resid > hiwat) {
 			error = EMSGSIZE;
 			goto out2;
 		}
@@ -1187,7 +1190,7 @@ uipc_sosend_stream_or_seqpacket(struct socket *so, struct sockaddr *addr,
 		 * send buffer.  Later copyins will also take into account
 		 * space in the peer's receive buffer.
 		 */
-		error = mc_uiotomc(&mc, uio, so->so_snd.sb_hiwat, 0, M_WAITOK,
+		error = mc_uiotomc(&mc, uio, hiwat, 0, M_WAITOK,
 		    eor ? M_EOR : 0);
 		if (__predict_false(error))
 			goto out2;
