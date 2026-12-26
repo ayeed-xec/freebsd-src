@@ -1,4 +1,6 @@
 /*
+ * Copyright (c) 1994-1995 Søren Schmidt
+ * All rights reserved.
  * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
  *
  * SPDX-License-Identifier: BSD-2-Clause
@@ -33,8 +35,8 @@
 #include <sys/proc.h>
 #include <sys/syscallsubr.h>
 #include <sys/sysent.h>
+#include <sys/sysproto.h>
 #include <sys/time.h>
-#include <sys/uio.h>
 #include <sys/umtx.h>
 #include <sys/umtxvar.h>
 
@@ -94,18 +96,6 @@ struct android_close_args {
 	syscallarg_t fd;
 };
 
-struct android_read_args {
-	syscallarg_t fd;
-	syscallarg_t buf;
-	syscallarg_t nbyte;
-};
-
-struct android_write_args {
-	syscallarg_t fd;
-	syscallarg_t buf;
-	syscallarg_t nbyte;
-};
-
 struct android_futex_args {
 	syscallarg_t uaddr;
 	syscallarg_t op;
@@ -139,56 +129,6 @@ android_gettid(struct thread *td, void *uap __unused)
 }
 
 static int
-android_read(struct thread *td, void *uap)
-{
-	struct android_read_args *uarg = uap;
-	struct iovec aiov;
-	struct uio auio;
-	size_t nbyte;
-	int error;
-
-	nbyte = (size_t)uarg->nbyte;
-	if (nbyte > IOSIZE_MAX)
-		return (EINVAL);
-	aiov.iov_base = (void *)(uintptr_t)uarg->buf;
-	aiov.iov_len = nbyte;
-	auio.uio_iov = &aiov;
-	auio.uio_iovcnt = 1;
-	auio.uio_offset = -1;
-	auio.uio_resid = nbyte;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_READ;
-	auio.uio_td = td;
-	error = kern_readv(td, (int)uarg->fd, &auio);
-	return (error);
-}
-
-static int
-android_write(struct thread *td, void *uap)
-{
-	struct android_write_args *uarg = uap;
-	struct iovec aiov;
-	struct uio auio;
-	size_t nbyte;
-	int error;
-
-	nbyte = (size_t)uarg->nbyte;
-	if (nbyte > IOSIZE_MAX)
-		return (EINVAL);
-	aiov.iov_base = (void *)(uintptr_t)uarg->buf;
-	aiov.iov_len = nbyte;
-	auio.uio_iov = &aiov;
-	auio.uio_iovcnt = 1;
-	auio.uio_offset = -1;
-	auio.uio_resid = nbyte;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_WRITE;
-	auio.uio_td = td;
-	error = kern_writev(td, (int)uarg->fd, &auio);
-	return (error);
-}
-
-static int
 android_close(struct thread *td, void *uap)
 {
 	struct android_close_args *uarg = uap;
@@ -196,6 +136,7 @@ android_close(struct thread *td, void *uap)
 	return (kern_close(td, (int)uarg->fd));
 }
 
+/* This is linux_common_openflags() from sys/compat/linux/linux_file.c. */
 static int
 android_openflags(int l_flags)
 {
@@ -313,10 +254,10 @@ static struct sysent android_sysent[] = {
 	{ .sy_narg = 1, .sy_call = (sy_call_t *)android_close,
 	  .sy_auevent = AUE_CLOSE, .sy_flags = SYF_CAPENABLED,
 	  .sy_thrcnt = SY_THR_STATIC },
-	{ .sy_narg = 3, .sy_call = (sy_call_t *)android_read,
+	{ .sy_narg = 3, .sy_call = (sy_call_t *)sys_read,
 	  .sy_auevent = AUE_READ, .sy_flags = SYF_CAPENABLED,
 	  .sy_thrcnt = SY_THR_STATIC },
-	{ .sy_narg = 3, .sy_call = (sy_call_t *)android_write,
+	{ .sy_narg = 3, .sy_call = (sy_call_t *)sys_write,
 	  .sy_auevent = AUE_WRITE, .sy_flags = SYF_CAPENABLED,
 	  .sy_thrcnt = SY_THR_STATIC },
 	{ .sy_narg = 6, .sy_call = (sy_call_t *)android_futex,
