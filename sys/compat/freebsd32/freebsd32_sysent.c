@@ -670,21 +670,21 @@ struct sysent freebsd32_sysent[] = {
 	{ .sy_narg = AS(pdrfork_args), .sy_call = (sy_call_t *)sys_pdrfork, .sy_auevent = AUE_PDRFORK, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 600 = pdrfork */
 	{ .sy_narg = AS(freebsd32_pdwait_args), .sy_call = (sy_call_t *)freebsd32_pdwait, .sy_auevent = AUE_PDWAIT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 601 = freebsd32_pdwait */
 	{ .sy_narg = AS(renameat2_args), .sy_call = (sy_call_t *)sys_renameat2, .sy_auevent = AUE_RENAMEAT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 602 = renameat2 */
-	{ .sy_narg = AS(syncfs_args), .sy_call = (sy_call_t *)sys_syncfs, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 603 = syncfs */
-	{ .sy_narg = AS(freebsd32_thr_sigqueueinfo_args), .sy_call = (sy_call_t *)freebsd32_thr_sigqueueinfo, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 604 = freebsd32_thr_sigqueueinfo */
+	{ .sy_narg = AS(syncfs_args), .sy_call = (sy_call_t *)sys_syncfs, .sy_auevent = AUE_FSYNC, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 603 = syncfs */
+	{ .sy_narg = AS(freebsd32_thr_sigqueueinfo_args), .sy_call = (sy_call_t *)freebsd32_thr_sigqueueinfo, .sy_auevent = AUE_THR_KILL2, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 604 = freebsd32_thr_sigqueueinfo */
 	{ .sy_narg = AS(thr_get_name_args), .sy_call = (sy_call_t *)sys_thr_get_name, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 605 = thr_get_name */
 	{ .sy_narg = AS(mremap_args), .sy_call = (sy_call_t *)sys_mremap, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 606 = mremap */
 	{ .sy_narg = AS(rfork_ids_args), .sy_call = (sy_call_t *)sys_rfork_ids, .sy_auevent = AUE_RFORK, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 607 = rfork_ids */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 608 = reserved for local use */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 609 = reserved for local use */
-	{ .sy_narg = AS(epoll_ctl_args), .sy_call = (sy_call_t *)sys_epoll_ctl, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 610 = epoll_ctl */
-	{ .sy_narg = AS(freebsd32_epoll_pwait2_args), .sy_call = (sy_call_t *)freebsd32_epoll_pwait2, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 611 = freebsd32_epoll_pwait2 */
-	{ .sy_narg = AS(extattr_get_at_args), .sy_call = (sy_call_t *)sys_extattr_get_at, .sy_auevent = AUE_EXTATTR_GET_FD, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 612 = extattr_get_at */
-	{ .sy_narg = AS(extattr_set_at_args), .sy_call = (sy_call_t *)sys_extattr_set_at, .sy_auevent = AUE_EXTATTR_SET_FD, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 613 = extattr_set_at */
-	{ .sy_narg = AS(extattr_list_at_args), .sy_call = (sy_call_t *)sys_extattr_list_at, .sy_auevent = AUE_EXTATTR_LIST_FD, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 614 = extattr_list_at */
+	{ .sy_narg = AS(epoll_ctl_args), .sy_call = (sy_call_t *)sys_epoll_ctl, .sy_auevent = AUE_KEVENT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 610 = epoll_ctl */
+	{ .sy_narg = AS(freebsd32_epoll_pwait2_args), .sy_call = (sy_call_t *)freebsd32_epoll_pwait2, .sy_auevent = AUE_KEVENT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 611 = freebsd32_epoll_pwait2 */
+	{ .sy_narg = AS(extattr_get_at_args), .sy_call = (sy_call_t *)sys_extattr_get_at, .sy_auevent = AUE_EXTATTR_GET_FILE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 612 = extattr_get_at */
+	{ .sy_narg = AS(extattr_set_at_args), .sy_call = (sy_call_t *)sys_extattr_set_at, .sy_auevent = AUE_EXTATTR_SET_FILE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 613 = extattr_set_at */
+	{ .sy_narg = AS(extattr_list_at_args), .sy_call = (sy_call_t *)sys_extattr_list_at, .sy_auevent = AUE_EXTATTR_LIST_FILE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 614 = extattr_list_at */
 	{ .sy_narg = AS(ioprio_get_args), .sy_call = (sy_call_t *)sys_ioprio_get, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 615 = ioprio_get */
-	{ .sy_narg = AS(ioprio_set_args), .sy_call = (sy_call_t *)sys_ioprio_set, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 616 = ioprio_set */
-	{ .sy_narg = AS(sched_setattr_args), .sy_call = (sy_call_t *)sys_sched_setattr, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 617 = sched_setattr */
+	{ .sy_narg = AS(ioprio_set_args), .sy_call = (sy_call_t *)sys_ioprio_set, .sy_auevent = AUE_SETPRIORITY, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 616 = ioprio_set */
+	{ .sy_narg = AS(sched_setattr_args), .sy_call = (sy_call_t *)sys_sched_setattr, .sy_auevent = AUE_SCHED_SETSCHEDULER, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 617 = sched_setattr */
 	{ .sy_narg = AS(sched_getattr_args), .sy_call = (sy_call_t *)sys_sched_getattr, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 618 = sched_getattr */
 	{ .sy_narg = AS(pivot_root_args), .sy_call = (sy_call_t *)sys_pivot_root, .sy_auevent = AUE_PIVOT_ROOT, .sy_flags = 0, .sy_thrcnt = SY_THR_STATIC },	/* 619 = pivot_root */
 };

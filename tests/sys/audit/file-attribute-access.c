@@ -1195,6 +1195,32 @@ ATF_TC_CLEANUP(extattr_list_link_failure, tc)
 }
 
 
+ATF_TC_WITH_CLEANUP(extattr_get_at_failure);
+ATF_TC_HEAD(extattr_get_at_failure, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "extattr_get_at(2) is audited with its path");
+}
+
+ATF_TC_BODY(extattr_get_at_failure, tc)
+{
+	FILE *pipefd;
+
+	snprintf(extregex, sizeof(extregex),
+	    "extattr_get_file.*%s.*%s.*failure", path, name);
+	pipefd = setup(fds, auclass);
+	/* Failure reason: file does not exist */
+	ATF_REQUIRE_EQ(-1, extattr_get_at(AT_FDCWD, path, 0,
+	    EXTATTR_NAMESPACE_USER, name, NULL, 0));
+	check_audit(fds, extregex, pipefd);
+}
+
+ATF_TC_CLEANUP(extattr_get_at_failure, tc)
+{
+	cleanup();
+}
+
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, stat_success);
@@ -1250,5 +1276,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, extattr_list_fd_failure);
 	ATF_TP_ADD_TC(tp, extattr_list_link_success);
 	ATF_TP_ADD_TC(tp, extattr_list_link_failure);
+	ATF_TP_ADD_TC(tp, extattr_get_at_failure);
+
 	return (atf_no_error());
 }

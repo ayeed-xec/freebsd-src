@@ -1330,6 +1330,31 @@ ATF_TC_CLEANUP(extattr_delete_link_failure, tc)
 }
 
 
+ATF_TC_WITH_CLEANUP(syncfs_success);
+ATF_TC_HEAD(syncfs_success, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "syncfs(2) is audited as fsync(2)");
+}
+
+ATF_TC_BODY(syncfs_success, tc)
+{
+	FILE *pipefd;
+
+	pid = getpid();
+	snprintf(extregex, sizeof(extregex), "fsync.*%d.*return,success", pid);
+	ATF_REQUIRE((filedesc = open(path, O_CREAT, mode)) != -1);
+	pipefd = setup(fds, auclass);
+	ATF_REQUIRE_EQ(0, syncfs(filedesc));
+	check_audit(fds, extregex, pipefd);
+	close(filedesc);
+}
+
+ATF_TC_CLEANUP(syncfs_success, tc)
+{
+	cleanup();
+}
+
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, flock_success);
@@ -1392,6 +1417,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, extattr_delete_fd_failure);
 	ATF_TP_ADD_TC(tp, extattr_delete_link_success);
 	ATF_TP_ADD_TC(tp, extattr_delete_link_failure);
+	ATF_TP_ADD_TC(tp, syncfs_success);
 
 	return (atf_no_error());
 }

@@ -26,6 +26,8 @@
 #include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/uio.h>
+#include <sys/ioprio.h>
+#include <sys/jail.h>
 #include <sys/ktrace.h>
 #include <sys/mman.h>
 #include <sys/procctl.h>
@@ -34,14 +36,18 @@
 #include <sys/rtprio.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/thr.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <jail.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "utils.h"
@@ -1585,6 +1591,121 @@ ATF_TC_CLEANUP(cap_getmode_failure, tc)
 }
 
 
+ATF_TC_WITH_CLEANUP(ioprio_set_success);
+ATF_TC_HEAD(ioprio_set_success, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ioprio_set(2) is audited as setpriority(2)");
+}
+
+ATF_TC_BODY(ioprio_set_success, tc)
+{
+	FILE *pipefd;
+
+	pid = getpid();
+	snprintf(pcregex, sizeof(pcregex),
+	    "setpriority.*which.*priority.*%d.*return,success", pid);
+	pipefd = setup(fds, auclass);
+	ATF_REQUIRE_EQ(0, ioprio_set(IOPRIO_WHO_PROCESS, 0,
+	    IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 4)));
+	check_audit(fds, pcregex, pipefd);
+}
+
+ATF_TC_CLEANUP(ioprio_set_success, tc)
+{
+	cleanup();
+}
+
+
+ATF_TC_WITH_CLEANUP(thr_sigqueueinfo_success);
+ATF_TC_HEAD(thr_sigqueueinfo_success, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "thr_sigqueueinfo(2) is audited as thr_kill2(2)");
+}
+
+ATF_TC_BODY(thr_sigqueueinfo_success, tc)
+{
+	siginfo_t info;
+	FILE *pipefd;
+	long tid;
+
+	pid = getpid();
+	memset(&info, 0, sizeof(info));
+	info.si_code = SI_QUEUE;
+	ATF_REQUIRE_EQ(0, thr_self(&tid));
+	snprintf(pcregex, sizeof(pcregex),
+	    "thr_kill.*signal.*%d.*return,success",
+	    pid);
+	pipefd = setup(fds, auclass);
+	ATF_REQUIRE_EQ(0, thr_sigqueueinfo(pid, tid, 0, &info));
+	check_audit(fds, pcregex, pipefd);
+}
+
+ATF_TC_CLEANUP(thr_sigqueueinfo_success, tc)
+{
+	cleanup();
+}
+
+
+ATF_TC_WITH_CLEANUP(pivot_root_failure);
+ATF_TC_HEAD(pivot_root_failure, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "A pivot_root(2) that fails is audited");
+}
+
+ATF_TC_BODY(pivot_root_failure, tc)
+{
+	FILE *pipefd;
+
+	pid = getpid();
+	snprintf(pcregex, sizeof(pcregex),
+	    "pivot_root.*%d.*return,failure", pid);
+	pipefd = setup(fds, auclass);
+	/* Failure reason: not in a jail */
+	ATF_REQUIRE_ERRNO(EINVAL, pivot_root("/", "/") == -1);
+	check_audit(fds, pcregex, pipefd);
+}
+
+ATF_TC_CLEANUP(pivot_root_failure, tc)
+{
+	cleanup();
+}
+
+ATF_TC_WITH_CLEANUP(pivot_root_success);
+ATF_TC_HEAD(pivot_root_success, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A pivot_root(2) is audited with its two paths");
+	atf_tc_set_md_var(tc, "require.kmods", "nullfs tmpfs");
+}
+ATF_TC_BODY(pivot_root_success, tc)
+{
+	FILE *pipefd;
+
+	ATF_REQUIRE_EQ(0, system("mkdir -p root/new && "
+	    "mount -t tmpfs tmpfs root/new && mkdir root/new/old"));
+	pipefd = setup(fds, auclass);
+	ATF_REQUIRE((pid = fork()) != -1);
+	if (pid == 0) {
+		if (jail_setv(JAIL_CREATE | JAIL_ATTACH, "path", "root",
+		    "allow.mount", "true", "allow.mount.nullfs", "true",
+		    "enforce_statfs", "1", NULL) < 0)
+			_exit(1);
+		_exit(pivot_root("/new", "/new/old") != 0);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_EQ(0, status);
+	check_audit(fds, "pivot_root.*/new/old,.*/new,.*return,success",
+	    pipefd);
+}
+ATF_TC_CLEANUP(pivot_root_success, tc)
+{
+	(void)system("umount -f root/new/old; umount -f root/new");
+	cleanup();
+}
+
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, fork_success);
@@ -1657,6 +1778,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, cap_enter_success);
 	ATF_TP_ADD_TC(tp, cap_getmode_success);
 	ATF_TP_ADD_TC(tp, cap_getmode_failure);
+	ATF_TP_ADD_TC(tp, ioprio_set_success);
+	ATF_TP_ADD_TC(tp, thr_sigqueueinfo_success);
+	ATF_TP_ADD_TC(tp, pivot_root_failure);
+	ATF_TP_ADD_TC(tp, pivot_root_success);
 
 	return (atf_no_error());
 }
