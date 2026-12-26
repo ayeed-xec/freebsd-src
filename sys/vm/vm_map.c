@@ -69,6 +69,7 @@
 #include <sys/ktr.h>
 #include <sys/limits.h>
 #include <sys/lock.h>
+#include <sys/malloc.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/vmmeter.h>
@@ -81,6 +82,8 @@
 #include <sys/sysctl.h>
 #include <sys/sysent.h>
 #include <sys/shm.h>
+
+#include <security/mac/mac_framework.h>
 
 #include <vm/vm.h>
 #include <vm/vm_param.h>
@@ -2831,14 +2834,175 @@ vm_map_protect_guard(vm_map_entry_t entry, vm_prot_t new_prot,
 }
 
 /*
- *	vm_map_protect:
- *
- *	Sets the protection and/or the maximum protection of the
- *	specified address region in the target map.
+ * Return the last object of the shadow chain, read-locked.
  */
-int
-vm_map_protect(vm_map_t map, vm_offset_t start, vm_offset_t end,
-    vm_prot_t new_prot, vm_prot_t new_maxprot, int flags)
+static vm_object_t
+vm_object_bottom_rlock(vm_object_t object)
+{
+	vm_object_t backing;
+
+	VM_OBJECT_RLOCK(object);
+	while ((backing = object->backing_object) != NULL) {
+		VM_OBJECT_RLOCK(backing);
+		VM_OBJECT_RUNLOCK(object);
+		object = backing;
+	}
+	return (object);
+}
+
+/*
+ * The kinds of mapping that the MAC policies allowed in this call of
+ * vm_map_protect().  A new start does not ask again, so each one makes
+ * progress.
+ */
+struct vm_map_protect_mac {
+	SLIST_ENTRY(vm_map_protect_mac) link;
+	vm_object_t	object;		/* referenced, or NULL */
+	int		share;		/* MAP_SHARED or MAP_PRIVATE */
+	int		type;		/* MAC_EXECMEM_* */
+	bool		changed;
+};
+SLIST_HEAD(vm_map_protect_mac_list, vm_map_protect_mac);
+
+#ifdef MAC
+/*
+ * Ask the policies about one entry, with no map lock held.  The object is
+ * referenced, or NULL.
+ */
+static int
+vm_map_protect_mac_check(vm_object_t object, vm_prot_t prot, int share,
+    bool changed, int type)
+{
+	struct ucred *cred;
+	struct vnode *vp;
+	int error;
+	bool checked;
+
+	cred = curthread->td_ucred;
+	if (object != NULL && (object->flags & OBJ_POSIXSHM) != 0)
+		return (mac_posixshm_check_mprotect(cred,
+		    shm_from_object(object), prot, share, changed));
+	if (object != NULL) {
+		VM_OBJECT_RLOCK(object);
+		vm_pager_getvp(object, &vp, NULL);
+		if (vp != NULL)
+			vhold(vp);
+		VM_OBJECT_RUNLOCK(object);
+		if (vp != NULL) {
+			error = vn_lock(vp, LK_SHARED);
+			checked = error == 0;
+			if (checked) {
+				error = mac_vnode_check_mprotect(cred, vp,
+				    prot, share, changed);
+				VOP_UNLOCK(vp);
+			}
+			vdrop(vp);
+			if (checked)
+				return (error);
+		}
+	}
+	if ((prot & VM_PROT_EXECUTE) == 0)
+		return (0);
+	return (mac_proc_check_exec_anon(cred, type));
+}
+
+/*
+ * Ask the policies about each entry of the range that gains write or
+ * execute access.  The checks can sleep and lock vnodes, so the map is
+ * unlocked for each.  Return KERN_RESTART if the map changed in that time.
+ * The map is locked on return only for KERN_SUCCESS.
+ */
+static int
+vm_map_protect_mac(vm_map_t map, vm_map_entry_t entry, vm_offset_t start,
+    vm_offset_t end, vm_prot_t new_prot, struct vm_map_protect_mac_list *head)
+{
+	struct vm_map_protect_mac *pm;
+	struct vmspace *vm;
+	vm_object_t object;
+	vm_offset_t heap, heap_end;
+	vm_prot_t added;
+	u_int timestamp;
+	int error, share, type;
+	bool changed;
+
+	vm = curproc->p_vmspace;
+	heap = (vm_offset_t)vm->vm_daddr;
+	heap_end = heap + ctob(vm->vm_dsize);
+	for (; entry->start < end; entry = vm_map_entry_succ(entry)) {
+		if ((entry->eflags & MAP_ENTRY_STACK_GAP) != 0)
+			added = new_prot & ~PROT_EXTRACT(entry->offset);
+		else if ((entry->eflags & MAP_ENTRY_GUARD) != 0)
+			continue;
+		else
+			added = new_prot & ~entry->protection;
+		if ((added & (VM_PROT_WRITE | VM_PROT_EXECUTE)) == 0)
+			continue;
+
+		object = entry->object.vm_object;
+		changed = false;
+		if (object != NULL) {
+			object = vm_object_bottom_rlock(object);
+			changed = object != entry->object.vm_object;
+			if ((object->flags & OBJ_ANON) != 0) {
+				VM_OBJECT_RUNLOCK(object);
+				object = NULL;
+			}
+		}
+		share = changed || (entry->eflags & MAP_ENTRY_COW) != 0 ?
+		    MAP_PRIVATE : MAP_SHARED;
+		if (object == NULL) {
+			if ((added & VM_PROT_EXECUTE) == 0)
+				continue;
+			share = 0;
+			changed = false;
+		}
+		if ((entry->eflags & (MAP_ENTRY_STACK_GAP |
+		    MAP_ENTRY_GROWS_DOWN)) != 0)
+			type = MAC_EXECMEM_STACK;
+		else if (MAX(entry->start, start) < heap_end &&
+		    MIN(entry->end, end) > heap)
+			type = MAC_EXECMEM_HEAP;
+		else
+			type = MAC_EXECMEM_ANON;
+
+		SLIST_FOREACH(pm, head, link)
+			if (object == pm->object && share == pm->share &&
+			    changed == pm->changed && type == pm->type)
+				break;
+		if (object != NULL) {
+			if (pm == NULL)
+				vm_object_reference_locked(object);
+			VM_OBJECT_RUNLOCK(object);
+		}
+		if (pm != NULL)
+			continue;
+
+		timestamp = map->timestamp;
+		vm_map_unlock(map);
+		error = vm_map_protect_mac_check(object, new_prot, share,
+		    changed, type);
+		pm = malloc(sizeof(*pm), M_TEMP, M_WAITOK);
+		pm->object = object;
+		pm->share = share;
+		pm->type = type;
+		pm->changed = changed;
+		SLIST_INSERT_HEAD(head, pm, link);
+		if (error != 0 || curproc_sigkilled())
+			return (KERN_PROTECTION_FAILURE);
+		vm_map_lock(map);
+		if (map->timestamp != timestamp + 1) {
+			vm_map_unlock(map);
+			return (KERN_RESTART);
+		}
+	}
+	return (KERN_SUCCESS);
+}
+#endif
+
+static int
+vm_map_protect_impl(vm_map_t map, vm_offset_t start, vm_offset_t end,
+    vm_prot_t new_prot, vm_prot_t new_maxprot, int flags,
+    struct vm_map_protect_mac_list *head)
 {
 	vm_map_entry_t entry, first_entry, in_tran, prev_entry;
 	vm_object_t obj;
@@ -2936,6 +3100,17 @@ again:
 		vm_map_unlock_and_wait(map, 0);
 		goto again;
 	}
+
+#ifdef MAC
+	if ((flags & VM_MAP_PROTECT_MAC) != 0) {
+		rv = vm_map_protect_mac(map, first_entry, start, end,
+		    new_prot, head);
+		if (rv == KERN_RESTART)
+			goto again;
+		if (rv != KERN_SUCCESS)
+			return (rv);
+	}
+#endif
 
 	/*
 	 * Before changing the protections, try to reserve swap space for any
@@ -3057,6 +3232,31 @@ again:
 	}
 	vm_map_try_merge_entries(map, prev_entry, entry);
 	vm_map_unlock(map);
+	return (rv);
+}
+
+/*
+ *	vm_map_protect:
+ *
+ *	Sets the protection and/or the maximum protection of the
+ *	specified address region in the target map.
+ */
+int
+vm_map_protect(vm_map_t map, vm_offset_t start, vm_offset_t end,
+    vm_prot_t new_prot, vm_prot_t new_maxprot, int flags)
+{
+	struct vm_map_protect_mac_list head;
+	struct vm_map_protect_mac *pm;
+	int rv;
+
+	SLIST_INIT(&head);
+	rv = vm_map_protect_impl(map, start, end, new_prot, new_maxprot,
+	    flags, &head);
+	while ((pm = SLIST_FIRST(&head)) != NULL) {
+		SLIST_REMOVE_HEAD(&head, link);
+		vm_object_deallocate(pm->object);
+		free(pm, M_TEMP);
+	}
 	return (rv);
 }
 
@@ -4197,18 +4397,13 @@ vm_map_entry_shared(vm_map_entry_t entry)
 static bool
 vm_map_entry_maps_file(vm_map_entry_t entry)
 {
-	vm_object_t backing, object;
+	vm_object_t object;
 	bool file;
 
 	object = entry->object.vm_object;
 	if (object == NULL)
 		return (false);
-	VM_OBJECT_RLOCK(object);
-	while ((backing = object->backing_object) != NULL) {
-		VM_OBJECT_RLOCK(backing);
-		VM_OBJECT_RUNLOCK(object);
-		object = backing;
-	}
+	object = vm_object_bottom_rlock(object);
 	file = (object->flags & OBJ_ANON) == 0;
 	VM_OBJECT_RUNLOCK(object);
 	return (file);

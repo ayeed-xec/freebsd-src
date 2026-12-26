@@ -379,6 +379,9 @@ typedef int	(*mpo_posixshm_check_create_t)(struct ucred *cred,
 typedef int	(*mpo_posixshm_check_mmap_t)(struct ucred *cred,
 		    struct shmfd *shmfd, struct label *shmlabel, int prot,
 		    int flags);
+typedef int	(*mpo_posixshm_check_mprotect_t)(struct ucred *cred,
+		    struct shmfd *shmfd, struct label *shmlabel, int prot,
+		    int flags, bool changed);
 typedef int	(*mpo_posixshm_check_open_t)(struct ucred *cred,
 		    struct shmfd *shmfd, struct label *shmlabel,
 		    accmode_t accmode);
@@ -412,6 +415,12 @@ typedef int	(*mpo_priv_grant_t)(struct ucred *cred, int priv);
 
 typedef int	(*mpo_proc_check_debug_t)(struct ucred *cred,
 		    struct proc *p);
+/*
+ * Execute access to memory that has no file and no shared memory object
+ * with a label.  The type is MAC_EXECMEM_ANON for each mmap(2), and for
+ * mprotect(2) also MAC_EXECMEM_HEAP or MAC_EXECMEM_STACK (mac_framework.h).
+ */
+typedef int	(*mpo_proc_check_exec_anon_t)(struct ucred *cred, int type);
 typedef int	(*mpo_proc_check_sched_t)(struct ucred *cred,
 		    struct proc *p);
 typedef int	(*mpo_proc_check_signal_t)(struct ucred *cred,
@@ -429,6 +438,19 @@ typedef int	(*mpo_socket_check_bind_t)(struct ucred *cred,
 typedef int	(*mpo_socket_check_connect_t)(struct ucred *cred,
 		    struct socket *so, struct label *solabel,
 		    struct sockaddr *sa);
+/*
+ * unix(4) checks of a socket against the socket it connects to or sends
+ * to: socket_check_connectto at connect(2), with the listener of a stream
+ * socket or the receiver of a datagram socket, and socket_check_sendto at
+ * each datagram send.  The framework holds no socket lock.  A policy whose
+ * socket labels can change takes the lock of each socket whose label it
+ * reads, one at a time.  For connectto the caller holds the vnode lock of
+ * the socket file and its pool mutex; for sendto it holds the send I/O
+ * lock of so and the PCB locks of both sockets.  Neither hook may sleep.
+ */
+typedef int	(*mpo_socket_check_connectto_t)(struct ucred *cred,
+		    struct socket *so, struct label *solabel,
+		    struct socket *so2, struct label *so2label);
 typedef int	(*mpo_socket_check_create_t)(struct ucred *cred, int domain,
 		    int type, int protocol);
 typedef int	(*mpo_socket_check_deliver_t)(struct socket *so,
@@ -445,6 +467,9 @@ typedef int	(*mpo_socket_check_relabel_t)(struct ucred *cred,
 		    struct label *newlabel);
 typedef int	(*mpo_socket_check_send_t)(struct ucred *cred,
 		    struct socket *so, struct label *solabel);
+typedef int	(*mpo_socket_check_sendto_t)(struct ucred *cred,
+		    struct socket *so, struct label *solabel,
+		    struct socket *so2, struct label *so2label);
 typedef int	(*mpo_socket_check_stat_t)(struct ucred *cred,
 		    struct socket *so, struct label *solabel);
 typedef int	(*mpo_socket_check_visible_t)(struct ucred *cred,
@@ -612,8 +637,14 @@ typedef int	(*mpo_vnode_check_mmap_t)(struct ucred *cred,
 		    int flags);
 typedef void	(*mpo_vnode_check_mmap_downgrade_t)(struct ucred *cred,
 		    struct vnode *vp, struct label *vplabel, int *prot);
+/*
+ * mprotect(2) of a mapping that gains write or execute access.  The flags
+ * are MAP_SHARED or MAP_PRIVATE.  If changed is true, the mapping is private
+ * and can have pages that differ from the file.
+ */
 typedef int	(*mpo_vnode_check_mprotect_t)(struct ucred *cred,
-		    struct vnode *vp, struct label *vplabel, int prot);
+		    struct vnode *vp, struct label *vplabel, int prot,
+		    int flags, bool changed);
 typedef int	(*mpo_vnode_check_open_t)(struct ucred *cred,
 		    struct vnode *vp, struct label *vplabel,
 		    accmode_t accmode);
@@ -682,6 +713,24 @@ typedef int	(*mpo_vnode_execve_will_transition_t)(struct ucred *old,
 		    struct vnode *vp, struct label *vplabel,
 		    struct label *interpvplabel, struct image_params *imgp,
 		    struct label *execlabel);
+/*
+ * Flags of mpo_vnode_execve_will_transition_flags (mac_framework.h), set
+ * only with a non-zero return.  MAC_EXEC_ANYWAY: the policy checked the
+ * mount flags, the tracer, no-new-privileges and capability mode, and
+ * wants the transition also where the kernel would skip it (a nosuid
+ * mount, a traced process, no-new-privileges, capability mode, an ABI that
+ * refuses set-id).
+ * It never applies the set-id bits.  MAC_EXEC_NOSECURE: the transition
+ * does not set P_SUGID.  A flag stays only if each policy that asks for a
+ * transition sets it; with another policy that uses the old hook, the
+ * kernel skips the transition in those cases.  A policy implements one of
+ * the two hooks; the framework calls only the flags hook if both exist.
+ * Neither may sleep.
+ */
+typedef int	(*mpo_vnode_execve_will_transition_flags_t)(struct ucred *old,
+		    struct vnode *vp, struct label *vplabel,
+		    struct label *interpvplabel, struct image_params *imgp,
+		    struct label *execlabel, int *flagsp);
 typedef int	(*mpo_vnode_externalize_label_t)(struct label *label,
 		    char *element_name, struct sbuf *sb, int *claimed);
 typedef void	(*mpo_vnode_init_label_t)(struct label *label);
@@ -851,6 +900,7 @@ struct mac_policy_ops {
 
 	mpo_posixshm_check_create_t		mpo_posixshm_check_create;
 	mpo_posixshm_check_mmap_t		mpo_posixshm_check_mmap;
+	mpo_posixshm_check_mprotect_t		mpo_posixshm_check_mprotect;
 	mpo_posixshm_check_open_t		mpo_posixshm_check_open;
 	mpo_posixshm_check_read_t		mpo_posixshm_check_read;
 	mpo_posixshm_check_setmode_t		mpo_posixshm_check_setmode;
@@ -867,6 +917,7 @@ struct mac_policy_ops {
 	mpo_priv_grant_t			mpo_priv_grant;
 
 	mpo_proc_check_debug_t			mpo_proc_check_debug;
+	mpo_proc_check_exec_anon_t		mpo_proc_check_exec_anon;
 	mpo_proc_check_sched_t			mpo_proc_check_sched;
 	mpo_proc_check_signal_t			mpo_proc_check_signal;
 	mpo_proc_check_wait_t			mpo_proc_check_wait;
@@ -876,6 +927,7 @@ struct mac_policy_ops {
 	mpo_socket_check_accept_t		mpo_socket_check_accept;
 	mpo_socket_check_bind_t			mpo_socket_check_bind;
 	mpo_socket_check_connect_t		mpo_socket_check_connect;
+	mpo_socket_check_connectto_t		mpo_socket_check_connectto;
 	mpo_socket_check_create_t		mpo_socket_check_create;
 	mpo_socket_check_deliver_t		mpo_socket_check_deliver;
 	mpo_socket_check_listen_t		mpo_socket_check_listen;
@@ -883,6 +935,7 @@ struct mac_policy_ops {
 	mpo_socket_check_receive_t		mpo_socket_check_receive;
 	mpo_socket_check_relabel_t		mpo_socket_check_relabel;
 	mpo_socket_check_send_t			mpo_socket_check_send;
+	mpo_socket_check_sendto_t		mpo_socket_check_sendto;
 	mpo_socket_check_stat_t			mpo_socket_check_stat;
 	mpo_socket_check_visible_t		mpo_socket_check_visible;
 	mpo_socket_copy_label_t			mpo_socket_copy_label;
@@ -991,6 +1044,8 @@ struct mac_policy_ops {
 	mpo_vnode_create_extattr_t		mpo_vnode_create_extattr;
 	mpo_vnode_execve_transition_t		mpo_vnode_execve_transition;
 	mpo_vnode_execve_will_transition_t	mpo_vnode_execve_will_transition;
+	mpo_vnode_execve_will_transition_flags_t
+					mpo_vnode_execve_will_transition_flags;
 	mpo_vnode_externalize_label_t		mpo_vnode_externalize_label;
 	mpo_vnode_init_label_t			mpo_vnode_init_label;
 	mpo_vnode_internalize_label_t		mpo_vnode_internalize_label;

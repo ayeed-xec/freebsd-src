@@ -192,6 +192,19 @@ nullfs_mount(struct mount *mp)
 	xmp->nullm_lowerrootvp = lowerrootvp;
 	mp->mnt_data = xmp;
 
+#ifdef MAC
+	/*
+	 * Over a multilabel file system each nullfs vnode shows the label of
+	 * its lower vnode (null_nodeget()).  Set the flag before the first
+	 * vnode.
+	 */
+	if ((xmp->nullm_vfs->mnt_flag & MNT_MULTILABEL) != 0) {
+		MNT_ILOCK(mp);
+		mp->mnt_flag |= MNT_MULTILABEL;
+		MNT_IUNLOCK(mp);
+	}
+#endif
+
 	/*
 	 * Make sure the node alias worked.
 	 */

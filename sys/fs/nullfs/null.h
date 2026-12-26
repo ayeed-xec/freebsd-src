@@ -54,6 +54,10 @@ struct null_node {
 	LIST_ENTRY(null_node)	null_hash;	/* Hash list */
 	struct vnode	        *null_lowervp;	/* VREFed once */
 	struct vnode		*null_vnode;	/* Back pointer */
+#ifdef MAC
+	struct vnode		*null_labelvp;	/* Held owner of the label */
+	struct label		*null_label;	/* Own label while shared */
+#endif
 	u_int			null_flags;
 };
 

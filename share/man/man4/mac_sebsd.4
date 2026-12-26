@@ -1,0 +1,337 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd December 26, 2026
+.Dt MAC_SEBSD 4
+.Os
+.Sh NAME
+.Nm mac_sebsd
+.Nd "SELinux policy module"
+.Sh SYNOPSIS
+To compile the module into the kernel, place the following lines in the
+kernel configuration file:
+.Bd -ragged -offset indent
+.Cd "options MAC"
+.Cd "options MAC_SEBSD"
+.Ed
+.Pp
+Alternately, to load the module at boot time, place the following line in
+the kernel configuration file:
+.Bd -ragged -offset indent
+.Cd "options MAC"
+.Ed
+.Pp
+and in
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+mac_sebsd_load="YES"
+.Ed
+.Sh DESCRIPTION
+The
+.Nm
+policy module loads a binary policy in the format of the SELinux project,
+versions 30 to 33 with multi-level security, and makes the access decisions
+and the label computations of that policy.
+It applies them to the processes of each jail that has the
+.Va mac.sebsd
+parameter; other processes are not checked.
+The module labels objects for all processes, so the processes of a jail
+see the labels of objects that other processes made.
+.Pp
+The module loads only at boot, and it cannot unload.
+Until a policy loads, it allows each access and labels no object.
+An object that exists before the first load gets its label when the module
+first needs it; after the first load the module also labels each vnode in
+use.
+.Ss Policy
+A manager loads the policy with the
+.Dv SEBSDIOC_LOAD
+.Xr ioctl 2
+on
+.Pa /dev/sebsd .
+A manager is root in a jail with
+.Va mac.sebsd
+set to 2, or a process outside each jail that has the
+.Dv PRIV_MAC_SEBSD
+privilege.
+After the first load, a manager in a jail with the parameter also needs the
+.Dq security load_policy
+permission.
+A later load replaces the policy.
+Labels stay valid across loads: a label that the new policy does not accept
+reads as the unlabeled context until a later policy accepts it again.
+The module refuses a policy with booleans, conditional rules,
+validate-transition rules or InfiniBand contexts.
+.Ss Modes
+In permissive mode, the default, the module computes each decision, writes
+each denial, and refuses nothing.
+In enforcing mode it refuses a denied access, usually with
+.Er EACCES .
+A permissive domain of the policy is permissive in both modes.
+The policy and the mode are global: a jail with
+.Va mac.sebsd
+set to 2 controls them for each jail with the parameter.
+.Ss Labels
+A label is a context
+.Sm off
+.Ar user : role : type : range
+.Sm on ,
+for example
+.Ql u:object_r:system_file:s0 .
+The
+.Xr mac 3
+label element is
+.Dq sebsd .
+Because
+.Xr mac 3
+separates label elements with
+.Ql \&, ,
+the element writes each
+.Ql \&,
+of a category list as
+.Ql + ,
+for example
+.Ql sebsd/u:r:untrusted_app:s0:c512+c768 .
+.Pp
+Processes, files, devfs entries, sockets, socket peers, pipes and POSIX
+shared memory objects have labels.
+The module stores the label of a file in the system extended attribute
+.Dq sebsd
+on a multilabel file system, and changes it only through a relabel, for
+example with
+.Xr setfmac 8 .
+A raw write or removal of that attribute fails with
+.Er EPERM
+for each caller.
+On a single-label file system each file has the label of the file system,
+which the
+.Dq fs_use
+and
+.Dq genfscon
+rules of the policy give.
+A mount keeps the label that the first loaded policy gives it.
+.Pp
+A process with the append permission on a file, but not the write permission,
+cannot truncate the file or make holes in it.
+It also needs the write permission to remove
+.Dv O_APPEND
+from its descriptor with
+.Xr fcntl 2 .
+.Pp
+.Xr mprotect 2
+checks the new access of each mapping that gains write or execute access:
+.Bl -bullet -compact
+.It
+.Dq write
+on the file or the shared memory object, for write access to a shared
+mapping;
+.It
+.Dq execute
+on the file or the shared memory object, for execute access;
+.It
+also
+.Dq execmod
+on it, for execute access to a private mapping that can have changed pages;
+.It
+.Dq process execmem ,
+for a private mapping that is writable and executable, and for execute
+access to other memory;
+.It
+also
+.Dq process execheap
+or
+.Dq process execstack
+if that memory is the heap or a stack.
+.El
+.Pp
+The module does not know the file of a mapping in these cases, and only
+.Dq process execmem
+applies to execute access:
+a private mapping that
+.Xr mlock 2
+wired before its first change and that then got write access, the copy that a
+child of
+.Xr fork 2
+gets of a wired and writable private mapping, and a
+.Xr tmpfs 4
+file whose vnode the system recycled, for example a file with no name and no
+open descriptor.
+.Pp
+.Xr mmap 2
+also needs
+.Dq process execmem
+to map executable memory that is not a file or a shared memory object.
+.Pp
+The module does not check these ways to get executable or changed memory:
+the segments and the stack that
+.Xr execve 2
+makes, the stack that
+.Xr setrlimit 2
+makes larger, the heap of a 32-bit process that
+.Xr brk 2
+makes larger if the
+.Va kern.elf32.read_exec
+sysctl is set, and a write to the
+.Pa mem
+file of the process in
+.Xr procfs 4 .
+A policy limits the last one with the label of the file.
+.Pp
+The module keeps each context that labels an object for the life of the
+system.
+A process in a jail with the parameter can ask for a context that no object
+has yet only if the policy lets it use that context: for its own label,
+.Dq process setcurrent
+and
+.Dq process dyntransition ;
+for a file label,
+.Dq relabelto
+in a file class;
+for the exec, fscreate and sockcreate attributes,
+.Dq process transition ,
+.Dq create
+in a file class and
+.Dq create
+in a socket class.
+In permissive mode these checks refuse nothing.
+A process outside each jail needs the
+.Dv PRIV_MAC_SEBSD
+privilege to set a process label and the
+.Dv PRIV_VFS_EXTATTR_SYSTEM
+privilege to set a file label.
+.Ss Jails
+Only a process outside each jail that has the
+.Dv PRIV_MAC_SEBSD
+privilege can set the parameter.
+A child of a jail with the parameter has the same value, and the value of a
+jail with children cannot change.
+The processes of a removed jail stay in the scope until the jail is freed.
+The module keeps at most 64 jails with the parameter, also removed jails
+that are not freed yet.
+.Sh SYSCTL VARIABLES
+.Bl -tag -width indent
+.It Va security.mac.sebsd.enforce
+0 for permissive mode, 1 for enforcing mode.
+A write needs a manager.
+The loader tunable of the same name sets the mode at boot.
+.It Va security.mac.sebsd.enabled
+1 if the caller is in a jail with the parameter.
+.It Va security.mac.sebsd.loaded
+1 after the first policy load.
+.It Va security.mac.sebsd.mls
+1 after the first policy load.
+.It Va security.mac.sebsd.deny_unknown
+1 if the policy denies permissions that it does not define.
+.It Va security.mac.sebsd.reject_unknown
+1 if the policy refuses to load without each kernel class.
+.It Va security.mac.sebsd.policyvers
+The newest policy version that the module reads.
+.It Va security.mac.sebsd.audit_dropped
+The number of audit records lost because the queue was full.
+.It Va security.mac.sebsd.sids
+The number of contexts that the module keeps in addition to the initial
+contexts of the policy.
+.El
+.Sh JAIL PARAMETERS
+.Bl -tag -width indent
+.It Va mac.sebsd
+0: the processes of the jail are not checked.
+1: they are checked.
+2: they are checked, and root in the jail is a manager.
+.El
+.Sh FILES
+.Bl -tag -width ".Pa /dev/sebsd" -compact
+.It Pa /dev/sebsd
+The status page, in the layout of the SELinux status page, for
+.Xr mmap 2
+with
+.Dv PROT_READ ,
+and the policy load.
+The device opens only for reading.
+.El
+.Sh ERRORS
+In enforcing mode a denied access fails with
+.Er EACCES ,
+and a denied privilege or a denied trace at an exec fails with
+.Er EPERM .
+The commands of
+.Fn mac_syscall
+give
+.Er ENOENT
+before the first load and
+.Er EPERM
+to a process outside the scope that is not a manager.
+The commands
+.Dv SEBSD_GETATTR
+and
+.Dv SEBSD_SETATTR
+give
+.Er EPERM
+to each process outside the scope.
+A jail create or update gives
+.Er EPERM
+for a parameter that a process may not set, and
+.Er ENOSPC
+for a 65th jail with the parameter.
+A new context gives
+.Er ENOMEM
+when the module keeps 1048576 contexts or 16 megabytes of context text.
+A policy load gives
+.Er EFBIG
+for a policy larger than 16 megabytes and
+.Er EINVAL
+for a policy that fails a check; the reason goes to the kernel log.
+.Sh SEE ALSO
+.Xr mac 3 ,
+.Xr genetlink 4 ,
+.Xr mac 4 ,
+.Xr mac_mls 4 ,
+.Xr netlink 4 ,
+.Xr jail 8 ,
+.Xr setfmac 8 ,
+.Xr mac 9
+.Sh STANDARDS
+The module reads the binary policy format of the SELinux project and gives
+the same decisions for the classes that it checks.
+Denials go to the kernel log and to the
+.Xr genetlink 4
+family
+.Dq sebsd ,
+group
+.Dq avc ,
+for a reader with the
+.Dv PRIV_AUDIT_GETAUDIT
+privilege.
+.Sh HISTORY
+The
+.Nm
+module first appeared in
+.Fx 16.0 .
+It is a new implementation under the BSD license.
+The TrustedBSD SEBSD module of 2003 to 2006 was a different code base;
+this module shares no code with it.
+.Sh AUTHORS
+.An Ayeed Shaikh Aq Mt Ayeed.AI10@race.reva.edu.in

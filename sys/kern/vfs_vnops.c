@@ -1932,7 +1932,8 @@ retry:
 		goto out;
 	}
 #ifdef MAC
-	error = mac_vnode_check_write(active_cred, fp->f_cred, vp);
+	/* An open for append does not cover a truncation. */
+	error = mac_vnode_check_write(active_cred, NOCRED, vp);
 	if (error)
 		goto out;
 #endif
@@ -4342,8 +4343,9 @@ vn_fspacectl(struct file *fp, int cmd, off_t *offset, off_t *length, int flags,
 
 	switch (cmd) {
 	case SPACECTL_DEALLOC:
+		/* As a truncation, an open for append does not cover it. */
 		error = vn_deallocate_impl(vp, offset, length, flags, ioflag,
-		    active_cred, active_cred, fp->f_cred);
+		    active_cred, active_cred, NOCRED);
 		break;
 	default:
 		panic("vn_fspacectl: unknown cmd %d", cmd);

@@ -325,6 +325,7 @@ int	shm_access(struct shmfd *shmfd, struct ucred *ucred, int flags);
 struct shmfd *shm_alloc(struct ucred *ucred, mode_t mode, bool largepage);
 struct shmfd *shm_hold(struct shmfd *shmfd);
 void	shm_drop(struct shmfd *shmfd);
+struct shmfd *shm_from_object(struct vm_object *obj);
 int	shm_dotruncate(struct shmfd *shmfd, off_t length);
 bool	shm_largepage(struct shmfd *shmfd);
 void	shm_remove_prison(struct prison *pr);

@@ -154,6 +154,7 @@
  */
 #define	PRIV_MAC_PARTITION	140	/* Privilege in mac_partition policy. */
 #define	PRIV_MAC_PRIVS		141	/* Privilege in the mac_privs policy. */
+#define	PRIV_MAC_SEBSD		142	/* Manage the mac_sebsd policy. */
 
 /*
  * Process-related privileges.

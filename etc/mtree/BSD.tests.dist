@@ -890,9 +890,13 @@
         mac
             bsdextended
             ..
+            framework
+            ..
             ipacl
             ..
             portacl
+            ..
+            sebsd
             ..
         ..
         mqueue

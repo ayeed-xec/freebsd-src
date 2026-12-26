@@ -242,6 +242,7 @@ SUBDIR=	\
 	${_mac_pimd} \
 	${_mac_portacl} \
 	${_mac_priority} \
+	${_mac_sebsd} \
 	${_mac_seeotheruids} \
 	${_mac_stub} \
 	${_mac_test} \
@@ -620,6 +621,7 @@ _mac_partition=	mac_partition
 _mac_pimd=	mac_pimd
 _mac_portacl=	mac_portacl
 _mac_priority=	mac_priority
+_mac_sebsd=	mac_sebsd
 _mac_seeotheruids= mac_seeotheruids
 _mac_stub=	mac_stub
 _mac_test=	mac_test

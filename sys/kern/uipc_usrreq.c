@@ -2201,6 +2201,16 @@ uipc_sosend_dgram(struct socket *so, struct sockaddr *addr, struct uio *uio,
 			goto out3;
 		}
 	}
+#ifdef MAC
+	error = mac_socket_check_sendto(td->td_ucred, so, unp2->unp_socket);
+	if (error != 0) {
+		if (addr != NULL)
+			unp_disconnect(unp, unp2);
+		else
+			unp_pcb_unlock_pair(unp, unp2);
+		goto out3;
+	}
+#endif
 
 	if (unp2->unp_flags & UNP_WANTCRED_MASK)
 		unp_addsockcred(td, &cmc, unp2->unp_flags);
@@ -3116,10 +3126,17 @@ unp_connectat(int fd, struct socket *so, struct sockaddr *nam,
 		goto bad2;
 	}
 	if (connreq) {
-		if (SOLISTENING(so2))
+		if (SOLISTENING(so2)) {
+#ifdef MAC
+			error = mac_socket_check_connectto(td->td_ucred, so,
+			    so2);
+			if (error != 0)
+				goto bad2;
+#endif
 			so2 = solisten_clone(so2);
-		else
+		} else {
 			so2 = NULL;
+		}
 		if (so2 == NULL) {
 			error = ECONNREFUSED;
 			goto bad2;
@@ -3153,6 +3170,15 @@ unp_connectat(int fd, struct socket *so, struct sockaddr *nam,
 		mac_socketpeer_set_from_socket(so2, so);
 #endif
 	} else {
+#ifdef MAC
+		/* A send with an address makes its one check in the caller. */
+		if (!return_locked) {
+			error = mac_socket_check_connectto(td->td_ucred, so,
+			    so2);
+			if (error != 0)
+				goto bad2;
+		}
+#endif
 		unp_pcb_lock_pair(unp, unp2);
 	}
 	KASSERT(unp2 != NULL && so2 != NULL && unp2->unp_socket == so2 &&

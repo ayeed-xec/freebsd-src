@@ -70,6 +70,8 @@
 #include <fs/tmpfs/tmpfs_fifoops.h>
 #include <fs/tmpfs/tmpfs_vnops.h>
 
+#include <security/mac/mac_framework.h>
+
 SYSCTL_NODE(_vfs, OID_AUTO, tmpfs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
     "tmpfs file system");
 
@@ -757,6 +759,8 @@ tmpfs_free_node_locked(struct tmpfs_mount *tmp, struct tmpfs_node *node,
 
 	while ((ea = LIST_FIRST(&node->tn_extattrs)) != NULL) {
 		LIST_REMOVE(ea, ea_extattrs);
+		tmp->tm_ea_memory_inuse -= sizeof(struct tmpfs_extattr) +
+		    ea->ea_namelen + ea->ea_size;
 		tmpfs_extattr_free(ea);
 	}
 
@@ -1090,8 +1094,20 @@ loop:
 		VN_LOCK_ASHARE(vp);
 
 	error = insmntque1(vp, mp);
+#ifdef MAC
+	/*
+	 * Device nodes keep no extended attributes, so they take the mount
+	 * label, as on UFS.
+	 */
+	if (error == 0 && (mp->mnt_flag & MNT_MULTILABEL) != 0) {
+		if (VN_ISDEV(vp))
+			mac_vnode_associate_singlelabel(mp, vp);
+		else
+			error = mac_vnode_associate_extattr(mp, vp);
+	}
+#endif
 	if (error != 0) {
-		/* Need to clear v_object for insmntque failure. */
+		/* Need to clear v_object for an insmntque or label failure. */
 		tmpfs_destroy_vobject(vp, vp->v_object);
 		vp->v_object = NULL;
 		vp->v_data = NULL;
@@ -1218,6 +1234,30 @@ tmpfs_alloc_file(struct vnode *dvp, struct vnode **vpp, struct vattr *vap,
 		tmpfs_free_node(tmp, node);
 		return (error);
 	}
+#ifdef MAC
+	if ((dvp->v_mount->mnt_flag & MNT_MULTILABEL) != 0 &&
+	    !VN_ISDEV(*vpp)) {
+		error = mac_vnode_create_extattr(cnp->cn_cred, dvp->v_mount,
+		    dvp, *vpp, cnp);
+		if (error != 0) {
+			/* Undo the links; reclaim frees the node. */
+			tmpfs_free_dirent(tmp, de);
+			if (vap->va_type == VDIR) {
+				TMPFS_NODE_LOCK(node);
+				node->tn_links--;
+				node->tn_dir.tn_parent = NULL;
+				TMPFS_NODE_UNLOCK(node);
+				TMPFS_NODE_LOCK(dnode);
+				dnode->tn_links--;
+				TMPFS_NODE_UNLOCK(dnode);
+			}
+			vgone(*vpp);
+			vput(*vpp);
+			*vpp = NULL;
+			return (error);
+		}
+	}
+#endif
 
 	/* Now that all required items are allocated, we can proceed to
 	 * insert the new node into the directory, an operation that

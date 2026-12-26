@@ -190,6 +190,9 @@ null_nodeget(struct mount *mp, struct vnode *lowervp, struct vnode **vpp)
 {
 	struct null_node *xp;
 	struct vnode *vp;
+#ifdef MAC
+	struct vnode *lvp;
+#endif
 	int error;
 
 	ASSERT_VOP_LOCKED(lowervp, "lowervp");
@@ -225,6 +228,9 @@ null_nodeget(struct mount *mp, struct vnode *lowervp, struct vnode **vpp)
 	rw_wlock(&null_hash_lock);
 	xp->null_vnode = vp;
 	xp->null_lowervp = lowervp;
+#ifdef MAC
+	xp->null_labelvp = NULL;
+#endif
 	xp->null_flags = 0;
 	vp->v_type = lowervp->v_type;
 	vp->v_data = xp;
@@ -263,6 +269,24 @@ null_nodeget(struct mount *mp, struct vnode *lowervp, struct vnode **vpp)
 		return (error);
 	}
 
+#ifdef MAC
+	/*
+	 * Over a multilabel file system the vnode uses the label of the lower
+	 * vnode, so a relabel through each path shows at once.  The vnode
+	 * that owns that label stays held until null_reclaim() gives this
+	 * vnode its own label back.
+	 */
+	if ((mp->mnt_flag & MNT_MULTILABEL) != 0) {
+		lvp = lowervp;
+		if (null_is_nullfs_vnode(lvp) && VTONULL(lvp)->null_labelvp !=
+		    NULL)
+			lvp = VTONULL(lvp)->null_labelvp;
+		vhold(lvp);
+		xp->null_labelvp = lvp;
+		xp->null_label = vp->v_label;
+		vp->v_label = lvp->v_label;
+	}
+#endif
 	null_hashins(mp, xp);
 	vn_set_state(vp, VSTATE_CONSTRUCTED);
 	rw_wunlock(&null_hash_lock);

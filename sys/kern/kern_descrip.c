@@ -79,6 +79,7 @@
 #include <net/vnet.h>
 
 #include <security/audit/audit.h>
+#include <security/mac/mac_framework.h>
 
 #include <vm/uma.h>
 #include <vm/vm.h>
@@ -565,6 +566,28 @@ open_to_fde_flags(int open_flags, bool sticky_orb)
 	    (sticky_orb ? 0 : 1), open_flags));
 }
 
+/*
+ * A regular file that loses O_APPEND can be overwritten, so this needs the
+ * same access as a write that no descriptor covers.
+ */
+static int
+setfl_check_append(struct file *fp, int flags, struct ucred *cred)
+{
+	struct vnode *vp;
+	int error;
+
+	if (!mac_vnode_check_write_enabled() || (flags & O_APPEND) != 0 ||
+	    (fp->f_flag & (FWRITE | FAPPEND)) != (FWRITE | FAPPEND) ||
+	    fp->f_type != DTYPE_VNODE || fp->f_vnode->v_type != VREG)
+		return (0);
+	vp = fp->f_vnode;
+	if (vn_lock(vp, LK_SHARED) != 0)
+		return (0);
+	error = mac_vnode_check_write(cred, NOCRED, vp);
+	VOP_UNLOCK(vp);
+	return (error);
+}
+
 int
 kern_fcntl(struct thread *td, int fd, int cmd, intptr_t arg)
 {
@@ -658,6 +681,12 @@ kern_fcntl(struct thread *td, int fd, int cmd, intptr_t arg)
 			break;
 		}
 		fsetfl_lock(fp);
+		error = setfl_check_append(fp, arg, td->td_ucred);
+		if (error != 0) {
+			fsetfl_unlock(fp);
+			fdrop(fp, td);
+			break;
+		}
 		do {
 			tmp = flg = fp->f_flag;
 			tmp &= ~FCNTLFLAGS;
