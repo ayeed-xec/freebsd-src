@@ -92,7 +92,7 @@ create_setgid(enum nodetype type, uid_t uid, gid_t gid, const gid_t *groups,
 	if (pid == 0) {
 		if (setgroups(ngroups, groups) != 0 ||
 		    setgid(gid) != 0 ||
-		    setuid(uid) != 0)
+		    seteuid(uid) != 0)
 			_exit(errno);
 		(void)umask(0);
 		switch (type) {
@@ -109,7 +109,9 @@ create_setgid(enum nodetype type, uid_t uid, gid_t gid, const gid_t *groups,
 			break;
 		case NODE_TMPFILE:
 			fd = open("mnt/dir", O_WRONLY | O_TMPFILE, 02755);
-			if (fd < 0 || linkat(fd, "", AT_FDCWD, "mnt/dir/a",
+			/* The link of an empty path needs a privilege. */
+			if (fd < 0 || seteuid(0) != 0 ||
+			    linkat(fd, "", AT_FDCWD, "mnt/dir/a",
 			    AT_EMPTY_PATH) != 0)
 				_exit(errno);
 			(void)close(fd);
