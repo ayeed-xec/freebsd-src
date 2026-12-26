@@ -59,7 +59,6 @@
 #include <err.h>
 #include <errno.h>
 #include <poll.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -197,7 +196,7 @@ do_recv(const char *ifname, int port, int count, int timeout)
 }
 
 static int
-do_send(const char *ifname, const char *addr, int port, bool broadcast)
+do_send(const char *ifname, const char *addr, int port, int opt)
 {
 	struct sockaddr_in sin;
 	int on, s;
@@ -205,11 +204,10 @@ do_send(const char *ifname, const char *addr, int port, bool broadcast)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s < 0)
 		err(1, "socket");
-	if (broadcast) {
+	if (opt != 0) {
 		on = 1;
-		if (setsockopt(s, SOL_SOCKET, SO_BROADCAST, &on,
-		    sizeof(on)) != 0)
-			err(1, "SO_BROADCAST");
+		if (setsockopt(s, SOL_SOCKET, opt, &on, sizeof(on)) != 0)
+			err(1, "option %#x", opt);
 	}
 	bind_dev(s, ifname);
 	sin_init(&sin, addr, port);
@@ -295,6 +293,7 @@ do_ping(const char *ifname, const char *addr)
 static int
 do_listen(const char *ifname, int port, int timeout)
 {
+	char buf[IFNAMSIZ];
 	struct sockaddr_in sin;
 	struct pollfd pfd;
 	socklen_t len;
@@ -317,6 +316,11 @@ do_listen(const char *ifname, int port, int timeout)
 		c = accept(s, (struct sockaddr *)&sin, &len);
 		if (c < 0)
 			err(1, "accept");
+		len = sizeof(buf);
+		if (getsockopt(c, SOL_SOCKET, SO_BINDTODEVICE, buf,
+		    &len) != 0 || strcmp(buf, ifname) != 0)
+			errx(1, "the accepted socket is not bound to %s",
+			    ifname);
 		printf("from %s\n", inet_ntoa(sin.sin_addr));
 		fflush(stdout);
 		close(c);
@@ -333,7 +337,9 @@ main(int argc, char **argv)
 		return (do_recv(argv[2], atoi(argv[3]), atoi(argv[4]),
 		    atoi(argv[5])));
 	if ((argc == 5 || argc == 6) && strcmp(argv[1], "send") == 0)
-		return (do_send(argv[2], argv[3], atoi(argv[4]), argc == 6));
+		return (do_send(argv[2], argv[3], atoi(argv[4]),
+		    argc == 5 ? 0 : strcmp(argv[5], "broadcast") == 0 ?
+		    SO_BROADCAST : SO_DONTROUTE));
 	if (argc == 5 && strcmp(argv[1], "send6") == 0)
 		return (do_send6(argv[2], argv[3], atoi(argv[4])));
 	if (argc == 4 && strcmp(argv[1], "reuse") == 0)

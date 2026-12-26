@@ -126,9 +126,11 @@ output_body()
 	# The route to 198.51.100.0/24 is on X; the bound socket uses Y.
 	atf_check jexec h $H send ${Y}a 198.51.100.2 5555
 	atf_check jexec h $H ping ${Y}a 198.51.100.3
+	atf_check jexec h $H send ${Y}a 198.51.100.4 5555 dontroute
 	atf_check -o match:"198\.51\.100\.2\).*on ${Y}a" \
 	    -o match:"198\.51\.100\.3\).*on ${Y}a" \
-	    -o not-match:"198\.51\.100\.[23]\).*on ${X}a" jexec h arp -an
+	    -o match:"198\.51\.100\.4\).*on ${Y}a" \
+	    -o not-match:"198\.51\.100\.[234]\).*on ${X}a" jexec h arp -an
 }
 output_cleanup()
 {
@@ -226,6 +228,28 @@ onlink_cleanup()
 	vnet_cleanup
 }
 
+atf_test_case gateway6 cleanup
+gateway6_head()
+{
+	atf_set descr "A bound IPv4 socket sends through an IPv6 gateway"
+	atf_set require.user root
+}
+gateway6_body()
+{
+	setup
+	jexec p ifconfig ${Y}b inet 192.0.2.9/32 alias
+	atf_check -o ignore jexec h route add -4 192.0.2.0/24 \
+	    -inet6 2001:db8:2::2
+	start p bp recv - 5556 1 3
+	atf_check jexec h $H send ${Y}a 192.0.2.9 5556
+	wait
+	atf_check -o inline:"ready\nfrom 203.0.113.1\n" cat bp
+}
+gateway6_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_test_case reuse cleanup
 reuse_head()
 {
@@ -272,6 +296,7 @@ atf_init_test_cases()
 	atf_add_test_case broadcast
 	atf_add_test_case output6
 	atf_add_test_case onlink
+	atf_add_test_case gateway6
 	atf_add_test_case reuse
 	atf_add_test_case tcp_listen
 }
