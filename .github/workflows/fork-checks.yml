@@ -1,0 +1,115 @@
+# Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+
+name: Fork checks
+
+# Checks for each pull request to the Android branch: style(9) and the commit
+# messages, then a GENERIC kernel with all modules for amd64 and arm64.
+# The upstream workflows only run for pull requests to main.
+
+on:
+  pull_request:
+    branches: [ android-native-15.1 ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  style:
+    name: Style and commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      # The merge commit of the pull request: its first parent is the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: style(9)
+        run: |
+          # The generated system call files are not in style(9).
+          git diff HEAD^1 HEAD -- '*.c' '*.h' \
+              ':!lib/libsys/_libsys.h' \
+              ':!sys/kern/init_sysent.c' \
+              ':!sys/kern/syscalls.c' \
+              ':!sys/kern/systrace_args.c' \
+              ':!sys/sys/syscall.h' \
+              ':!sys/sys/sysproto.h' \
+              ':!sys/compat/freebsd32/freebsd32_proto.h' \
+              ':!sys/compat/freebsd32/freebsd32_syscall.h' \
+              ':!sys/compat/freebsd32/freebsd32_syscalls.c' \
+              ':!sys/compat/freebsd32/freebsd32_sysent.c' \
+              ':!sys/compat/freebsd32/freebsd32_systrace_args.c' \
+              > "$RUNNER_TEMP/pr.diff"
+          [ -s "$RUNNER_TEMP/pr.diff" ] || exit 0
+          perl tools/build/checkstyle9.pl --terse --strict --patch "$RUNNER_TEMP/pr.diff"
+      - name: Commit messages
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/pulls/${{ github.event.number }}/commits" \
+              --jq '.[] | .sha[0:9] + " " + (.commit.message | gsub("\n"; " "))' \
+              > "$RUNNER_TEMP/messages"
+          test -s "$RUNNER_TEMP/messages"
+          ! grep -iE 'co-authored-by:.*(claude|codex|anthropic|openai)|generated with|claude' \
+              "$RUNNER_TEMP/messages"
+
+  kernel:
+    name: Kernel and modules, ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: amd64
+            target_arch: amd64
+          - target: arm64
+            target_arch: aarch64
+    env:
+      MAKEPY: >-
+        ./tools/build/make.py --cross-bindir=/usr/lib/llvm-18/bin
+        TARGET=${{ matrix.target }} TARGET_ARCH=${{ matrix.target_arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get -yq --no-install-recommends install \
+              bmake libarchive-dev clang-18 lld-18
+          mkdir -p ../build
+          echo "MAKEOBJDIRPREFIX=${PWD%/*}/build" >> "$GITHUB_ENV"
+      - name: Bootstrap bmake
+        run: $MAKEPY -n
+      - name: kernel-toolchain
+        run: $MAKEPY kernel-toolchain -s -j$(nproc) -DWITH_DISK_IMAGE_TOOLS_BOOTSTRAP
+      - name: buildkernel
+        run: $MAKEPY KERNCONF=GENERIC buildkernel -s -j$(nproc)
