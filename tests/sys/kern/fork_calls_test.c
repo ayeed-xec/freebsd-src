@@ -394,7 +394,7 @@ fuzz_child(u_int seed)
 {
 	static const int calls[] = {
 		SYS_syncfs, SYS_thr_sigqueueinfo, SYS_thr_get_name,
-		SYS_mremap, SYS_epoll_ctl, SYS_epoll_pwait2,
+		SYS_mname, SYS_mremap, SYS_epoll_ctl, SYS_epoll_pwait2,
 		SYS_extattr_get_at, SYS_extattr_set_at, SYS_extattr_list_at,
 		SYS_ioprio_get, SYS_ioprio_set, SYS_sched_setattr,
 		SYS_sched_getattr, SYS_pivot_root
