@@ -446,9 +446,8 @@ sebsd_av(uint32_t ssid, uint32_t tsid, enum sebsd_kclass kc,
 	st = sebsd_state_get();
 	pol = st->pol;
 	memset(&avd, 0, sizeof(avd));
-	if (pol->kmap[kc].cls != 0)
-		sebsd_compute_av(pol, sebsd_sid_context(st, ssid),
-		    sebsd_sid_context(st, tsid), pol->kmap[kc].cls, &avd);
+	sebsd_compute_av(pol, sebsd_sid_context(st, ssid),
+	    sebsd_sid_context(st, tsid), pol->kmap[kc].cls, &avd);
 	sebsd_kdecision(pol, kc, &avd, kavd);
 	avc_insert(ssid, tsid, kc, gen, kavd->flags, kavd->allowed,
 	    kavd->auditallow, kavd->auditdeny);

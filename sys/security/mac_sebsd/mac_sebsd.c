@@ -183,9 +183,8 @@ check_new(struct sebsd_state *st, uint32_t ssid,
 	audited = 0;
 	for (k = kc; k <= last; k++) {
 		memset(&avd, 0, sizeof(avd));
-		if (pol->kmap[k].cls != 0)
-			sebsd_compute_av(pol, sebsd_sid_context(st, ssid), t,
-			    pol->kmap[k].cls, &avd);
+		sebsd_compute_av(pol, sebsd_sid_context(st, ssid), t,
+		    pol->kmap[k].cls, &avd);
 		sebsd_kdecision(pol, k, &avd, &kavd);
 		denied = perms & ~kavd.allowed;
 		if (denied == 0 || (kavd.flags & SEBSD_AVD_PERMISSIVE) != 0)
@@ -368,6 +367,35 @@ mount_value(struct mount *mp)
 }
 
 /*
+ * The same value for a caller that holds a mutex, or 0 if nothing set it
+ * yet.  The busy count keeps the lower mount of a nullfs mount.
+ */
+static intptr_t
+mount_value_nosleep(struct mount *mp)
+{
+	intptr_t v;
+
+	if ((v = mac_label_get(mp->mnt_label, sebsd_slot)) != 0 ||
+	    strcmp(mp->mnt_stat.f_fstypename, "nullfs") != 0 ||
+	    vfs_busy(mp, MBF_NOWAIT) != 0)
+		return (v);
+	v = mount_value_nosleep(MOUNTTONULLMOUNT(mp)->nullm_vfs);
+	vfs_unbusy(mp);
+	return (v);
+}
+
+/* A nullfs mount has no lower mount yet; its first use sets the value. */
+static void
+sebsd_mount_create(struct ucred *cred, struct mount *mp,
+    struct label *mplabel)
+{
+
+	if (sebsd_loaded() &&
+	    strcmp(mp->mnt_stat.f_fstypename, "nullfs") != 0)
+		(void)mount_value(mp);
+}
+
+/*
  * The SID in the attribute of a vnode.  noattr is the SID of a vnode with no
  * attribute; nosupp is the SID of a vnode whose file system keeps no
  * attribute on it (a UFS device node), as mac_mls uses the mount label.
@@ -477,9 +505,10 @@ vtype_class(int type)
 }
 
 /*
- * Label each vnode that got no label before the first load.  mac(3)
- * reads a vnode label with no check hook, so the check-time labeling
- * alone could show such a vnode as unlabeled.
+ * After a load, label each mount and each vnode that has no label, and
+ * each vnode whose label the policy before did not accept.  mac(3) reads
+ * a vnode label with no check hook, so the check-time labeling alone could
+ * show such a vnode as unlabeled.
  */
 void
 sebsd_label_vnodes(void)
@@ -493,15 +522,17 @@ sebsd_label_vnodes(void)
 			nmp = TAILQ_NEXT(mp, mnt_list);
 			continue;
 		}
+		(void)mount_value(mp);
 		MNT_VNODE_FOREACH_ALL(vp, mp, mvp) {
 			if (vp->v_type == VNON || vp->v_label == NULL ||
-			    SID(vp->v_label) != 0) {
+			    (SID(vp->v_label) != 0 &&
+			    SID(vp->v_label) != SEBSD_SID_UNLABELED)) {
 				VI_UNLOCK(vp);
 				continue;
 			}
 			vholdl(vp);
 			if (vn_lock(vp, LK_INTERLOCK | LK_EXCLUSIVE) == 0) {
-				(void)vnode_sid(vp, vp->v_label);
+				SID_SET(vp->v_label, vnode_label(vp));
 				VOP_UNLOCK(vp);
 			}
 			vdrop(vp);
@@ -955,7 +986,10 @@ sebsd_vnode_check_exec(struct ucred *cred, struct vnode *vp,
 
 	t = sebsd_td(curthread, true);
 	t->newsid = 0;
-	if (t->exec != 0)
+	/* As the set-id bits, a transition does not apply in this mode. */
+	if ((cred->cr_flags & CRED_FLAG_CAPMODE) != 0)
+		nsid = ssid;
+	else if (t->exec != 0)
 		nsid = t->exec;
 	else if ((error = sebsd_new_sid(ssid, fsid, SEBSD_KC_PROCESS, NULL, 0,
 	    &nsid)) != 0)
@@ -1242,6 +1276,20 @@ sebsd_vnode_check_open(struct ucred *cred, struct vnode *vp,
 	if ((sebsd_polcaps & (1U << SEBSD_CAP_OPEN_PERMS)) != 0)
 		perms |= FP(OPEN);
 	return (vcheck(cred, vp, vplabel, perms));
+}
+
+/*
+ * truncate(2) and other writes with no open file.  The open check covers
+ * the writes through a descriptor.
+ */
+static int
+sebsd_vnode_check_write(struct ucred *active_cred, struct ucred *file_cred,
+    struct vnode *vp, struct label *vplabel)
+{
+
+	if (file_cred != NOCRED)
+		return (0);
+	return (vcheck(active_cred, vp, vplabel, FP(WRITE)));
 }
 
 static int
@@ -1551,11 +1599,14 @@ static int
 sebsd_mount_check_stat(struct ucred *cred, struct mount *mp,
     struct label *mplabel)
 {
+	intptr_t v;
 
 	if (!subject(cred))
 		return (0);
-	return (check(sebsd_cred_sid(cred), VAL_SID(mount_value(mp)),
-	    SEBSD_KC_FILESYSTEM, SEBSD_KPERM(SEBSD_FS_GETATTR)));
+	v = mount_value_nosleep(mp);
+	return (check(sebsd_cred_sid(cred), v != 0 ? VAL_SID(v) :
+	    SEBSD_SID_UNLABELED, SEBSD_KC_FILESYSTEM,
+	    SEBSD_KPERM(SEBSD_FS_GETATTR)));
 }
 
 /* Sockets. */
@@ -1855,26 +1906,31 @@ sebsd_pipe_check_ioctl(struct ucred *cred, struct pipepair *pp,
 
 /* POSIX shared memory: a file on the tmpfs file system label. */
 
-static void
-sebsd_posixshm_create(struct ucred *cred, struct shmfd *shmfd,
-    struct label *shmlabel)
+static uint32_t
+new_shm_sid(struct ucred *cred)
 {
 	struct sebsd_state *st;
 	uint32_t sid;
 	intptr_t v;
 
-	if (!sebsd_loaded())
-		return;
-	sid = SEBSD_SID_FILE;
-	if (subject(cred)) {
-		st = sebsd_state_get();
-		v = fs_value(st, "tmpfs");
-		sebsd_state_put(st);
-		if (sebsd_new_sid(sebsd_cred_sid(cred), VAL_SID(v),
-		    SEBSD_KC_FILE, NULL, 0, &sid) != 0)
-			sid = SEBSD_SID_FILE;
-	}
-	SID_SET(shmlabel, sid);
+	if (!subject(cred))
+		return (SEBSD_SID_FILE);
+	st = sebsd_state_get();
+	v = fs_value(st, "tmpfs");
+	sebsd_state_put(st);
+	if (sebsd_new_sid(sebsd_cred_sid(cred), VAL_SID(v), SEBSD_KC_FILE,
+	    NULL, 0, &sid) != 0)
+		sid = SEBSD_SID_FILE;
+	return (sid);
+}
+
+static void
+sebsd_posixshm_create(struct ucred *cred, struct shmfd *shmfd,
+    struct label *shmlabel)
+{
+
+	if (sebsd_loaded())
+		SID_SET(shmlabel, new_shm_sid(cred));
 }
 
 static int
@@ -1887,6 +1943,16 @@ shmcheck(struct ucred *cred, struct label *shmlabel, uint32_t perms)
 	if ((sid = SID(shmlabel)) == 0)
 		sid = SEBSD_SID_FILE;
 	return (check(sebsd_cred_sid(cred), sid, SEBSD_KC_FILE, perms));
+}
+
+static int
+sebsd_posixshm_check_create(struct ucred *cred, const char *path)
+{
+
+	if (!subject(cred))
+		return (0);
+	return (check(sebsd_cred_sid(cred), new_shm_sid(cred), SEBSD_KC_FILE,
+	    FP(CREATE)));
 }
 
 static int
@@ -2000,6 +2066,7 @@ static struct mac_policy_ops sebsd_ops = {
 	.mpo_devfs_vnode_associate = sebsd_devfs_vnode_associate,
 
 	.mpo_mount_check_stat = sebsd_mount_check_stat,
+	.mpo_mount_create = sebsd_mount_create,
 	.mpo_mount_init_label = sebsd_init_label,
 
 	.mpo_pipe_check_ioctl = sebsd_pipe_check_ioctl,
@@ -2011,6 +2078,7 @@ static struct mac_policy_ops sebsd_ops = {
 	.mpo_pipe_externalize_label = sebsd_cred_externalize_label,
 	.mpo_pipe_init_label = sebsd_init_label,
 
+	.mpo_posixshm_check_create = sebsd_posixshm_check_create,
 	.mpo_posixshm_check_mmap = sebsd_posixshm_check_mmap,
 	.mpo_posixshm_check_open = sebsd_posixshm_check_open,
 	.mpo_posixshm_check_read = sebsd_posixshm_check_read,
@@ -2075,6 +2143,7 @@ static struct mac_policy_ops sebsd_ops = {
 	.mpo_vnode_check_setutimes = sebsd_vnode_check_setutimes,
 	.mpo_vnode_check_stat = sebsd_vnode_check_stat,
 	.mpo_vnode_check_unlink = sebsd_vnode_check_unlink,
+	.mpo_vnode_check_write = sebsd_vnode_check_write,
 	.mpo_vnode_copy_label = sebsd_copy_label,
 	.mpo_vnode_create_extattr = sebsd_vnode_create_extattr,
 	.mpo_vnode_execve_transition = sebsd_vnode_execve_transition,

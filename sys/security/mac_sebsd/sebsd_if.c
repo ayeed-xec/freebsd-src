@@ -327,7 +327,6 @@ policy_load(struct thread *td, const struct sebsd_load *sl)
 	const char *why;
 	void *buf;
 	int error;
-	bool first;
 
 	if ((error = manager_check(td->td_ucred, SEBSD_S_LOAD_POLICY)) != 0)
 		return (error);
@@ -337,7 +336,6 @@ policy_load(struct thread *td, const struct sebsd_load *sl)
 	error = copyin((const void *)(uintptr_t)sl->sl_data, buf, sl->sl_len);
 	if (error == 0) {
 		sx_xlock(&sebsd_mgmt_lock);
-		first = !sebsd_loaded();
 		why = NULL;
 		error = sebsd_load(buf, sl->sl_len, &why);
 		if (error == 0) {
@@ -347,7 +345,7 @@ policy_load(struct thread *td, const struct sebsd_load *sl)
 		sx_xunlock(&sebsd_mgmt_lock);
 		if (error != 0 && why != NULL)
 			log(LOG_WARNING, "sebsd: policy refused: %s\n", why);
-		if (error == 0 && first)
+		if (error == 0)
 			sebsd_label_vnodes();
 	}
 	free(buf, M_SEBSD);

@@ -721,7 +721,7 @@ parse_commons(struct sebsd_policy *pol, struct cursor *c,
 	if ((error = cur_u32(c, &primary)) != 0 ||
 	    (error = cur_count(c, 16, &n)) != 0)
 		return (error);
-	if (primary > n)
+	if (primary > n || n > UINT16_MAX)
 		return (fail(c, "bad primary count"));
 	common = alloc_array(pol, n, sizeof(*common));
 	names_init(pol, names, n);
@@ -1101,6 +1101,7 @@ parse_mls_symbols(struct sebsd_policy *pol, struct cursor *c)
 
 /* Access vector rules. */
 
+/* The table of a rule, or NULL for an extended permission rule. */
 static struct sebsd_avtab *
 avtab_of(struct sebsd_policy *pol, uint16_t kind)
 {
@@ -1111,7 +1112,7 @@ avtab_of(struct sebsd_policy *pol, uint16_t kind)
 	if ((kind & (SEBSD_AV_TRANSITION | SEBSD_AV_MEMBER |
 	    SEBSD_AV_CHANGE)) != 0)
 		return (&pol->tt);
-	return (&pol->xp);
+	return (NULL);
 }
 
 const struct sebsd_avrule *
@@ -1175,8 +1176,7 @@ parse_avtab(struct sebsd_policy *pol, struct cursor *c)
 	const uint8_t *p, *save;
 	struct sebsd_avrule *r;
 	struct sebsd_avtab *tab;
-	struct sebsd_xperms *xp;
-	uint32_t n, i, j, lo, hi;
+	uint32_t n, i;
 	uint16_t src, tgt, cls, kind;
 	size_t left;
 	int error;
@@ -1199,18 +1199,18 @@ parse_avtab(struct sebsd_policy *pol, struct cursor *c)
 		    tgt > pol->ntype || cls > pol->nclass)
 			return (fail(c, "bad access vector rule key"));
 		tab = avtab_of(pol, kind);
-		tab->n++;
-		if (tab == &pol->xp)
-			error = cur_bytes(c, 2 + 32, &p);
-		else
+		if (tab != NULL) {
+			tab->n++;
 			error = cur_bytes(c, 4, &p);
+		} else if ((error = cur_bytes(c, 2 + 32, &p)) == 0 &&
+		    (p[0] < SEBSD_XP_IOCTLFUNC || p[0] > SEBSD_XP_NLMSG))
+			error = fail(c, "bad extended permission");
 		if (error != 0)
 			return (error);
 	}
 	pol->av.rule = alloc_array(pol, pol->av.n, sizeof(struct sebsd_avrule));
 	pol->tt.rule = alloc_array(pol, pol->tt.n, sizeof(struct sebsd_avrule));
-	pol->xp.rule = alloc_array(pol, pol->xp.n, sizeof(struct sebsd_avrule));
-	pol->av.n = pol->tt.n = pol->xp.n = 0;
+	pol->av.n = pol->tt.n = 0;
 	c->p = save;
 	c->left = left;
 	for (i = 0; i < n; i++) {
@@ -1219,38 +1219,23 @@ parse_avtab(struct sebsd_policy *pol, struct cursor *c)
 		(void)cur_u16(c, &cls);
 		(void)cur_u16(c, &kind);
 		kind &= ~SEBSD_AV_ENABLED;
-		tab = avtab_of(pol, kind);
+		if ((tab = avtab_of(pol, kind)) == NULL) {
+			(void)cur_bytes(c, 2 + 32, &p);
+			continue;
+		}
 		r = &tab->rule[tab->n++];
 		r->src = src;
 		r->tgt = tgt;
 		r->cls = cls;
 		r->kind = kind;
-		if (tab == &pol->xp) {
-			xp = sebsd_policy_alloc(pol, sizeof(*xp));
-			(void)cur_bytes(c, 2, &p);
-			xp->kind = p[0];
-			xp->driver = p[1];
-			if (xp->kind < SEBSD_XP_IOCTLFUNC ||
-			    xp->kind > SEBSD_XP_NLMSG)
-				return (fail(c, "bad extended permission"));
-			for (j = 0; j < 4; j++) {
-				(void)cur_u32(c, &lo);
-				(void)cur_u32(c, &hi);
-				xp->map[j] = (uint64_t)hi << 32 | lo;
-			}
-			r->u.xp = xp;
-		} else {
-			(void)cur_u32(c, &r->u.av);
-			if (tab == &pol->tt && (r->u.type == 0 ||
-			    r->u.type > pol->ntype ||
-			    pol->type[r->u.type - 1].attr))
-				return (fail(c, "bad type rule"));
-		}
+		(void)cur_u32(c, &r->u.av);
+		if (tab == &pol->tt && (r->u.type == 0 ||
+		    r->u.type > pol->ntype || pol->type[r->u.type - 1].attr))
+			return (fail(c, "bad type rule"));
 	}
-	if ((error = avtab_index(pol, &pol->av, c)) != 0 ||
-	    (error = avtab_index(pol, &pol->tt, c)) != 0)
+	if ((error = avtab_index(pol, &pol->av, c)) != 0)
 		return (error);
-	return (avtab_index(pol, &pol->xp, c));
+	return (avtab_index(pol, &pol->tt, c));
 }
 
 /* Role and range transitions, role allow rules. */
@@ -1496,6 +1481,8 @@ parse_ocontexts(struct sebsd_policy *pol, struct cursor *c, uint32_t nocon)
 		if ((error = cur_count(c, 8, &n)) != 0)
 			return (error);
 		if (list == 5) {
+			if (n > SEBSD_FSTYPE_MAX)
+				return (fail(c, "too many fs_use rules"));
 			pol->nfsuse = n;
 			pol->fsuse = alloc_array(pol, n, sizeof(*pol->fsuse));
 		}
@@ -1578,6 +1565,8 @@ parse_genfs(struct sebsd_policy *pol, struct cursor *c)
 
 	if ((error = cur_count(c, 8, &n)) != 0)
 		return (error);
+	if (n > SEBSD_FSTYPE_MAX)
+		return (fail(c, "too many genfscon types"));
 	pol->ngenfs = n;
 	pol->genfs = alloc_array(pol, n, sizeof(*pol->genfs));
 	for (i = 0; i < n; i++) {

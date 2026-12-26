@@ -1032,6 +1032,133 @@ ATF_TC_CLEANUP(signal, tc)
 	cleanup_mounts();
 }
 
+/* The first use of a new mount is getfsstat(2). */
+static int
+getfsstat_child(void *arg __unused)
+{
+	struct statfs sfs[64];
+	int i, n;
+
+	if ((n = getfsstat(NULL, 0, MNT_NOWAIT)) <= 0)
+		return (1);
+	if ((n = getfsstat(sfs, sizeof(sfs), MNT_NOWAIT)) <= 0)
+		return (2);
+	for (i = 0; i < n; i++)
+		if (strstr(sfs[i].f_mntonname, "/" MNT2) != NULL)
+			return (0);
+	return (3);
+}
+
+ATF_TC_WITH_CLEANUP(mount_list);
+ATF_TC_HEAD(mount_list, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(mount_list, tc)
+{
+	int jid;
+
+	require_module();
+	load_policy(tc);
+	jid = jail_setv(JAIL_CREATE, "name", "sebsd_test", "path", "/",
+	    "persist", "true", "enforce_statfs", "0", "mac.sebsd", "1", NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE(mkdir(MNT2, 0755) == 0);
+	ATF_REQUIRE_EQ(0, system("mount -t nullfs " MNT " " MNT2));
+	ATF_CHECK_EQ(0, in_jail(jid, false, getfsstat_child, NULL));
+	jail_remove(jid);
+}
+ATF_TC_CLEANUP(mount_list, tc)
+{
+
+	cleanup_mounts();
+}
+
+/* truncate(2) opens no file, but it needs write as an open does. */
+static int
+truncate_child(void *arg __unused)
+{
+
+	if (open(MNT "/f", O_WRONLY) >= 0 || errno != EACCES)
+		return (1);
+	if (truncate(MNT "/f", 0) == 0 || errno != EACCES)
+		return (2);
+	return (0);
+}
+
+ATF_TC_WITH_CLEANUP(truncate);
+ATF_TC_HEAD(truncate, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(truncate, tc)
+{
+	int jid;
+
+	require_module();
+	load_policy(tc);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE_EQ(0, system("echo x > " MNT "/f"));
+	ATF_REQUIRE_EQ(0, set_label(MNT "/f", CTX("test_kill_target_t")));
+	jid = make_jail("1");
+	ATF_CHECK_EQ(0, in_jail(jid, true, truncate_child, NULL));
+	jail_remove(jid);
+}
+ATF_TC_CLEANUP(truncate, tc)
+{
+
+	cleanup_mounts();
+}
+
+/*
+ * A file whose label the policy does not accept is unlabeled until a policy
+ * that accepts it loads.
+ */
+ATF_TC_WITH_CLEANUP(reload_label);
+ATF_TC_HEAD(reload_label, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(reload_label, tc)
+{
+	static const char name[] = "test_different_valid_t";
+	char path[PATH_MAX];
+	size_t len;
+	char *buf, *p;
+	int n;
+
+	require_module();
+	load_policy(tc);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE_EQ(0, system("echo x > " MNT "/f"));
+	ATF_REQUIRE_EQ(0, set_label(MNT "/f", CTX("test_different_valid_t")));
+	ATF_REQUIRE(sysctlbyname("debug.try_reclaim_vnode", NULL, NULL,
+	    MNT "/f", sizeof(MNT "/f")) == 0);
+
+	/* The same policy with another name for the type. */
+	snprintf(path, sizeof(path), "%s/%s",
+	    atf_tc_get_config_var(tc, "srcdir"), POLICY);
+	buf = read_file(path, &len);
+	for (n = 0; (p = memmem(buf, len, name, strlen(name))) != NULL; n++)
+		*p = 'T';
+	ATF_REQUIRE(n > 0);
+	ATF_REQUIRE_EQ(0, load(buf, len));
+	free(buf);
+	ATF_CHECK_STREQ("sebsd/" CTX("unlabeled_t"), label_of(MNT "/f", -1));
+	load_policy(tc);
+	ATF_CHECK_STREQ("sebsd/" CTX("test_different_valid_t"),
+	    label_of(MNT "/f", -1));
+}
+ATF_TC_CLEANUP(reload_label, tc)
+{
+
+	cleanup_mounts();
+}
+
 static int
 create_child(void *arg __unused)
 {
@@ -1976,7 +2103,11 @@ fexec_capmode(void *arg)
 	return (100 + errno);
 }
 
-/* Capability mode keeps the rule of the kernel: no transition. */
+/*
+ * Capability mode keeps the rule of the kernel: no transition.  The program
+ * then runs in the old domain, if the policy lets that domain execute it
+ * without a transition.
+ */
 ATF_TC_WITH_CLEANUP(exec_policy_capmode);
 ATF_TC_HEAD(exec_policy_capmode, tc)
 {
@@ -1993,8 +2124,10 @@ ATF_TC_BODY(exec_policy_capmode, tc)
 	jid = make_jail("1");
 	v = in_domain(jid, NULL, true, open_prog, fexec_capmode, &e);
 	jail_remove(jid);
-	ATF_CHECK(v < 100);
-	ATF_CHECK_EQ(0, v & (SETUGID | SETEUID));
+	if (v != 100 + EACCES) {
+		ATF_CHECK(v < 100);
+		ATF_CHECK_EQ(0, v & (SETUGID | SETEUID));
+	}
 }
 ATF_TC_CLEANUP(exec_policy_capmode, tc)
 {
@@ -2016,7 +2149,7 @@ enum {
 	OP_CHMOD, OP_CHOWN, OP_UTIMES, OP_CHFLAGS, OP_GETEXTATTR,
 	OP_SETEXTATTR, OP_LISTEXTATTR, OP_MMAP, OP_READDIR, OP_CREATE,
 	OP_MKDIR, OP_UNLINK, OP_RMDIR, OP_RENAME, OP_LINK, OP_SYMLINK,
-	OP_STATFS, OP_CHDIR, OP_NUM
+	OP_STATFS, OP_TRUNCATE, OP_CHDIR, OP_NUM
 };
 
 struct hook_arg {
@@ -2106,6 +2239,8 @@ hook_op(struct hook_arg *h, int op)
 		return (symlink("f", TREE "/sl"));
 	case OP_STATFS:
 		return (statfs(MNT, &sfs));
+	case OP_TRUNCATE:
+		return (truncate(TREE "/f", 0));
 	default:
 		return (chdir(TREE "/d"));
 	}
@@ -2407,7 +2542,7 @@ ATF_TC_BODY(load_errors, tc)
 	uint32_t loads;
 	uint8_t *buf, *big;
 	pid_t pid;
-	int fd, jid, status;
+	int bad, error, fd, jid, status;
 
 	require_module();
 	load_policy(tc);
@@ -2446,6 +2581,20 @@ ATF_TC_BODY(load_errors, tc)
 	ATF_CHECK_EQ(0, in_jail(jid, false, load_child, &b));
 	jail_remove(jid);
 	ATF_REQUIRE_EQ(loads, st->ss_policyload);
+
+	/* A wrong count or ID in the policy: it loads or gives EINVAL. */
+	bad = 0;
+	for (n = 0; n + 4 <= len; n += step) {
+		memcpy(big, buf, len);
+		memset(big + n, 0xff, 4);
+		error = load(big, len);
+		ATF_CHECK_MSG(error == 0 || error == EINVAL,
+		    "offset %zu: %d", n, error);
+		if (error != 0)
+			bad++;
+	}
+	ATF_CHECK(bad > 0);
+	ATF_REQUIRE_EQ(0, load(buf, len));
 	free(big);
 	free(buf);
 	munmap(st, getpagesize());
@@ -2469,6 +2618,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, sid_refused);
 	ATF_TP_ADD_TC(tp, attr_fork);
 	ATF_TP_ADD_TC(tp, signal);
+	ATF_TP_ADD_TC(tp, mount_list);
+	ATF_TP_ADD_TC(tp, truncate);
+	ATF_TP_ADD_TC(tp, reload_label);
 	ATF_TP_ADD_TC(tp, file_labels);
 	ATF_TP_ADD_TC(tp, exec_same_domain);
 	ATF_TP_ADD_TC(tp, exec_transition);

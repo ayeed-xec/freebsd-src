@@ -509,6 +509,7 @@ te_allowed(const struct sebsd_policy *pol, uint32_t stype, uint32_t ttype,
 	}
 }
 
+/* The policy lacks the class if cls is 0. */
 void
 sebsd_compute_av(const struct sebsd_policy *pol, const struct sebsd_context *s,
     const struct sebsd_context *t, uint32_t cls, struct sebsd_avd *avd)
@@ -517,6 +518,10 @@ sebsd_compute_av(const struct sebsd_policy *pol, const struct sebsd_context *s,
 	const struct sebsd_kmap *km;
 	uint32_t i, trans;
 
+	if (sebsd_eb_test(&pol->permissive, s->type))
+		avd->flags |= SEBSD_AVD_PERMISSIVE;
+	if (cls == 0)
+		return;
 	te_allowed(pol, s->type, t->type, cls, avd, 0);
 	c = &pol->cls[cls - 1];
 	for (i = 0; i < c->nconstraint; i++)
@@ -536,8 +541,6 @@ sebsd_compute_av(const struct sebsd_policy *pol, const struct sebsd_context *s,
 				avd->allowed &= ~trans;
 		}
 	}
-	if (sebsd_eb_test(&pol->permissive, s->type))
-		avd->flags |= SEBSD_AVD_PERMISSIVE;
 }
 
 /*

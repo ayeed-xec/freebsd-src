@@ -61,6 +61,7 @@ void	 sebsd_free(void *p);
 #define	SEBSD_POLICY_MAX	((1 << 24) - 1)
 #define	SEBSD_NAME_MAX		255
 #define	SEBSD_PATH_MAX		1024
+#define	SEBSD_FSTYPE_MAX	4096	/* the scan for duplicates is slow */
 #define	SEBSD_CEXPR_DEPTH	32
 #define	SEBSD_BOUNDS_DEPTH	8
 #define	SEBSD_NPERM		32
@@ -198,12 +199,6 @@ struct sebsd_user {
 #define	SEBSD_XP_IOCTLDRIVER	2
 #define	SEBSD_XP_NLMSG		3
 
-struct sebsd_xperms {
-	uint8_t		kind;
-	uint8_t		driver;
-	uint64_t	map[4];
-};
-
 struct sebsd_avrule {
 	uint16_t	src;
 	uint16_t	tgt;
@@ -212,7 +207,6 @@ struct sebsd_avrule {
 	union {
 		uint32_t	av;
 		uint32_t	type;
-		struct sebsd_xperms *xp;
 	} u;
 };
 
@@ -480,7 +474,6 @@ struct sebsd_policy {
 	struct sebsd_names cat_names;
 	struct sebsd_avtab av;
 	struct sebsd_avtab tt;
-	struct sebsd_avtab xp;
 	struct sebsd_roletrans *roletrans;
 	struct sebsd_index roletrans_index;
 	uint32_t	nroleallow;
