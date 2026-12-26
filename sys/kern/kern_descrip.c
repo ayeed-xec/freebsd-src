@@ -122,7 +122,7 @@ static void	filecaps_free_finish(u_long *ioctls);
 
 static struct pwd *pwd_alloc(void);
 
-u_int pwd_pivots;		/* runs of pwd_pivot() */
+__read_mostly u_int pwd_pivots;	/* runs of pwd_pivot() */
 
 /*
  * Each process has:
@@ -4557,14 +4557,14 @@ pwd_fork_pivot(struct thread *td, struct proc *p2, u_int pivots)
 	if (__predict_true(atomic_load_int(&pwd_pivots) == pivots) ||
 	    pdp == td->td_proc->p_pd)
 		return;
-	/* Wait until pwd_pivot() is done with the parent. */
-	sx_slock(&allprison_lock);
+	/* Wait for a pwd_pivot() or mountcheckdirs() that still runs. */
+	sx_xlock(&allprison_lock);
 	newpwd = pwd_hold(td);
 	PWDDESC_XLOCK(pdp);
 	oldpwd = PWDDESC_XLOCKED_LOAD_PWD(pdp);
 	pwd_set(pdp, newpwd);
 	PWDDESC_XUNLOCK(pdp);
-	sx_sunlock(&allprison_lock);
+	sx_xunlock(&allprison_lock);
 	pwd_drop(oldpwd);
 }
 
