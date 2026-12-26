@@ -265,6 +265,9 @@ thread_create(struct thread *td, struct rtprio *rtp,
 	PROC_LOCK(p);
 	p->p_flag |= P_HADTHREADS;
 	thread_link(newtd, p);
+	/* These can change after the copy above, while newtd had no link. */
+	newtd->td_nice = td->td_nice;
+	newtd->td_ioprio = td->td_ioprio;
 	bcopy(p->p_comm, newtd->td_name, sizeof(newtd->td_name));
 	thread_lock(td);
 	/* let the scheduler know about these things. */

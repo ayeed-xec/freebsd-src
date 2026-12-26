@@ -35,6 +35,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -295,6 +296,65 @@ ATF_TC_BODY(einval, tc)
 	ATF_CHECK_EQ(EINVAL, errno);
 }
 
+static atomic_bool chain_stop;
+
+/* Each thread of a chain starts the next one and exits. */
+static void *
+chain_main(void *arg)
+{
+	pthread_attr_t attr;
+	pthread_t thr;
+
+	if (atomic_load(&chain_stop))
+		return (NULL);
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	while (pthread_create(&thr, &attr, chain_main, arg) != 0)
+		usleep(100);
+	pthread_attr_destroy(&attr);
+	return (NULL);
+}
+
+ATF_TC(new_threads);
+ATF_TC_HEAD(new_threads, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A change for the process also reaches a thread that starts at "
+	    "the same time");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(new_threads, tc)
+{
+	struct kinfo_proc *kp;
+	size_t i, len;
+	int bad, mib[4], nice, round;
+
+	require_nice_zero();
+	kp = calloc(256, sizeof(*kp));
+	ATF_REQUIRE(kp != NULL);
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID | KERN_PROC_INC_THREAD;
+	mib[3] = getpid();
+	for (i = 0; i < 8; i++)
+		(void)chain_main(NULL);
+
+	bad = 0;
+	for (round = 0; round < 5000; round++) {
+		nice = round % 2 == 0 ? 10 : 0;
+		ATF_REQUIRE_EQ(0, setpriority(PRIO_PROCESS, 0, nice));
+		len = 256 * sizeof(*kp);
+		ATF_REQUIRE_EQ(0, sysctl(mib, 4, kp, &len, NULL, 0));
+		for (i = 0; i < len / sizeof(*kp); i++)
+			if (kp[i].ki_nice != nice)
+				bad++;
+	}
+	atomic_store(&chain_stop, true);
+	usleep(200000);
+	free(kp);
+	ATF_CHECK_EQ_MSG(0, bad, "%d threads kept the old value", bad);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, self);
@@ -308,6 +368,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, inherit);
 	ATF_TP_ADD_TC(tp, kinfo);
 	ATF_TP_ADD_TC(tp, einval);
+	ATF_TP_ADD_TC(tp, new_threads);
 
 	return (atf_no_error());
 }
