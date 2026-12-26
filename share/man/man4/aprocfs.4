@@ -166,6 +166,10 @@ the bytes in the send and receive buffers, zeros, the owner, 0 and the
 file number that
 .Pa fd
 shows; a raw socket shows its protocol as its local port.
+ICMP datagram sockets do not appear in
+.Pa raw
+or
+.Pa raw6 .
 An IPv6 socket with an IPv4 peer shows IPv4-mapped addresses.
 The sysctls run with the credential of the reader, so a jailed reader
 sees only the sockets of its jail.
