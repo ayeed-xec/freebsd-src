@@ -1287,6 +1287,29 @@ in_pcbladdr(const struct inpcb *inp, struct in_addr *faddr,
 		return (0);
 	}
 
+	/*
+	 * A socket bound to an interface (SO_BINDTODEVICE) sends on it, so
+	 * if the route is not on that interface, use one of its addresses.
+	 */
+	if (inp->inp_bindif != 0) {
+		struct in_ifaddr *ia;
+
+		nh = fib4_lookup(inp->inp_inc.inc_fibnum, *faddr, 0, NHR_NONE,
+		    0);
+		if (nh == NULL || nh->nh_ifp->if_index != inp->inp_bindif) {
+			CK_STAILQ_FOREACH(ia, &V_in_ifaddrhead, ia_link) {
+				if (ia->ia_ifp->if_index == inp->inp_bindif &&
+				    prison_check_ip4(cred,
+				    &ia->ia_addr.sin_addr) == 0)
+					break;
+			}
+			if (ia == NULL)
+				return (EADDRNOTAVAIL);
+			*laddr = ia->ia_addr.sin_addr;
+			return (0);
+		}
+	}
+
 	error = 0;
 
 	nh = NULL;

@@ -136,15 +136,28 @@ output_body()
 	sleep 0.5
 	[ $(opkts h ${X}a) -eq $x0 ] || atf_fail "a packet left on X"
 	[ $(opkts h ${Y}a) -gt $y0 ] || atf_fail "no packet left on Y"
+}
+output_cleanup()
+{
+	vnet_cleanup
+}
 
-	# The limited broadcast of a bound socket leaves on its interface,
-	# with no route (the dhcp case).
+atf_test_case broadcast cleanup
+broadcast_head()
+{
+	atf_set descr "The limited broadcast leaves on the bound interface"
+	atf_set require.user root
+}
+broadcast_body()
+{
+	setup
+	# There is no route to the address (the dhcp case).
 	start p bp recv - 6666 1 3
 	atf_check jexec h $H send ${Y}a 255.255.255.255 6666 broadcast
 	wait
 	atf_check -o inline:"ready\nfrom 203.0.113.1\n" cat bp
 }
-output_cleanup()
+broadcast_cleanup()
 {
 	vnet_cleanup
 }
@@ -197,6 +210,7 @@ atf_init_test_cases()
 	atf_add_test_case options
 	atf_add_test_case udp_input
 	atf_add_test_case output
+	atf_add_test_case broadcast
 	atf_add_test_case output6
 	atf_add_test_case tcp_listen
 }
