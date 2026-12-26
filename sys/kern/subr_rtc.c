@@ -65,6 +65,7 @@
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/priv.h>
+#include <sys/proc.h>
 #include <sys/rtcio.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
@@ -585,6 +586,9 @@ rtc_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 		if (error != 0)
 			return (error);
 		if (disable_rtc_set)
+			return (EPERM);
+		/* The system takes this time at the next boot. */
+		if (securelevel_gt(td->td_ucred, 1) != 0)
 			return (EPERM);
 		/* Such a clock writes the system time, not a given time. */
 		if ((rtc->flags & CLOCKF_SETTIME_NO_TS) != 0)

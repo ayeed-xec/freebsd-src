@@ -409,6 +409,45 @@ ATF_TC_BODY(rtc_jail, tc)
 	ATF_REQUIRE_EQ(0, close(fd));
 }
 
+ATF_TC(rtc_set_securelevel);
+ATF_TC_HEAD(rtc_set_securelevel, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "RTCIOCSETTIME gives EPERM at securelevel 2");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(rtc_set_securelevel, tc)
+{
+	struct rtc_time rt;
+	pid_t pid;
+	int fd;
+
+	require_rtc_set();
+	fd = rtc_open("/dev/rtc");
+	(void)rtc_read(fd, &rt);
+	pid = fork();
+	if (pid == 0) {
+		if (jail_setv(JAIL_CREATE | JAIL_ATTACH, "path", "/",
+		    "allow.settime", "true", "securelevel", "1", NULL) < 0)
+			_exit(2);
+		if (ioctl(fd, RTCIOCSETTIME, &rt) != 0)
+			_exit(3);
+		_exit(0);
+	}
+	wait_child(pid);
+	pid = fork();
+	if (pid == 0) {
+		if (jail_setv(JAIL_CREATE | JAIL_ATTACH, "path", "/",
+		    "allow.settime", "true", "securelevel", "2", NULL) < 0)
+			_exit(2);
+		if (ioctl(fd, RTCIOCSETTIME, &rt) == 0 || errno != EPERM)
+			_exit(4);
+		_exit(0);
+	}
+	wait_child(pid);
+	ATF_REQUIRE_EQ(0, close(fd));
+}
+
 ATF_TC(rtc_bad_ioctl);
 ATF_TC_HEAD(rtc_bad_ioctl, tc)
 {
@@ -462,6 +501,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, rtc_set_einval);
 	ATF_TP_ADD_TC(tp, rtc_alarm);
 	ATF_TP_ADD_TC(tp, rtc_jail);
+	ATF_TP_ADD_TC(tp, rtc_set_securelevel);
 	ATF_TP_ADD_TC(tp, rtc_bad_ioctl);
 	ATF_TP_ADD_TC(tp, resettodr_unchanged);
 
