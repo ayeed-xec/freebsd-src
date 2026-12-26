@@ -479,7 +479,7 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	struct vnode *oldtextvp, *newtextvp;
 	struct vnode *oldtextdvp, *newtextdvp;
 	char *oldbinname, *newbinname;
-	bool capmode, setid, setid_done, setid_ok, transition, will_transition;
+	bool setid, setid_done, setid_ok, transition, will_transition;
 	int mac_flags;
 #ifdef MAC
 	struct label *interpvplabel = NULL;
@@ -668,11 +668,10 @@ interpret:
 	    oldcred->cr_uid != attr.va_uid) ||
 	    ((attr.va_mode & S_ISGID) != 0 &&
 	    oldcred->cr_gid != attr.va_gid);
-	capmode = false;
+	setid_ok =
 #ifdef CAPABILITY_MODE
-	capmode = (oldcred->cr_flags & CRED_FLAG_CAPMODE) != 0;
+	    (oldcred->cr_flags & CRED_FLAG_CAPMODE) == 0 &&
 #endif
-	setid_ok = !capmode &&
 	    (imgp->vp->v_mount->mnt_flag & MNT_NOSUID) == 0 &&
 	    (p->p_flag & P_TRACED) == 0;
 	will_transition = transition = false;
@@ -680,7 +679,7 @@ interpret:
 #ifdef MAC
 	will_transition = mac_vnode_execve_will_transition(oldcred, imgp->vp,
 	    interpvplabel, imgp, &mac_flags) != 0;
-	transition = will_transition && !capmode &&
+	transition = will_transition &&
 	    (setid_ok || (mac_flags & MAC_EXEC_ANYWAY) != 0);
 #endif
 	setid_done = setid && setid_ok;

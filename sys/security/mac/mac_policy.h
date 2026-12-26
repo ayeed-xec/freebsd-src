@@ -701,9 +701,10 @@ typedef int	(*mpo_vnode_execve_will_transition_t)(struct ucred *old,
 /*
  * Flags of mpo_vnode_execve_will_transition_flags (mac_framework.h), set
  * only with a non-zero return.  MAC_EXEC_ANYWAY: the policy checked the
- * mount flags, the tracer and no-new-privileges in vnode_check_exec, and
+ * mount flags, the tracer, no-new-privileges and capability mode, and
  * wants the transition also where the kernel would skip it (a nosuid
- * mount, a traced process, no-new-privileges, an ABI that refuses set-id).
+ * mount, a traced process, no-new-privileges, capability mode, an ABI that
+ * refuses set-id).
  * It never applies the set-id bits.  MAC_EXEC_NOSECURE: the transition
  * does not set P_SUGID.  A flag stays only if each policy that asks for a
  * transition sets it; with another policy that uses the old hook, the
