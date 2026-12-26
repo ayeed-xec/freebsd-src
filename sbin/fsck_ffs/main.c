@@ -302,6 +302,8 @@ checkfilesys(char *filesys)
 			    (FS_UNCLEAN | FS_NEEDSFSCK)) == 0) {
 				maxino = sblock.fs_ncg * sblock.fs_ipg;
 				maxfsblock = sblock.fs_size;
+				/* cg_write() must rebuild the summaries. */
+				sujrecovery = 1;
 				bufinit();
 				gjournal_check(filesys);
 				if (chkdoreload(mntp, pwarn) == 0)
