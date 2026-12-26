@@ -69,6 +69,7 @@
 #include <net/vnet.h>
 
 #include <netinet/in.h>
+#include <netinet/if_ether.h>
 #include <netinet/in_fib.h>
 #include <netinet/in_kdtrace.h>
 #include <netinet/in_systm.h>
@@ -272,6 +273,10 @@ ip_output_send(struct inpcb *inp, struct ifnet *ifp, struct mbuf *m,
 		m->m_pkthdr.csum_flags |= CSUM_SND_TAG;
 	}
 
+	if (inp != NULL && inp->inp_bindif == ifp->if_index &&
+	    gw->sa_family == AF_INET &&
+	    (m->m_flags & (M_BCAST | M_MCAST)) == 0)
+		arp_onlink(ifp, gw);
 	error = (*ifp->if_output)(ifp, m, gw, ro);
 
 done:
@@ -481,8 +486,7 @@ again:
 			error = ENXIO;
 			goto bad;
 		}
-		if (ro->ro_nh != NULL)
-			RO_INVALIDATE_CACHE(ro);
+		RO_INVALIDATE_CACHE(ro);
 		nh = fib4_lookup(fibnum, dst->sin_addr, 0, NHR_NONE,
 		    m->m_pkthdr.flowid);
 		if (nh != NULL && nh->nh_ifp == ifp) {

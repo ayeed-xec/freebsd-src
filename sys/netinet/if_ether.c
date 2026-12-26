@@ -447,6 +447,66 @@ arprequest(struct ifnet *ifp, const struct in_addr *sip,
 }
 
 /*
+ * Create an entry without a link-layer address, unless the table has one.
+ * Return the entry write locked.
+ */
+static struct llentry *
+arp_new_entry(struct ifnet *ifp, u_int flags, const struct sockaddr *dst)
+{
+	struct llentry *la, *la_tmp;
+
+	la = lltable_alloc_entry(LLTABLE(ifp), flags, dst);
+	if (la == NULL)
+		return (NULL);
+
+	IF_AFDATA_WLOCK(ifp);
+	LLE_WLOCK(la);
+	la_tmp = lla_lookup(LLTABLE(ifp), LLE_EXCLUSIVE, dst);
+	/* Prefer ANY existing lle over newly-created one */
+	if (la_tmp == NULL)
+		lltable_link_entry(LLTABLE(ifp), la);
+	IF_AFDATA_WUNLOCK(ifp);
+	if (la_tmp != NULL) {
+		lltable_free_entry(LLTABLE(ifp), la);
+		la = la_tmp;
+	}
+	return (la);
+}
+
+/*
+ * Make sure that arpresolve() finds an entry for a destination that a socket
+ * bound to the interface (SO_BINDTODEVICE) sends to, also if the route to the
+ * destination is on another interface.
+ */
+void
+arp_onlink(struct ifnet *ifp, const struct sockaddr *dst)
+{
+	struct llentry *la;
+
+	NET_EPOCH_ASSERT();
+
+	/* An interface that goes away has no table. */
+	if ((ifp->if_flags & (IFF_UP | IFF_BROADCAST | IFF_NOARP |
+	    IFF_STATICARP)) != (IFF_UP | IFF_BROADCAST) ||
+	    ifp->if_afdata[AF_INET] == NULL ||
+	    ifaof_ifpforaddr(dst, ifp) == NULL ||
+	    lla_lookup(LLTABLE(ifp), LLE_UNLOCKED, dst) != NULL)
+		return;
+
+	la = arp_new_entry(ifp, LLE_ONLINK, dst);
+	if (la == NULL)
+		return;
+	/* Remove the entry if the packet does not get to arpresolve(). */
+	if ((la->la_flags & LLE_VALID) == 0 && la->la_asked == 0) {
+		LLE_ADDREF(la);
+		if (callout_reset(&la->lle_timer, hz * V_arpt_down, arptimer,
+		    la) != 0)
+			LLE_REMREF(la);
+	}
+	LLE_WUNLOCK(la);
+}
+
+/*
  * Resolve an IP address into an ethernet address - heavy version.
  * Used internally by arpresolve().
  * We have already checked that we can't use an existing lle without
@@ -462,7 +522,7 @@ arpresolve_full(struct ifnet *ifp, int is_gw, int flags, struct mbuf *m,
 	const struct sockaddr *dst, u_char *desten, uint32_t *pflags,
 	struct llentry **plle)
 {
-	struct llentry *la = NULL, *la_tmp;
+	struct llentry *la = NULL;
 	int error, renew;
 	char *lladdr;
 	int ll_len;
@@ -477,7 +537,7 @@ arpresolve_full(struct ifnet *ifp, int is_gw, int flags, struct mbuf *m,
 	if ((flags & LLE_CREATE) == 0)
 		la = lla_lookup(LLTABLE(ifp), LLE_EXCLUSIVE, dst);
 	if (la == NULL && (ifp->if_flags & (IFF_NOARP | IFF_STATICARP)) == 0) {
-		la = lltable_alloc_entry(LLTABLE(ifp), 0, dst);
+		la = arp_new_entry(ifp, 0, dst);
 		if (la == NULL) {
 			char addrbuf[INET_ADDRSTRLEN];
 
@@ -487,18 +547,6 @@ arpresolve_full(struct ifnet *ifp, int is_gw, int flags, struct mbuf *m,
 			    if_name(ifp));
 			m_freem(m);
 			return (EINVAL);
-		}
-
-		IF_AFDATA_WLOCK(ifp);
-		LLE_WLOCK(la);
-		la_tmp = lla_lookup(LLTABLE(ifp), LLE_EXCLUSIVE, dst);
-		/* Prefer ANY existing lle over newly-created one */
-		if (la_tmp == NULL)
-			lltable_link_entry(LLTABLE(ifp), la);
-		IF_AFDATA_WUNLOCK(ifp);
-		if (la_tmp != NULL) {
-			lltable_free_entry(LLTABLE(ifp), la);
-			la = la_tmp;
 		}
 	}
 	if (la == NULL) {

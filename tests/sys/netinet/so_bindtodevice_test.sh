@@ -184,6 +184,51 @@ output6_cleanup()
 	vnet_cleanup
 }
 
+udp_received()
+{
+	jexec $1 netstat -s -p udp | awk '/datagrams? received/ { print $1 }'
+}
+
+atf_test_case onlink cleanup
+onlink_head()
+{
+	atf_set descr "A bound socket reaches a neighbor that has no route there"
+	atf_set require.user root
+}
+onlink_body()
+{
+	setup
+	# The addresses are on Y of the peer; the routes to them are on X.
+	jexec p ifconfig ${Y}b inet 192.0.2.9/32 alias
+	jexec p ifconfig ${Y}b inet6 2001:db8:3::9/128 no_dad alias
+	atf_check -o ignore jexec h route add -net 192.0.2.0/24 198.51.100.2
+	atf_check -o ignore jexec h route -6 add -net 2001:db8:3::/64 \
+	    2001:db8:1::2
+
+	# A socket without the binding makes no entry on Y (no change).
+	atf_check jexec h $H send - 192.0.2.9 5555
+	atf_check jexec h $H send6 - 2001:db8:3::9 5555
+	sleep 0.5
+	atf_check -o not-match:"192\.0\.2\.9" jexec h arp -an
+	atf_check -o not-match:"2001:db8:3::9" jexec h ndp -an
+
+	start p bp recv - 5556 1 3
+	atf_check jexec h $H send ${Y}a 192.0.2.9 5556
+	wait
+	atf_check -o inline:"ready\nfrom 203.0.113.1\n" cat bp
+	atf_check -o match:"192\.0\.2\.9.*on ${Y}a" jexec h arp -an
+
+	n=$(udp_received p)
+	atf_check jexec h $H send6 ${Y}a 2001:db8:3::9 5555
+	sleep 1
+	atf_check_equal $((n + 1)) $(udp_received p)
+	atf_check -o match:"2001:db8:3::9.*${Y}a" jexec h ndp -an
+}
+onlink_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_test_case tcp_listen cleanup
 tcp_listen_head()
 {
@@ -212,5 +257,6 @@ atf_init_test_cases()
 	atf_add_test_case output
 	atf_add_test_case broadcast
 	atf_add_test_case output6
+	atf_add_test_case onlink
 	atf_add_test_case tcp_listen
 }

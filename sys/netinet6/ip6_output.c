@@ -365,6 +365,10 @@ ip6_output_send(struct inpcb *inp, struct ifnet *ifp, struct ifnet *origifp,
 		m->m_pkthdr.csum_flags |= CSUM_SND_TAG;
 	}
 
+	if (inp != NULL && inp->inp_bindif == ifp->if_index &&
+	    dst->sin6_family == AF_INET6 &&
+	    !IN6_IS_ADDR_MULTICAST(&dst->sin6_addr))
+		nd6_onlink(ifp, dst);
 	error = nd6_output_ifp(ifp, origifp, m, dst, (struct route *)ro);
 
 done:
