@@ -64,11 +64,6 @@ start()
 	atf_fail "helper not ready: $*"
 }
 
-opkts()
-{
-	jexec $1 netstat -I $2 -n | awk 'NR == 2 { print $(NF - 2) }'
-}
-
 atf_test_case options cleanup
 options_head()
 {
@@ -128,14 +123,12 @@ output_head()
 output_body()
 {
 	setup
-	# The route to 198.51.100.2 is on X; the bound socket uses Y.
-	x0=$(opkts h ${X}a)
-	y0=$(opkts h ${Y}a)
+	# The route to 198.51.100.0/24 is on X; the bound socket uses Y.
 	atf_check jexec h $H send ${Y}a 198.51.100.2 5555
-	atf_check jexec h $H ping ${Y}a 198.51.100.2
-	sleep 0.5
-	[ $(opkts h ${X}a) -eq $x0 ] || atf_fail "a packet left on X"
-	[ $(opkts h ${Y}a) -gt $y0 ] || atf_fail "no packet left on Y"
+	atf_check jexec h $H ping ${Y}a 198.51.100.3
+	atf_check -o match:"198\.51\.100\.2\).*on ${Y}a" \
+	    -o match:"198\.51\.100\.3\).*on ${Y}a" \
+	    -o not-match:"198\.51\.100\.[23]\).*on ${X}a" jexec h arp -an
 }
 output_cleanup()
 {
@@ -179,12 +172,9 @@ output6_body()
 {
 	setup
 	# The route to 2001:db8:1::2 is on X; the bound socket uses Y.
-	x0=$(opkts h ${X}a)
-	y0=$(opkts h ${Y}a)
 	atf_check jexec h $H send6 ${Y}a 2001:db8:1::2 5555
-	sleep 0.5
-	[ $(opkts h ${X}a) -eq $x0 ] || atf_fail "a packet left on X"
-	[ $(opkts h ${Y}a) -gt $y0 ] || atf_fail "no packet left on Y"
+	atf_check -o match:"2001:db8:1::2 .* ${Y}a" \
+	    -o not-match:"2001:db8:1::2 .* ${X}a" jexec h ndp -an
 }
 output6_cleanup()
 {
