@@ -612,7 +612,10 @@ SYSINIT(soaio, SI_SUB_VFS, SI_ORDER_ANY, soaio_init, NULL);
 static __inline int
 soaio_ready(struct socket *so, struct sockbuf *sb)
 {
-	return (sb == &so->so_rcv ? soreadable(so) : sowriteable(so));
+	if (sb == &so->so_rcv)
+		return (soreadable(so));
+	/* A write to a disconnected socket gives an error at once. */
+	return (sowriteable(so) || (so->so_state & SS_ISDISCONNECTED) != 0);
 }
 
 static void

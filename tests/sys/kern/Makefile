@@ -89,7 +89,7 @@ TEST_METADATA.unix_passfd_stream+=	is_exclusive="true"
 ATF_TESTS_C+=	unix_seqpacket_test
 TEST_METADATA.unix_seqpacket_test+=	timeout="15"
 ATF_TESTS_C+=	unix_seqpacket_atomic_test
-LIBADD.unix_seqpacket_atomic_test+=	pthread
+LIBADD.unix_seqpacket_atomic_test+=	memstat pthread
 ATF_TESTS_C+=	unix_stream
 ATF_TESTS_C+=	waitpid_nohang
 ATF_TESTS_C+=	pdeathsig

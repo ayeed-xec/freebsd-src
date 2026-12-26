@@ -296,6 +296,7 @@ static int	unp_connectat(int, struct socket *, struct sockaddr *,
 		    struct thread *, bool);
 static void	unp_connect2(struct socket *, struct socket *, bool);
 static void	unp_disconnect(struct unpcb *unp, struct unpcb *unp2);
+static void	uipc_notify_writer(struct socket *);
 static void	unp_dispose(struct socket *so);
 static void	unp_drop(struct unpcb *);
 static void	unp_gc(__unused void *, int);
@@ -1089,6 +1090,18 @@ uipc_stream_sbspace(struct sockbuf *sb)
 }
 
 /*
+ * Tell if a writer can send.  After a SOCK_ATOMIC send that did not fit, the
+ * buffer must have room for a record of that size, or be empty.
+ */
+static inline bool
+uipc_stream_writable(struct sockbuf *sb)
+{
+
+	return (uipc_stream_sbspace(sb) >=
+	    max(sb->sb_lowat, min(sb->uxst_wneed, sb->sb_hiwat)));
+}
+
+/*
  * UNIX version of generic sbwait() for writes.  We wait on peer's receive
  * buffer, using our timeout.
  */
@@ -1237,15 +1250,15 @@ uipc_sosend_stream_or_seqpacket(struct socket *so, struct sockaddr *addr,
 		SOCK_RECVBUF_LOCK(so2);
 restart:
 		UIPC_STREAM_SBCHECK(sb);
+		if (__predict_false(sb->sb_state & SBS_CANTRCVMORE)) {
+			SOCK_RECVBUF_UNLOCK(so2);
+			error = EPIPE;
+			goto out4;
+		}
 		if (__predict_false(cmc.mc_len > sb->sb_hiwat) ||
 		    (atomic && mc.mc_len + cmc.mc_len > sb->sb_hiwat)) {
 			SOCK_RECVBUF_UNLOCK(so2);
 			error = EMSGSIZE;
-			goto out4;
-		}
-		if (__predict_false(sb->sb_state & SBS_CANTRCVMORE)) {
-			SOCK_RECVBUF_UNLOCK(so2);
-			error = EPIPE;
 			goto out4;
 		}
 		/*
@@ -1258,13 +1271,27 @@ restart:
 		if (atomic ? (space < mc.mc_len + cmc.mc_len) :
 		    (space < sb->sb_lowat || space < cmc.mc_len)) {
 			if (nonblock) {
-				if (aio)
-					sb->uxst_flags |= UXST_PEER_AIO;
+				if (atomic)
+					sb->uxst_wneed = mc.mc_len + cmc.mc_len;
 				SOCK_RECVBUF_UNLOCK(so2);
 				if (aio) {
+					/*
+					 * Make the send buffer look full, so
+					 * that aio(4) tries again only after
+					 * the next receive.  If a receive made
+					 * space in the meantime, it can try
+					 * again now.
+					 */
 					SOCK_SENDBUF_LOCK(so);
-					so->so_snd.sb_ccc =
-					    so->so_snd.sb_hiwat - space;
+					SOCK_RECVBUF_LOCK(so2);
+					if (uipc_stream_sbspace(sb) <= space &&
+					    (sb->sb_state & SBS_CANTRCVMORE) ==
+					    0) {
+						sb->uxst_flags |= UXST_PEER_AIO;
+						so->so_snd.sb_ccc =
+						    so->so_snd.sb_hiwat;
+					}
+					SOCK_RECVBUF_UNLOCK(so2);
 					SOCK_SENDBUF_UNLOCK(so);
 				}
 				error = EWOULDBLOCK;
@@ -1317,6 +1344,11 @@ restart:
 		STAILQ_CONCAT(&sb->uxst_mbq, &mc.mc_q);
 		UIPC_STREAM_SBCHECK(sb);
 		space = uipc_stream_sbspace(sb);
+		if (sb->uxst_wneed != 0) {
+			/* The socket can be writable again. */
+			sb->uxst_wneed = 0;
+			uipc_notify_writer(so2);
+		}
 		sorwakeup_locked(so2);
 		if (!STAILQ_EMPTY(&mcnext.mc_q)) {
 			/*
@@ -1379,7 +1411,7 @@ out:
  * receive lock is protecting us from the peer going away.
  */
 static void
-uipc_wakeup_writer(struct socket *so)
+uipc_notify_writer(struct socket *so)
 {
 	struct sockbuf *sb = &so->so_rcv;
 	struct selinfo *sel;
@@ -1402,7 +1434,29 @@ uipc_wakeup_writer(struct socket *so)
 		wakeup(&sb->sb_acc);
 	}
 	KNOTE_LOCKED(&sel->si_note, 0);
+}
+
+static void
+uipc_wakeup_writer(struct socket *so)
+{
+
+	uipc_notify_writer(so);
 	SOCK_RECVBUF_UNLOCK(so);
+}
+
+/*
+ * Let the aio_write(2) requests of a socket try again, because the peer
+ * received something or will not receive any more.
+ */
+static void
+uipc_wakeup_aio(struct socket *so)
+{
+
+	SOCK_SENDBUF_LOCK(so);
+	so->so_snd.sb_ccc = 0;
+	if ((so->so_snd.sb_flags & SB_AIO) != 0)
+		sowakeup_aio(so, SO_SND);
+	SOCK_SENDBUF_UNLOCK(so);
 }
 
 static void
@@ -1461,6 +1515,11 @@ uipc_soreceive_stream_or_seqpacket(struct socket *so, struct sockaddr **psa,
 	waitall = (flags & MSG_WAITALL) && !peek;
 	atomic = (sotounpcb(so)->unp_flags & UNP_ATOMIC) != 0;
 	fulllen = (flags & MSG_TRUNC) != 0;
+	if (atomic && flagsp != NULL) {
+		/* These flags of the caller are not a part of the result. */
+		flags &= ~(MSG_EOR | MSG_TRUNC);
+		*flagsp &= ~(MSG_EOR | MSG_TRUNC);
+	}
 
 	/*
 	 * This check may fail only on a socket that never went through
@@ -1547,9 +1606,12 @@ restart:
 	 * copyout is protected by the I/O lock only, as writers can only
 	 * append to the buffer.  We need to record the socket buffer state
 	 * and do all length adjustments before dropping the socket buffer lock.
+	 * The empty mbuf of a SOCK_ATOMIC record that has only control messages
+	 * is not copied, so leave it to the code below that drops mbufs.
 	 */
 	for (space = uio->uio_resid, m = next = first, part = NULL, datalen = 0;
-	     space > 0 && m != sb->uxst_fnrdy && m->m_type == MT_DATA;
+	     space > 0 && m != sb->uxst_fnrdy && m->m_type == MT_DATA &&
+	     (!atomic || m->m_len > 0);
 	     m = STAILQ_NEXT(m, m_stailq)) {
 		if (space >= m->m_len) {
 			space -= m->m_len;
@@ -1637,12 +1699,7 @@ restart:
 			 * should be refactored to the aio(4) side.
 			 */
 			if (aio && uipc_lock_peer(so, &unp2) == 0) {
-				struct socket *so2 = unp2->unp_socket;
-
-				SOCK_SENDBUF_LOCK(so2);
-				so2->so_snd.sb_ccc -= datalen + trunclen;
-				sowakeup_aio(so2, SO_SND);
-				SOCK_SENDBUF_UNLOCK(so2);
+				uipc_wakeup_aio(unp2->unp_socket);
 				UNP_PCB_UNLOCK(unp2);
 			}
 		} else
@@ -1882,7 +1939,7 @@ uipc_sopoll_stream_or_seqpacket(struct socket *so, int events,
 				struct sockbuf *sb = &so2->so_rcv;
 
 				SOCK_RECVBUF_LOCK(so2);
-				if (uipc_stream_sbspace(sb) >= sb->sb_lowat)
+				if (uipc_stream_writable(sb))
 					revents |= events &
 					    (POLLOUT | POLLWRNORM);
 				if (sb->sb_state & SBS_CANTRCVMORE)
@@ -1995,7 +2052,7 @@ uipc_filt_sowrite(struct knote *kn, long hint)
 	} else if (kn->kn_sfflags & NOTE_LOWAT)
 		return (kn->kn_data >= kn->kn_sdata);
 	else
-		return (kn->kn_data >= so2->so_rcv.sb_lowat);
+		return (uipc_stream_writable(&so2->so_rcv));
 }
 
 static int
@@ -2795,7 +2852,7 @@ uipc_sense(struct socket *so, struct stat *sb)
 static int
 uipc_shutdown(struct socket *so, enum shutdown_how how)
 {
-	struct unpcb *unp = sotounpcb(so);
+	struct unpcb *unp = sotounpcb(so), *unp2;
 	int error;
 
 	SOCK_LOCK(so);
@@ -2832,18 +2889,19 @@ uipc_shutdown(struct socket *so, enum shutdown_how how)
 
 	switch (how) {
 	case SHUT_RD:
-		if (so->so_type == SOCK_DGRAM)
-			socantrcvmore(so);
-		else
-			uipc_cantrcvmore(so);
-		unp_dispose(so);
-		break;
 	case SHUT_RDWR:
 		if (so->so_type == SOCK_DGRAM)
 			socantrcvmore(so);
-		else
+		else {
 			uipc_cantrcvmore(so);
+			if (uipc_lock_peer(so, &unp2) == 0) {
+				uipc_wakeup_aio(unp2->unp_socket);
+				UNP_PCB_UNLOCK(unp2);
+			}
+		}
 		unp_dispose(so);
+		if (how == SHUT_RD)
+			break;
 		/* FALLTHROUGH */
 	case SHUT_WR:
 		if (so->so_type == SOCK_DGRAM) {
@@ -2853,6 +2911,7 @@ uipc_shutdown(struct socket *so, enum shutdown_how how)
 			if (unp->unp_conn != NULL)
 				uipc_cantrcvmore(unp->unp_conn->unp_socket);
 			UNP_PCB_UNLOCK(unp);
+			uipc_wakeup_aio(so);
 		}
 	}
 	wakeup(&so->so_timeo);
@@ -3440,6 +3499,8 @@ unp_disconnect(struct unpcb *unp, struct unpcb *unp2)
 		unp_soisdisconnected(so2);
 		SOCK_UNLOCK(so);
 		SOCK_UNLOCK(so2);
+		uipc_wakeup_aio(so);
+		uipc_wakeup_aio(so2);
 		break;
 	}
 

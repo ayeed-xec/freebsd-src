@@ -143,6 +143,8 @@ struct sockbuf {
 			u_int			uxst_flags;
 #define	UXST_PEER_AIO	0x1
 #define	UXST_PEER_SEL	0x2
+			/* Space that the last refused record needs. */
+			u_int			uxst_wneed;
 		};
 		/*
 		 * PF_UNIX/SOCK_DGRAM
