@@ -1413,6 +1413,8 @@ bufshutdown(int show_busybufs)
 	 * Sync filesystems for shutdown
 	 */
 	wdog_kern_pat(WD_LASTVAL);
+	if (!KERNEL_PANICKED())
+		vfs_thawall();
 	kern_sync(curthread);
 
 	/*

@@ -1631,8 +1631,14 @@ vnode_pager_release_writecount(vm_object_t object, vm_offset_t start,
 	vp = object->handle;
 	vhold(vp);
 	VM_OBJECT_WUNLOCK(object);
+
+	/*
+	 * This only changes a count in memory, so do not wait for the thaw
+	 * of a frozen file system.
+	 */
 	mp = NULL;
-	vn_start_write(vp, &mp, V_WAIT);
+	if (vn_start_write(vp, &mp, V_WAIT | V_NOWAITFROZEN) != 0)
+		mp = NULL;
 	vn_lock(vp, LK_SHARED | LK_RETRY);
 
 	/*
