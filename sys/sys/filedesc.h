@@ -288,7 +288,7 @@ int	getvnode(struct thread *td, int fd, const cap_rights_t *rightsp,
 int	getvnode_path(struct thread *td, int fd, const cap_rights_t *rightsp,
 	    uint8_t *flagsp, struct file **fpp);
 void	mountcheckdirs(struct vnode *olddp, struct vnode *newdp);
-bool	pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp);
+void	pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp);
 
 int	fget_cap_noref(struct filedesc *fdp, int fd,
 	    const cap_rights_t *needrightsp, struct file **fpp,
@@ -377,7 +377,10 @@ void	pwd_chdir(struct thread *td, struct vnode *vp);
 int	pwd_chroot(struct thread *td, struct vnode *vp);
 int	pwd_chroot_chdir(struct thread *td, struct vnode *vp);
 void	pwd_ensure_dirs(void);
+void	pwd_fork_pivot(struct thread *td, struct proc *p2, u_int pivots);
 void	pwd_set_rootvnode(void);
+
+extern u_int pwd_pivots;
 
 struct pwd *pwd_hold_pwddesc(struct pwddesc *pdp);
 bool	pwd_hold_smr(struct pwd *pwd);

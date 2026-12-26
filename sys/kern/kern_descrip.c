@@ -122,6 +122,8 @@ static void	filecaps_free_finish(u_long *ioctls);
 
 static struct pwd *pwd_alloc(void);
 
+u_int pwd_pivots;		/* runs of pwd_pivot() */
+
 /*
  * Each process has:
  *
@@ -4481,28 +4483,25 @@ pwd_set_rootvnode(void)
  * Give the processes of prison `pr' whose current, root, jail or alternate
  * root directory is `olddp' the directory `newdp' in its place, for
  * pivot_root(2) and jail_attach(2).  Child prisons do not change.  The
- * caller holds allproc_lock.
+ * caller holds allproc_lock and allprison_lock.
  *
- * Return true if a child of fork(2) is on the list and does not have the
- * directories of its parent yet.  The caller must then drop its locks, wait
- * and call again: the fork can need them to go on.
+ * A child of fork(2) can be on the list without the directories of its
+ * parent.  pwd_fork_pivot() corrects that child.
  */
-bool
+void
 pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
 {
 	struct pwddesc *pdp;
 	struct pwd *newpwd, *oldpwd;
 	struct proc *p;
-	bool again;
 
 	sx_assert(&allproc_lock, SA_LOCKED);
+	sx_assert(&allprison_lock, SA_XLOCKED);
+	atomic_add_int(&pwd_pivots, 1);
 	newpwd = pwd_alloc();
-	again = false;
 	LIST_FOREACH(p, &pr->pr_proclist, p_jaillist) {
 		PROC_LOCK(p);
 		pdp = pdhold(p);
-		if (pdp == NULL && p->p_state == PRS_NEW)
-			again = true;
 		PROC_UNLOCK(p);
 		if (pdp == NULL)
 			continue;
@@ -4541,7 +4540,32 @@ pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
 		newpwd = pwd_alloc();
 	}
 	pwd_drop(newpwd);
-	return (again);
+}
+
+/*
+ * Copy the directories of the parent `td' again to the new process `p2' if
+ * pwd_pivot() ran since the caller read `pivots', which it did before `p2'
+ * was on the list of its prison.  The child does not run yet.
+ */
+void
+pwd_fork_pivot(struct thread *td, struct proc *p2, u_int pivots)
+{
+	struct pwddesc *pdp;
+	struct pwd *newpwd, *oldpwd;
+
+	pdp = p2->p_pd;
+	if (__predict_true(atomic_load_int(&pwd_pivots) == pivots) ||
+	    pdp == td->td_proc->p_pd)
+		return;
+	/* Wait until pwd_pivot() is done with the parent. */
+	sx_slock(&allprison_lock);
+	newpwd = pwd_hold(td);
+	PWDDESC_XLOCK(pdp);
+	oldpwd = PWDDESC_XLOCKED_LOAD_PWD(pdp);
+	pwd_set(pdp, newpwd);
+	PWDDESC_XUNLOCK(pdp);
+	sx_sunlock(&allprison_lock);
+	pwd_drop(oldpwd);
 }
 
 /*

@@ -3080,12 +3080,11 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 	prison_proc_relink(oldcred->cr_prison, pr, p);
 	/*
 	 * A change of the root before the relink did not find this process.
-	 * The children of other processes are left to that change.
 	 */
 	sx_slock(&allproc_lock);
 	sx_xlock(&allprison_lock);
 	if (pr->pr_root != rvp)
-		(void)pwd_pivot(pr, rvp, pr->pr_root);
+		pwd_pivot(pr, rvp, pr->pr_root);
 	sx_xunlock(&allprison_lock);
 	sx_sunlock(&allproc_lock);
 	vrele(rvp);
