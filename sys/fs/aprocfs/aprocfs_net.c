@@ -279,6 +279,9 @@ aprocfs_do_inet(struct thread *td, enum aprocfs_type type, struct sbuf *sb)
 			fam = xi->inp_vflag & INP_IPV6 ? AF_INET6 : AF_INET;
 		if (fam != family)
 			continue;
+		/* The raw list also has the ICMP datagram sockets. */
+		if (!tcp && !udp && xi->xi_socket.so_type != SOCK_RAW)
+			continue;
 		if (family == AF_INET) {
 			laddr = &xi->inp_inc.inc_laddr;
 			faddr = &xi->inp_inc.inc_faddr;

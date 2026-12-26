@@ -1574,6 +1574,26 @@ ATF_TC_BODY(net_udp, tc)
 	close(s);
 }
 
+APROCFS_TC(net_raw, "net/raw shows raw sockets, not ICMP datagram sockets");
+ATF_TC_BODY(net_raw, tc)
+{
+	char laddr[64], raddr[64];
+	u_int st, uid;
+	int d, r;
+
+	mount_aprocfs();
+	r = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+	ATF_REQUIRE(r >= 0);
+	ATF_REQUIRE(inet_line("raw", r, laddr, raddr, &st, &uid));
+	ATF_CHECK_STREQ("00000000:0001", laddr);
+	ATF_CHECK_EQ(0x07, st);
+	d = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+	ATF_REQUIRE_MSG(d >= 0, "%s", strerror(errno));
+	ATF_CHECK(!inet_line("raw", d, laddr, raddr, &st, &uid));
+	close(d);
+	close(r);
+}
+
 APROCFS_TC(net_route, "net/route has the IPv4 routes of the FIB");
 ATF_TC_BODY(net_route, tc)
 {
@@ -2900,6 +2920,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_dev);
 	ATF_TP_ADD_TC(tp, net_tcp);
 	ATF_TP_ADD_TC(tp, net_udp);
+	ATF_TP_ADD_TC(tp, net_raw);
 	ATF_TP_ADD_TC(tp, net_route);
 	ATF_TP_ADD_TC(tp, if_inet6);
 	ATF_TP_ADD_TC(tp, mounts);
