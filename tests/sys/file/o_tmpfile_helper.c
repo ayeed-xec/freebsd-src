@@ -48,6 +48,8 @@
 static void exhaust(const char *, int);
 static void quota(const char *);
 static void copy_device(const char *, const char *);
+static void crash_fresh(const char *, const char *, const char *,
+    const char *);
 static void crash_image(const char *, const char *, const char *,
     const char *, bool);
 static void journal_switch(void);
@@ -123,18 +125,51 @@ quota(const char *path)
 }
 
 /*
+ * Name a new unnamed file before anything of it is on the disk, and copy
+ * the device as a crash after fsync(2) would leave it.
+ */
+static void
+crash_fresh(const char *path, const char *device, const char *image,
+    const char *name)
+{
+	int fd;
+
+	fd = open(path, O_TMPFILE | O_RDWR, 0600);
+	if (fd == -1 || write(fd, "unnamed", 7) != 7 ||
+	    linkat(fd, "", AT_FDCWD, name, AT_EMPTY_PATH) == -1 ||
+	    fsync(fd) == -1)
+		err(1, "name a new file");
+	copy_device(device, image);
+	if (close(fd) == -1)
+		err(1, "close");
+}
+
+/*
  * Leave an unnamed file, or one that linkat(2) named "name", open, and copy
- * the device as a crash would leave it.
+ * the device as a crash would leave it.  With a journal, the inode after
+ * the unnamed one belongs to the file "neighbor".
  */
 static void
 crash_image(const char *path, const char *device, const char *image,
     const char *name, bool journal)
 {
-	int fd;
+	struct stat sb, nsb;
+	int dfd, fd, nfd;
 
 	fd = open(path, O_TMPFILE | O_RDWR, 0600);
 	if (fd == -1 || write(fd, "unnamed", 7) != 7 || fsync(fd) == -1)
 		err(1, "persist unnamed file");
+	if (journal) {
+		dfd = open(path, O_DIRECTORY | O_RDONLY);
+		nfd = openat(dfd, "neighbor", O_CREAT | O_WRONLY, 0600);
+		if (dfd == -1 || nfd == -1 || write(nfd, "named", 5) != 5 ||
+		    fstat(fd, &sb) == -1 || fstat(nfd, &nsb) == -1)
+			err(1, "neighbor file");
+		if (nsb.st_ino != sb.st_ino + 1)
+			errx(1, "the inodes are not neighbors");
+		(void)close(nfd);
+		(void)close(dfd);
+	}
 	if (name != NULL && (linkat(fd, "", AT_FDCWD, name,
 	    AT_EMPTY_PATH) == -1 || fsync(fd) == -1))
 		err(1, "name the file");
@@ -211,12 +246,14 @@ main(int argc, char **argv)
 		crash_image(argv[2], argv[3], argv[4], NULL, false);
 	} else if (argc == 5 && strcmp(argv[1], "crashjournal") == 0) {
 		crash_image(argv[2], argv[3], argv[4], NULL, true);
+	} else if (argc == 6 && strcmp(argv[1], "crashfresh") == 0) {
+		crash_fresh(argv[2], argv[3], argv[4], argv[5]);
 	} else if (argc == 6 && strcmp(argv[1], "crashname") == 0) {
 		crash_image(argv[2], argv[3], argv[4], argv[5], false);
 	} else {
 		errx(1, "usage: %s error|exhaust path errno; quota path; "
-		    "crash|crashjournal path device image; crashname path "
-		    "device image name", argv[0]);
+		    "crash|crashjournal path device image; "
+		    "crashfresh|crashname path device image name", argv[0]);
 	}
 	return (0);
 }

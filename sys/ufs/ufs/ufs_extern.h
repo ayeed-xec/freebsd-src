@@ -110,6 +110,7 @@ void	softdep_revert_link(struct inode *, struct inode *);
 void	softdep_revert_mkdir(struct inode *, struct inode *);
 void	softdep_revert_rmdir(struct inode *, struct inode *);
 void	softdep_tmpfile_linked(struct inode *);
+int	softdep_tmpfile_prelink(struct inode *);
 
 /*
  * Flags to low-level allocation routines.  The low 16-bits are reserved

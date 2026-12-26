@@ -69,13 +69,13 @@ journal_wait()
 
 # UFS on a gjournal provider; gjournal wants a journal of 100 MB or more.
 # With -h the journal attaches to this disk name only, not to its ufsid
-# label.
+# label.  The argument is the UFS version.
 gjournal_mount()
 {
 	disk 256m
 	atf_check -o ignore -e ignore gjournal label -h -s 128m "$device"
 	journal_wait "$device"
-	atf_check -o ignore newfs -O 2 -J "$device.journal"
+	atf_check -o ignore newfs -O "${1:-2}" -J "$device.journal"
 	atf_check mount -o async "$device.journal" "$(pwd)/mnt"
 	atf_check chmod 0777 mnt
 }
@@ -261,12 +261,11 @@ crash_suj_body()
 }
 crash_suj_cleanup() { fs_cleanup; }
 
-atf_test_case crash_suj_named cleanup
-crash_suj_named_head() { fs_head; }
-crash_suj_named_body()
+# The argument is the mode of the helper.
+crash_suj_name()
 {
 	ufs_mount -O 2 -j
-	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" crashname \
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" "$1" \
 	    "$(pwd)/mnt" "$device" "$(pwd)/crash.img" "$(pwd)/mnt/named"
 	crash_disk
 	crash_check "$crashdev"
@@ -274,17 +273,21 @@ crash_suj_named_body()
 	atf_check mount -o ro "$crashdev" "$(pwd)/mnt"
 	atf_check -o inline:unnamed cat mnt/named
 }
+
+atf_test_case crash_suj_named cleanup
+crash_suj_named_head() { fs_head; }
+crash_suj_named_body() { crash_suj_name crashname; }
 crash_suj_named_cleanup() { fs_cleanup; }
 
-atf_test_case crash_gjournal cleanup
-crash_gjournal_head()
+atf_test_case crash_suj_fresh cleanup
+crash_suj_fresh_head() { fs_head; }
+crash_suj_fresh_body() { crash_suj_name crashfresh; }
+crash_suj_fresh_cleanup() { fs_cleanup; }
+
+# The argument is the UFS version.
+crash_gjournal_check()
 {
-	fs_head
-	atf_set "require.kmods" "geom_journal"
-}
-crash_gjournal_body()
-{
-	gjournal_mount
+	gjournal_mount "$1"
 	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" crashjournal \
 	    "$(pwd)/mnt" "$device" "$(pwd)/crash.img"
 	# The copy has the journal id and the disk name of the original: put
@@ -296,11 +299,33 @@ crash_gjournal_body()
 	journal_wait "$device"
 	# The crash left the inode counted as unreferenced, and the fast
 	# gjournal check of fsck_ffs -p frees it.
-	atf_check -o match:'unrefs[[:space:]]+1$' dumpfs "$device.journal"
+	# dumpfs shows the count of UFS2 only.
+	[ "$1" = 1 ] || atf_check -o match:'unrefs[[:space:]]+1$' \
+	    dumpfs "$device.journal"
 	crash_check "$device.journal"
-	atf_check -o match:'unrefs[[:space:]]+0$' dumpfs "$device.journal"
+	[ "$1" = 1 ] || atf_check -o match:'unrefs[[:space:]]+0$' \
+	    dumpfs "$device.journal"
+	atf_check mount -o ro "$device.journal" "$(pwd)/mnt"
+	atf_check -o inline:named cat mnt/neighbor
 }
+
+atf_test_case crash_gjournal cleanup
+crash_gjournal_head()
+{
+	fs_head
+	atf_set "require.kmods" "geom_journal"
+}
+crash_gjournal_body() { crash_gjournal_check 2; }
 crash_gjournal_cleanup() { fs_cleanup; }
+
+atf_test_case crash_gjournal_ufs1 cleanup
+crash_gjournal_ufs1_head()
+{
+	fs_head
+	atf_set "require.kmods" "geom_journal"
+}
+crash_gjournal_ufs1_body() { crash_gjournal_check 1; }
+crash_gjournal_ufs1_cleanup() { fs_cleanup; }
 
 atf_test_case path_unmount cleanup
 path_unmount_head() { fs_head; }
@@ -393,5 +418,7 @@ atf_init_test_cases()
 	atf_add_test_case crash
 	atf_add_test_case crash_suj
 	atf_add_test_case crash_suj_named
+	atf_add_test_case crash_suj_fresh
 	atf_add_test_case crash_gjournal
+	atf_add_test_case crash_gjournal_ufs1
 }

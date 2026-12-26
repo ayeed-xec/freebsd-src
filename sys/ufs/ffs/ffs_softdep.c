@@ -349,6 +349,13 @@ softdep_tmpfile_linked(struct inode *ip)
 	panic("%s called", __func__);
 }
 
+int
+softdep_tmpfile_prelink(struct inode *ip)
+{
+
+	panic("%s called", __func__);
+}
+
 void
 softdep_setup_rmdir(struct inode *dp, struct inode *ip)
 {
@@ -5199,6 +5206,48 @@ softdep_setup_tmpfile(struct inode *dp, struct inode *ip)
 }
 
 /*
+ * Called before linkat(2) gives an O_TMPFILE inode its first name.  The
+ * write of the unlinked list marks the inode complete before the bitmap
+ * that allocates it is on disk (handle_written_sbdep()), which is right only
+ * for an inode without a name.  Write the bitmap first.
+ */
+int
+softdep_tmpfile_prelink(struct inode *ip)
+{
+	struct inodedep *inodedep;
+	struct inoref *inoref;
+	struct ufsmount *ump;
+	struct buf *bp;
+	int error;
+
+	ump = ITOUMP(ip);
+	ACQUIRE_LOCK(ump);
+again:
+	while (inodedep_lookup(UFSTOVFS(ump), ip->i_number, 0,
+	    &inodedep) != 0 && inodedep->id_bmsafemap != NULL) {
+		/* The bitmap depends on the journal records. */
+		TAILQ_FOREACH(inoref, &inodedep->id_inoreflst, if_deps) {
+			if ((inoref->if_state & (DEPCOMPLETE | GOINGAWAY)) ==
+			    DEPCOMPLETE) {
+				jwait(&inoref->if_list, MNT_WAIT);
+				goto again;
+			}
+		}
+		bp = getdirtybuf(inodedep->id_bmsafemap->sm_buf,
+		    LOCK_PTR(ump), MNT_WAIT);
+		if (bp == NULL)
+			continue;
+		FREE_LOCK(ump);
+		error = bwrite(bp);
+		if (error != 0)
+			return (error);
+		ACQUIRE_LOCK(ump);
+	}
+	FREE_LOCK(ump);
+	return (0);
+}
+
+/*
  * Called after linkat(2) gave an O_TMPFILE inode its first name.  The
  * jaddref of the name must be on disk before the inode leaves the unlinked
  * list, so that a crash in between cannot leave an unreferenced inode.
@@ -7935,7 +7984,7 @@ softdep_freefile(
 			    ((struct jaddref *)inoref)->ja_diradd == NULL &&
 			    (inoref->if_state & (GOINGAWAY | COMPLETE)) == 0) {
 				cancel_jaddref((struct jaddref *)inoref,
-				    inodedep, &inodedep->id_inowait);
+				    inodedep, &inodedep->id_bufwait);
 				break;
 			}
 		}

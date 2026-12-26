@@ -1131,6 +1131,11 @@ ufs_link(
 		error = EPERM;
 		goto out;
 	}
+	if ((ip->i_flag & IN_TMPFILE) != 0 && DOINGSUJ(vp)) {
+		error = softdep_tmpfile_prelink(ip);
+		if (error != 0)
+			goto out;
+	}
 
 	ip->i_effnlink++;
 	ip->i_nlink++;
