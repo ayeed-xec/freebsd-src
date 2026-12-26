@@ -33,6 +33,7 @@
 enum nodetype {
 	NODE_FILE,
 	NODE_FIFO,
+	NODE_TMPFILE,
 };
 
 /*
@@ -106,6 +107,13 @@ create_setgid(enum nodetype type, uid_t uid, gid_t gid, const gid_t *groups,
 			if (mkfifo("mnt/dir/a", 02644) != 0)
 				_exit(errno);
 			break;
+		case NODE_TMPFILE:
+			fd = open("mnt/dir", O_WRONLY | O_TMPFILE, 02755);
+			if (fd < 0 || linkat(fd, "", AT_FDCWD, "mnt/dir/a",
+			    AT_EMPTY_PATH) != 0)
+				_exit(errno);
+			(void)close(fd);
+			break;
 		}
 		_exit(0);
 	}
@@ -152,6 +160,42 @@ ATF_TC_BODY(nonmember_fifo, tc)
 	    nitems(groups)), "S_ISGID was not cleared");
 }
 ATF_TC_CLEANUP(nonmember_fifo, tc)
+{
+	unmount_tmpfs();
+}
+
+ATF_TC_WITH_CLEANUP(nonmember_tmpfile);
+ATF_TC_HEAD(nonmember_tmpfile, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(nonmember_tmpfile, tc)
+{
+	const gid_t groups[] = { TEST_GID };
+
+	mount_tmpfs();
+	ATF_REQUIRE_MSG(!create_setgid(NODE_TMPFILE, TEST_UID, TEST_GID, groups,
+	    nitems(groups)), "S_ISGID was not cleared");
+}
+ATF_TC_CLEANUP(nonmember_tmpfile, tc)
+{
+	unmount_tmpfs();
+}
+
+ATF_TC_WITH_CLEANUP(member_tmpfile);
+ATF_TC_HEAD(member_tmpfile, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(member_tmpfile, tc)
+{
+	const gid_t groups[] = { DIR_GID };
+
+	mount_tmpfs();
+	ATF_REQUIRE_MSG(create_setgid(NODE_TMPFILE, TEST_UID, DIR_GID, groups,
+	    nitems(groups)), "S_ISGID was cleared");
+}
+ATF_TC_CLEANUP(member_tmpfile, tc)
 {
 	unmount_tmpfs();
 }
@@ -214,6 +258,8 @@ ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, nonmember_file);
 	ATF_TP_ADD_TC(tp, nonmember_fifo);
+	ATF_TP_ADD_TC(tp, nonmember_tmpfile);
+	ATF_TP_ADD_TC(tp, member_tmpfile);
 	ATF_TP_ADD_TC(tp, member_file);
 	ATF_TP_ADD_TC(tp, supplementary_member_file);
 	ATF_TP_ADD_TC(tp, privileged_file);
