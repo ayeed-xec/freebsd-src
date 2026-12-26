@@ -137,6 +137,8 @@ ufs_inactive(
 				(void) vn_start_secondary_write(vp, &mp,
 								V_WAIT);
 			} else {
+				/* The failed call cleared mp. */
+				mp = vp->v_mount;
 				MNT_ILOCK(mp);
 				if ((mp->mnt_kern_flag &
 				     (MNTK_SUSPEND2 | MNTK_SUSPENDED)) == 0) {

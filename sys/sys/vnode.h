@@ -457,6 +457,8 @@ extern int		vttoif_tab[];
 
 #define	VS_SKIP_UNMOUNT	0x0001	/* vfs_write_suspend: fail if the
 				   filesystem is being unmounted */
+#define	VS_NOWAIT	0x0002	/* vfs_write_suspend: fail if the
+				   filesystem is already suspended */
 
 #define	VREF(vp)	vref(vp)
 
