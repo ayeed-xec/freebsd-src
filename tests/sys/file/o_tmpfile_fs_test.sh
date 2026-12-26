@@ -281,8 +281,9 @@ crash_suj_fresh_head() { fs_head; }
 crash_suj_fresh_body()
 {
 	ufs_mount -O 2 -j
-	# A crash can lose the block with which a directory grows, also for
-	# ordinary files: let the root directory grow first.
+	# newfs -j leaves the root directory with a full block, and the first
+	# new name truncates it.  A crash can catch that truncation half done,
+	# also for ordinary files: let it finish first.
 	atf_check touch mnt/first
 	atf_check umount "$(pwd)/mnt"
 	atf_check mount "$device" "$(pwd)/mnt"
@@ -290,11 +291,12 @@ crash_suj_fresh_body()
 	    "$(pwd)/mnt" "$device" "$(pwd)/crash.img" "$(pwd)/mnt/named"
 	crash_disk
 	atf_check -o ignore -e ignore fsck_ffs -p "$crashdev"
-	# The journal recovery leaves the free counts of the superblock to
-	# mount(8), but the bitmaps must be right.
+	# The journal recovery can leave wrong free counts in the superblock,
+	# also for ordinary files.
 	atf_check -o save:check.log fsck_ffs -fn "$crashdev"
 	atf_check -s exit:1 grep -E \
-	    'UNREF|CLEAR\?|MARKED FREE|SUMMARY INFORMATION|BIT MAPS' check.log
+	    'UNREF|CLEAR\?|MARKED FREE|INCORRECT|SUMMARY INFORMATION|BIT MAPS' \
+	    check.log
 	atf_check umount "$(pwd)/mnt"
 	atf_check mount -o ro "$crashdev" "$(pwd)/mnt"
 	atf_check -o inline:unnamed cat mnt/named
