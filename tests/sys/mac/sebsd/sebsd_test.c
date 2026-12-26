@@ -132,9 +132,9 @@ load_policy(const atf_tc_t *tc)
 
 /*
  * Load the policy with other bits in its config word, with a map of
- * permissive types, and with another fs_use rule for tmpfs.  The words follow the magic, the signature and the
- * version; the two empty bit maps are the capabilities and the permissive
- * types.
+ * permissive types, and with another fs_use rule for tmpfs.  The words
+ * follow the magic, the signature and the version; the two empty bit maps
+ * are the capabilities and the permissive types.
  */
 static void
 load_changed(const atf_tc_t *tc, uint32_t config, uint64_t permissive,
