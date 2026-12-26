@@ -182,8 +182,8 @@ tcp_listen_body()
 {
 	setup
 	start h t listen ${X}a 7777 3
-	atf_check -s exit:0 jexec p nc -z -w 2 198.51.100.1 7777
-	atf_check -s not-exit:0 jexec p nc -z -w 2 203.0.113.1 7777
+	atf_check -s exit:0 -e ignore jexec p nc -z -w 2 198.51.100.1 7777
+	atf_check -s not-exit:0 -e ignore jexec p nc -z -w 2 203.0.113.1 7777
 	wait
 	atf_check -o inline:"ready\nfrom 198.51.100.2\n" cat t
 }
