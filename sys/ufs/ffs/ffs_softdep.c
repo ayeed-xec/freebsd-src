@@ -336,6 +336,27 @@ softdep_revert_link(struct inode *dp, struct inode *ip)
 }
 
 void
+softdep_setup_tmpfile(struct inode *dp, struct inode *ip)
+{
+
+	panic("%s called", __func__);
+}
+
+void
+softdep_tmpfile_linked(struct inode *ip)
+{
+
+	panic("%s called", __func__);
+}
+
+int
+softdep_tmpfile_prelink(struct inode *ip)
+{
+
+	panic("%s called", __func__);
+}
+
+void
 softdep_setup_rmdir(struct inode *dp, struct inode *ip)
 {
 
@@ -4055,8 +4076,26 @@ handle_written_jaddref(struct jaddref *jaddref)
 	if (inodedep_lookup(jaddref->ja_list.wk_mp, jaddref->ja_ino,
 	    0, &inodedep) == 0)
 		panic("handle_written_jaddref: Lost inodedep.");
-	if (jaddref->ja_diradd == NULL)
-		panic("handle_written_jaddref: No dependency");
+	if (jaddref->ja_diradd == NULL) {
+		/*
+		 * The allocation of an O_TMPFILE inode, which no directory
+		 * entry waits on (softdep_setup_tmpfile()).  The record may
+		 * go once the unlinked list on disk has the inode.
+		 */
+		KASSERT((jaddref->ja_state & NEWBLOCK) != 0,
+		    ("handle_written_jaddref: No dependency"));
+		TAILQ_REMOVE(&inodedep->id_inoreflst, &jaddref->ja_ref,
+		    if_deps);
+		if ((inodedep->id_state & UNLINKONLIST) != 0)
+			free_jsegdep(jsegdep);
+		else
+			jwork_insert(&inodedep->id_bufwait, jsegdep);
+		inodedep->id_state |= ONDEPLIST;
+		LIST_INSERT_HEAD(&inodedep->id_bmsafemap->sm_inodedephd,
+		    inodedep, id_deps);
+		free_jaddref(jaddref);
+		return;
+	}
 	if (jaddref->ja_diradd->da_list.wk_type == D_DIRADD) {
 		diradd = jaddref->ja_diradd;
 		WORKLIST_INSERT(&inodedep->id_bufwait, &diradd->da_list);
@@ -4909,7 +4948,8 @@ inodedep_lookup_ip(struct inode *ip)
 	(void) inodedep_lookup(ITOVFS(ip), ip->i_number, DEPALLOC,
 	    &inodedep);
 	inodedep->id_nlinkdelta = ip->i_nlink - ip->i_effnlink;
-	KASSERT((inodedep->id_state & UNLINKED) == 0, ("inode unlinked"));
+	KASSERT((inodedep->id_state & UNLINKED) == 0 ||
+	    (ip->i_flag & IN_TMPFILE) != 0, ("inode unlinked"));
 
 	return (inodedep);
 }
@@ -5132,6 +5172,112 @@ softdep_revert_link(struct inode *dp, struct inode *ip)
 		cancel_jaddref(jaddref, inodedep, &inodedep->id_inowait);
 	}
 	FREE_LOCK(ITOUMP(dp));
+}
+
+/*
+ * Called for an O_TMPFILE inode on a journaled file system, which has no
+ * name.  The jaddref that softdep_setup_inomapdep() made for the
+ * allocation goes to the journal with no directory entry, so journal
+ * recovery frees the inode, and the inode goes on the unlinked list, which
+ * frees it after the journal has moved on.
+ */
+void
+softdep_setup_tmpfile(struct inode *dp, struct inode *ip)
+{
+	struct inodedep *inodedep;
+	struct jaddref *jaddref;
+	struct ufsmount *ump;
+
+	ump = ITOUMP(dp);
+	KASSERT(MOUNTEDSUJ(UFSTOVFS(ump)) != 0,
+	    ("softdep_setup_tmpfile called on non-journaling filesystem"));
+	KASSERT(ip->i_nlink == 0,
+	    ("softdep_setup_tmpfile: Invalid link count."));
+	ACQUIRE_LOCK(ump);
+	inodedep = inodedep_lookup_ip(ip);
+	jaddref = (struct jaddref *)TAILQ_LAST(&inodedep->id_inoreflst,
+	    inoreflst);
+	KASSERT(jaddref != NULL && jaddref->ja_parent == dp->i_number &&
+	    (jaddref->ja_state & NEWBLOCK) != 0,
+	    ("softdep_setup_tmpfile: No addref structure present."));
+	add_to_journal(&jaddref->ja_list);
+	unlinked_inodedep(UFSTOVFS(ump), inodedep);
+	FREE_LOCK(ump);
+}
+
+/*
+ * Called before linkat(2) gives an O_TMPFILE inode its first name.  The
+ * write of the unlinked list marks the inode complete before the bitmap
+ * that allocates it is on disk (handle_written_sbdep()), which is right only
+ * for an inode without a name.  Write the bitmap first.
+ */
+int
+softdep_tmpfile_prelink(struct inode *ip)
+{
+	struct inodedep *inodedep;
+	struct inoref *inoref;
+	struct ufsmount *ump;
+	struct buf *bp;
+	int error;
+
+	ump = ITOUMP(ip);
+	ACQUIRE_LOCK(ump);
+again:
+	while (inodedep_lookup(UFSTOVFS(ump), ip->i_number, 0,
+	    &inodedep) != 0 && inodedep->id_bmsafemap != NULL) {
+		/* The bitmap depends on the journal records. */
+		TAILQ_FOREACH(inoref, &inodedep->id_inoreflst, if_deps) {
+			if ((inoref->if_state & (DEPCOMPLETE | GOINGAWAY)) ==
+			    DEPCOMPLETE) {
+				jwait(&inoref->if_list, MNT_WAIT);
+				goto again;
+			}
+		}
+		bp = getdirtybuf(inodedep->id_bmsafemap->sm_buf,
+		    LOCK_PTR(ump), MNT_WAIT);
+		if (bp == NULL)
+			continue;
+		FREE_LOCK(ump);
+		error = bwrite(bp);
+		if (error != 0)
+			return (error);
+		ACQUIRE_LOCK(ump);
+	}
+	FREE_LOCK(ump);
+	return (0);
+}
+
+/*
+ * Called after linkat(2) gave an O_TMPFILE inode its first name.  The
+ * jaddref of the name must be on disk before the inode leaves the unlinked
+ * list, so that a crash in between cannot leave an unreferenced inode.
+ */
+void
+softdep_tmpfile_linked(struct inode *ip)
+{
+	struct inodedep *inodedep;
+	struct inoref *inoref;
+	struct ufsmount *ump;
+
+	ump = ITOUMP(ip);
+	ACQUIRE_LOCK(ump);
+again:
+	if (inodedep_lookup(UFSTOVFS(ump), ip->i_number, 0, &inodedep) == 0 ||
+	    (inodedep->id_state & UNLINKED) == 0) {
+		FREE_LOCK(ump);
+		return;
+	}
+	TAILQ_FOREACH(inoref, &inodedep->id_inoreflst, if_deps) {
+		if (inoref->if_list.wk_type == D_JADDREF &&
+		    ((struct jaddref *)inoref)->ja_diradd != NULL &&
+		    (inoref->if_state & (DEPCOMPLETE | GOINGAWAY)) ==
+		    DEPCOMPLETE) {
+			jwait(&inoref->if_list, MNT_WAIT);
+			goto again;
+		}
+	}
+	clear_unlinked_inodedep(inodedep);
+	FREE_LOCK(ump);
 }
 
 /*
@@ -7784,6 +7930,7 @@ softdep_freefile(
 	struct inodedep *inodedep;
 	struct freefile *freefile;
 	struct freeblks *freeblks;
+	struct inoref *inoref;
 	struct ufsmount *ump;
 
 	ump = ITOUMP(ip);
@@ -7826,6 +7973,20 @@ softdep_freefile(
 			TAILQ_REMOVE(&inodedep->id_freeblklst, freeblks,
 			    fb_next);
 			freeblks->fb_state &= ~ONDEPLIST;
+		}
+		/*
+		 * Cancel the allocation of an O_TMPFILE inode that is not
+		 * written to the journal yet (softdep_setup_tmpfile()), as
+		 * softdep_revert_create() does for a failed create.
+		 */
+		TAILQ_FOREACH(inoref, &inodedep->id_inoreflst, if_deps) {
+			if (inoref->if_list.wk_type == D_JADDREF &&
+			    ((struct jaddref *)inoref)->ja_diradd == NULL &&
+			    (inoref->if_state & (GOINGAWAY | COMPLETE)) == 0) {
+				cancel_jaddref((struct jaddref *)inoref,
+				    inodedep, &inodedep->id_bufwait);
+				break;
+			}
 		}
 		/*
 		 * Remove this inode from the unlinked list.

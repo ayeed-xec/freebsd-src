@@ -481,6 +481,7 @@ typedef int (__sys_thr_sigqueueinfo_t)(pid_t, long, int, const struct __siginfo 
 typedef int (__sys_thr_get_name_t)(long, char *, size_t);
 typedef void * (__sys_mremap_t)(void *, size_t, size_t, int, void *);
 typedef pid_t (__sys_rfork_ids_t)(int, struct rfork_ids *);
+typedef int (__sys_mname_t)(void *, size_t, const char *);
 typedef int (__sys_epoll_ctl_t)(int, int, int, struct epoll_event *);
 typedef int (__sys_epoll_pwait2_t)(int, struct epoll_event *, int, const struct timespec *, const sigset_t *);
 typedef ssize_t (__sys_extattr_get_at_t)(int, const char *, int, int, const char *, void *, size_t);
@@ -905,6 +906,7 @@ int __sys_thr_sigqueueinfo(pid_t pid, long id, int sig, const struct __siginfo *
 int __sys_thr_get_name(long id, char * name, size_t len);
 void * __sys_mremap(void * old_address, size_t old_size, size_t new_size, int flags, void * new_address);
 pid_t __sys_rfork_ids(int flags, struct rfork_ids * ids);
+int __sys_mname(void * addr, size_t len, const char * name);
 int __sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event * event);
 int __sys_epoll_pwait2(int epfd, struct epoll_event * events, int maxevents, const struct timespec * timeout, const sigset_t * sigmask);
 ssize_t __sys_extattr_get_at(int fd, const char * path, int flag, int attrnamespace, const char * attrname, void * data, size_t nbytes);

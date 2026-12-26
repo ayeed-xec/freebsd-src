@@ -31,6 +31,6 @@ TESTSDIR=	${TESTSBASE}/sys/fs/asysfs
 
 ATF_TESTS_C+=	asysfs_test
 
-LIBADD+=	util
+LIBADD+=	jail util
 
 .include <bsd.test.mk>

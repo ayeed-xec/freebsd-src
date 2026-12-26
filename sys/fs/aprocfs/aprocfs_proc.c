@@ -33,8 +33,10 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/capsicum.h>
 #include <sys/cpuset.h>
 #include <sys/exec.h>
+#include <sys/fcntl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
 #include <sys/jail.h>
@@ -48,22 +50,30 @@
 #include <sys/sbuf.h>
 #include <sys/sched.h>
 #include <sys/smp.h>
+#include <sys/socket.h>
+#include <sys/socketvar.h>
 #include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/sysent.h>
 #include <sys/ucred.h>
+#include <sys/un.h>
+#include <sys/unpcb.h>
 #include <sys/user.h>
 #include <sys/vnode.h>
+
+#include <net/if.h>
+#include <net/if_var.h>
+#include <net/vnet.h>
 
 #include <vm/vm.h>
 #include <vm/pmap.h>
 #include <vm/vm_map.h>
 
+#include <security/mac/mac_framework.h>
+
 #include <fs/aprocfs/aprocfs.h>
 
-/* bionic-freebsd counts clock ticks in Android's HZ. */
-#define	APROCFS_CLK_TCK		100
 /* The longest name that Linux gives a task. */
 #define	APROCFS_COMMLEN		16
 /* The column where the name starts in a maps line, as on Linux. */
@@ -119,13 +129,22 @@ static int	aprocfs_do_cmdline(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_comm(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
+static int	aprocfs_do_cwd(struct thread *td,
+		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_exe(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_fd(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
+static int	aprocfs_do_fdinfo(struct thread *td,
+		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_maps(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb,
 		    off_t limit);
+static int	aprocfs_do_mounts(struct thread *td,
+		    const struct aprocfs_key *key, struct sbuf *sb);
+static int	aprocfs_do_netlink(struct thread *td,
+		    const struct aprocfs_key *key, struct sbuf *sb);
+static int	aprocfs_do_netunix(struct thread *td, struct sbuf *sb);
 static int	aprocfs_do_pidmax(struct thread *td, struct sbuf *sb);
 static int	aprocfs_do_stat(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
@@ -135,6 +154,7 @@ static int	aprocfs_do_version(struct thread *td, struct sbuf *sb);
 static int	aprocfs_maps_drain(void *arg, const char *data, int len);
 static void	aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 		    const struct kinfo_vmentry *kve);
+static void	aprocfs_mntfield(struct sbuf *sb, const char *s);
 static int	aprocfs_pinfo_get(struct thread *td,
 		    const struct aprocfs_key *key, struct aprocfs_pinfo *pi);
 static void	aprocfs_sched(const struct kinfo_proc *ki, int *prio,
@@ -146,6 +166,8 @@ static char	aprocfs_state(const struct kinfo_proc *ki);
 static const char *aprocfs_state_name(char state);
 static int	aprocfs_tdpick_drain(void *arg, const char *data, int len);
 static uint64_t	aprocfs_ticks(const struct timeval *tv);
+static int	aprocfs_unix_list(struct thread *td, const char *name,
+		    struct sbuf *sb);
 
 /*
  * Find the process of a node and check that the reader can see it, and,
@@ -201,8 +223,122 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_stat(td, key, sb));
 	case APROCFS_STATUS:
 		return (aprocfs_do_status(td, key, sb));
+	case APROCFS_NETUNIX:
+		return (aprocfs_do_netunix(td, sb));
+	case APROCFS_MOUNTS:
+		return (aprocfs_do_mounts(td, key, sb));
+	case APROCFS_FDINFO:
+		return (aprocfs_do_fdinfo(td, key, sb));
+	case APROCFS_NETDEVSTAT:
+	case APROCFS_IFINET6:
+	case APROCFS_ROUTE:
+	case APROCFS_TCP:
+	case APROCFS_TCP6:
+	case APROCFS_UDP:
+	case APROCFS_UDP6:
+	case APROCFS_RAW:
+	case APROCFS_RAW6:
+	case ASYSFS_NETADDR:
+		return (aprocfs_netfill(td, key, sb));
+	case ASYSFS_PCIUEVENT:
+	case ASYSFS_PCIVENDOR:
+	case ASYSFS_PCIDEVICE:
+	case ASYSFS_PCICLASS:
+	case ASYSFS_PCISUBVENDOR:
+	case ASYSFS_PCISUBDEVICE:
+	case ASYSFS_PCIREVISION:
+	case ASYSFS_PCICONFIG:
+	case ASYSFS_USBUEVENT:
+	case ASYSFS_USBIDVENDOR:
+	case ASYSFS_USBIDPRODUCT:
+	case ASYSFS_USBBUSNUM:
+	case ASYSFS_USBDEVNUM:
+	case ASYSFS_USBMANUFACTURER:
+	case ASYSFS_USBPRODUCT:
+	case ASYSFS_PSTYPE:
+	case ASYSFS_PSONLINE:
+	case ASYSFS_PSPRESENT:
+	case ASYSFS_PSCAPACITY:
+	case ASYSFS_PSSTATUS:
+	case ASYSFS_TZTYPE:
+	case ASYSFS_TZTEMP:
+		return (aprocfs_devfill(td, key, sb));
+	case APROCFS_UPTIME:
+	case APROCFS_SYSSTAT:
+	case APROCFS_MEMINFO:
+	case APROCFS_VMSTAT:
+	case APROCFS_FILESYSTEMS:
+	case APROCFS_MODULES:
+	case APROCFS_PARTITIONS:
+	case APROCFS_HOSTNAME:
+	case APROCFS_DOMAINNAME:
+	case APROCFS_OSRELEASE:
+	case APROCFS_OSTYPE:
+	case APROCFS_KVERSION:
+	case APROCFS_THREADSMAX:
+	case APROCFS_BOOTID:
+	case APROCFS_UUID:
+	case APROCFS_ENTROPY:
+	case APROCFS_POOLSIZE:
+		return (aprocfs_sysfill(td, key, sb));
+	/*
+	 * The CPUs that run threads.  FreeBSD has no CPU hot plug, so the
+	 * present CPUs are the same.  bionic-freebsd counts them through
+	 * AT_NCPUS.
+	 */
+	case ASYSFS_ONLINE:
+	case ASYSFS_PRESENT:
+		aprocfs_cpulist(sb, &all_cpus);
+		return (0);
+	case ASYSFS_POSSIBLE:
+		sbuf_printf(sb, "0-%u\n", mp_maxid);
+		return (0);
 	default:
 		return (EINVAL);
+	}
+}
+
+int
+aprocfs_bin_start(struct thread *td, struct aprocfs_bin *ab)
+{
+
+	switch (ab->ab_key->ak_type) {
+	case APROCFS_KPAGECOUNT:
+	case APROCFS_KPAGEFLAGS:
+		return (aprocfs_kpage_start(ab));
+	case APROCFS_PAGEMAP:
+		return (aprocfs_pagemap_start(td, ab));
+	default:
+		return (EINVAL);
+	}
+}
+
+int
+aprocfs_bin_fill(struct aprocfs_bin *ab, uint64_t first, u_int n,
+    uint64_t *buf)
+{
+
+	switch (ab->ab_key->ak_type) {
+	case APROCFS_KPAGECOUNT:
+	case APROCFS_KPAGEFLAGS:
+		return (aprocfs_kpage_fill(ab, first, n, buf));
+	case APROCFS_PAGEMAP:
+		return (aprocfs_pagemap_fill(ab, first, n, buf));
+	default:
+		return (EINVAL);
+	}
+}
+
+void
+aprocfs_bin_end(struct thread *td, struct aprocfs_bin *ab)
+{
+
+	switch (ab->ab_key->ak_type) {
+	case APROCFS_PAGEMAP:
+		aprocfs_pagemap_end(td, ab);
+		break;
+	default:
+		break;
 	}
 }
 
@@ -217,11 +353,270 @@ aprocfs_link(struct thread *td, const struct aprocfs_key *key,
 		return (0);
 	case APROCFS_EXE:
 		return (aprocfs_do_exe(td, key, sb));
+	case APROCFS_CWD:
+		return (aprocfs_do_cwd(td, key, sb));
 	case APROCFS_FD:
 		return (aprocfs_do_fd(td, key, sb));
+	case ASYSFS_NETLINK:
+		return (aprocfs_do_netlink(td, key, sb));
+	case APROCFS_MOUNTSLINK:
+		sbuf_cat(sb, "self/mounts");
+		return (0);
 	default:
 		return (EINVAL);
 	}
+}
+
+/*
+ * Find the index of interface "name" in the vnet of the reader's jail.  An
+ * interface node of asysfs is keyed by that index.
+ */
+int
+aprocfs_ifindex(struct thread *td, const char *name, size_t len, u_int *idxp)
+{
+	char ifname[IFNAMSIZ];
+	if_t ifp;
+
+	if (len == 0 || len >= sizeof(ifname))
+		return (ENOENT);
+	memcpy(ifname, name, len);
+	ifname[len] = '\0';
+	CURVNET_SET(TD_TO_VNET(td));
+	ifp = ifunit_ref(ifname);
+	CURVNET_RESTORE();
+	if (ifp == NULL)
+		return (ENOENT);
+	*idxp = if_getindex(ifp);
+	if_rele(ifp);
+	return (0);
+}
+
+/* class/net/<if> leads to the directory of the interface, as on Linux. */
+static int
+aprocfs_do_netlink(struct thread *td, const struct aprocfs_key *key,
+    struct sbuf *sb)
+{
+	struct epoch_tracker et;
+	char ifname[IFNAMSIZ];
+	if_t ifp;
+
+	CURVNET_SET(TD_TO_VNET(td));
+	NET_EPOCH_ENTER(et);
+	ifp = ifnet_byindex(key->ak_id);
+	if (ifp != NULL)
+		strlcpy(ifname, if_name(ifp), sizeof(ifname));
+	NET_EPOCH_EXIT(et);
+	CURVNET_RESTORE();
+	if (ifp == NULL)
+		return (ENOENT);
+	sbuf_printf(sb, "../../devices/virtual/net/%s", ifname);
+	return (0);
+}
+
+/*
+ * mounts: the mounts that the process sees, as getfsstat(2) gives them to
+ * it: the jail check, the MAC check and the paths below the jail root.  One
+ * line each, "source mountpoint type options 0 0" as in proc_mounts(5),
+ * with the FreeBSD type names.
+ */
+static int
+aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
+    struct sbuf *sb)
+{
+	struct mount *mp, *nmp;
+	struct statfs *sp;
+	struct ucred *cred;
+	struct proc *p;
+	int error;
+
+	error = aprocfs_getproc(td, key, 0, &p);
+	if (error != 0)
+		return (error);
+	cred = crhold(p->p_ucred);
+	PROC_UNLOCK(p);
+	sp = malloc(sizeof(*sp), M_APROCFS, M_WAITOK);
+	mtx_lock(&mountlist_mtx);
+	for (mp = TAILQ_FIRST(&mountlist); mp != NULL; mp = nmp) {
+		if (prison_canseemount(cred, mp) != 0) {
+			nmp = TAILQ_NEXT(mp, mnt_list);
+			continue;
+		}
+#ifdef MAC
+		if (mac_mount_check_stat(cred, mp) != 0) {
+			nmp = TAILQ_NEXT(mp, mnt_list);
+			continue;
+		}
+#endif
+		/* On success this drops the mount list lock. */
+		if (vfs_busy(mp, MBF_NOWAIT | MBF_MNTLSTLOCK) != 0) {
+			nmp = TAILQ_NEXT(mp, mnt_list);
+			continue;
+		}
+		*sp = mp->mnt_stat;
+		prison_enforce_statfs(cred, mp, sp);
+		aprocfs_mntfield(sb, sp->f_mntfromname);
+		sbuf_putc(sb, ' ');
+		aprocfs_mntfield(sb, sp->f_mntonname);
+		sbuf_putc(sb, ' ');
+		aprocfs_mntfield(sb, sp->f_fstypename);
+		sbuf_cat(sb, (sp->f_flags & MNT_RDONLY) != 0 ? " ro" : " rw");
+		if ((sp->f_flags & MNT_NOSUID) != 0)
+			sbuf_cat(sb, ",nosuid");
+		if ((sp->f_flags & MNT_NOEXEC) != 0)
+			sbuf_cat(sb, ",noexec");
+		if ((sp->f_flags & MNT_SYNCHRONOUS) != 0)
+			sbuf_cat(sb, ",sync");
+		if ((sp->f_flags & MNT_NOATIME) != 0)
+			sbuf_cat(sb, ",noatime");
+		sbuf_cat(sb, " 0 0\n");
+		mtx_lock(&mountlist_mtx);
+		nmp = TAILQ_NEXT(mp, mnt_list);
+		vfs_unbusy(mp);
+	}
+	mtx_unlock(&mountlist_mtx);
+	free(sp, M_APROCFS);
+	crfree(cred);
+	return (0);
+}
+
+/* A field of mounts, with the octal escapes that getmntent(3) undoes. */
+static void
+aprocfs_mntfield(struct sbuf *sb, const char *s)
+{
+
+	for (; *s != '\0'; s++) {
+		if (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\\')
+			sbuf_printf(sb, "\\%03o", (u_char)*s);
+		else
+			sbuf_putc(sb, *s);
+	}
+}
+
+/*
+ * net/unix: one line for each UNIX socket that the reader can see.  The
+ * sysctls run with the reader's credential, so cr_cansee() hides the
+ * sockets of other jails.
+ */
+static int
+aprocfs_do_netunix(struct thread *td, struct sbuf *sb)
+{
+	static const char *const lists[] = {
+		"net.local.stream.pcblist",
+		"net.local.dgram.pcblist",
+		"net.local.seqpacket.pcblist"
+	};
+	size_t i;
+	int error;
+
+	sbuf_cat(sb,
+	    "Num       RefCount Protocol Flags    Type St Inode Path\n");
+	for (i = 0; i < nitems(lists); i++) {
+		error = aprocfs_unix_list(td, lists[i], sb);
+		if (error != 0)
+			return (error);
+	}
+	return (0);
+}
+
+static int
+aprocfs_unix_cmp(const void *a, const void *b)
+{
+	kvaddr_t x, y;
+
+	x = *(const kvaddr_t *)a;
+	y = *(const kvaddr_t *)b;
+	return (x < y ? -1 : x > y);
+}
+
+/*
+ * The lines of one pcblist sysctl.  As on Linux, the count of references
+ * is two and one for each socket connected to this one, and a socket with
+ * a peer in either direction shows as connected; so does a stream socket
+ * that FreeBSD marks connected.  No kernel address is shown.
+ */
+static int
+aprocfs_unix_list(struct thread *td, const char *name, struct sbuf *sb)
+{
+	struct xunpcb *xp, *xu;
+	struct xunpgen *xug;
+	kvaddr_t *conns, *cp, *last;
+	char *buf, *end;
+	size_t len, nconns, plen;
+	u_int refs, st;
+	int error;
+
+	/* kernel_sysctl() gives the length back in retval only. */
+	for (;;) {
+		error = kernel_sysctlbyname(td, __DECONST(char *, name), NULL,
+		    NULL, NULL, 0, &len, 0);
+		if (error != 0)
+			return (error);
+		len += len / 8 + sizeof(*xu);
+		buf = malloc(len, M_APROCFS, M_WAITOK);
+		error = kernel_sysctlbyname(td, __DECONST(char *, name), buf,
+		    &len, NULL, 0, &len, 0);
+		if (error != ENOMEM)
+			break;
+		free(buf, M_APROCFS);
+	}
+	xug = (struct xunpgen *)buf;
+	if (error == 0 &&
+	    (len < sizeof(*xug) || xug->xug_len != sizeof(*xug)))
+		error = EINVAL;
+	if (error != 0) {
+		free(buf, M_APROCFS);
+		return (error);
+	}
+
+	/* The records end with a second xunpgen.  Sort the peers to count. */
+	end = buf + len;
+	conns = malloc(len / sizeof(*xu) * sizeof(*conns), M_APROCFS,
+	    M_WAITOK);
+	nconns = 0;
+	for (xp = (struct xunpcb *)(buf + xug->xug_len);
+	    (char *)xp + sizeof(*xp) <= end && xp->xu_len == sizeof(*xp);
+	    xp++)
+		conns[nconns++] = xp->unp_conn;
+	qsort(conns, nconns, sizeof(*conns), aprocfs_unix_cmp);
+	for (xu = (struct xunpcb *)(buf + xug->xug_len);
+	    (char *)xu + sizeof(*xu) <= end && xu->xu_len == sizeof(*xu);
+	    xu++) {
+		refs = 2;
+		cp = bsearch(&xu->xu_unpp, conns, nconns, sizeof(*conns),
+		    aprocfs_unix_cmp);
+		if (cp != NULL) {
+			last = conns + nconns;
+			while (cp > conns && cp[-1] == xu->xu_unpp)
+				cp--;
+			for (; cp < last && *cp == xu->xu_unpp; cp++)
+				refs++;
+		}
+		if (xu->xu_socket.so_type == SOCK_DGRAM)
+			st = xu->unp_conn != 0 || refs > 2 ? 3 : 1;
+		else if ((xu->xu_socket.so_state & SS_ISDISCONNECTING) != 0)
+			st = 4;
+		else if ((xu->xu_socket.so_state & SS_ISCONNECTED) != 0)
+			st = 3;
+		else if ((xu->xu_socket.so_state & SS_ISCONNECTING) != 0)
+			st = 2;
+		else
+			st = 1;
+		sbuf_printf(sb, "0000000000000000: %08X %08X %08X "
+		    "%04X %02X %5ju",
+		    refs, 0, (xu->xu_socket.so_options & SO_ACCEPTCONN) != 0 ?
+		    0x10000 : 0, (u_int)xu->xu_socket.so_type, st,
+		    (uintmax_t)xu->xu_ino);
+		plen = xu->xu_addr.sun_len > offsetof(struct sockaddr_un,
+		    sun_path) ? xu->xu_addr.sun_len -
+		    offsetof(struct sockaddr_un, sun_path) : 0;
+		if (plen > 0 && xu->xu_addr.sun_path[0] != '\0')
+			sbuf_printf(sb, " %.*s", (int)plen,
+			    xu->xu_addr.sun_path);
+		sbuf_putc(sb, '\n');
+	}
+	free(conns, M_APROCFS);
+	free(buf, M_APROCFS);
+	return (0);
 }
 
 static int
@@ -362,18 +757,116 @@ aprocfs_do_exe(struct thread *td, const struct aprocfs_key *key,
 }
 
 /*
- * Decide the vnode type of fd/<n> at lookup.  A file with a path is a
- * symbolic link to that path.  Every other descriptor is a node that
- * readlink(2) reads and that open(2) duplicates, as fdescfs(5) does.
+ * cwd: the path of the working directory in the reader's root.  An exiting
+ * process has none; exit1() frees it only after the holds are gone, so a
+ * hold taken before P_WEXIT keeps it.
+ */
+static int
+aprocfs_do_cwd(struct thread *td, const struct aprocfs_key *key,
+    struct sbuf *sb)
+{
+	char *fullpath, *freepath;
+	struct pwd *pwd;
+	struct proc *p;
+	int error;
+
+	error = aprocfs_getproc(td, key, PGET_CANDEBUG, &p);
+	if (error != 0)
+		return (error);
+	if ((p->p_flag & P_WEXIT) != 0) {
+		PROC_UNLOCK(p);
+		return (ENOENT);
+	}
+	_PHOLD(p);
+	PROC_UNLOCK(p);
+	pwd = pwd_hold_proc(p);
+	PRELE(p);
+	error = vn_fullpath(pwd->pwd_cdir, &fullpath, &freepath);
+	if (error == 0) {
+		sbuf_cat(sb, fullpath);
+		free(freepath, M_TEMP);
+	}
+	pwd_drop(pwd);
+	return (error);
+}
+
+/*
+ * fdinfo/<n>: the offset, the open flags as F_GETFL gives them (the native
+ * values that bionic-freebsd uses), the file system id of the mount and the
+ * file number that fd/<n> also shows.
+ */
+static int
+aprocfs_do_fdinfo(struct thread *td, const struct aprocfs_key *key,
+    struct sbuf *sb)
+{
+	struct stat st;
+	struct file *fp;
+	struct mount *mp;
+	struct proc *p;
+	int error, mntid;
+
+	error = aprocfs_getproc(td, key, PGET_CANDEBUG, &p);
+	if (error != 0)
+		return (error);
+	if ((p->p_flag & P_WEXIT) != 0) {
+		PROC_UNLOCK(p);
+		return (ENOENT);
+	}
+	_PHOLD(p);
+	PROC_UNLOCK(p);
+	error = fget_remote(td, p, key->ak_fd, &fp);
+	PRELE(p);
+	if (error != 0)
+		return (ENOENT);
+	error = fo_stat(fp, &st, td->td_ucred);
+	if (error == 0) {
+		/* A forced unmount can clear v_mount. */
+		mp = fp->f_type == DTYPE_VNODE && fp->f_vnode != NULL ?
+		    atomic_load_ptr(&fp->f_vnode->v_mount) : NULL;
+		mntid = mp != NULL ? mp->mnt_stat.f_fsid.val[0] : 0;
+		sbuf_printf(sb, "pos:\t%jd\nflags:\t0%o\nmnt_id:\t%d\n"
+		    "ino:\t%ju\n", (intmax_t)foffset_get(fp),
+		    OFLAGS(fp->f_flag), mntid, (uintmax_t)st.st_ino);
+	}
+	fdrop(fp, td);
+	return (error);
+}
+
+/*
+ * Tell a lookup of fd/<n> whether the descriptor has a path.  An entry
+ * with a path is a symbolic link to it.  For a lookup that follows the
+ * entry, every other descriptor is a node that open(2) duplicates, as
+ * fdescfs(5) does.
+ *
+ * vpp is set for a lookup that follows fd/<n> of the caller's own process.
+ * A vnode with no path then comes back referenced in *vpp, so the lookup
+ * reaches the open file, as Linux does.  A descriptor with limited rights
+ * or with UF_RESOLVE_BENEATH keeps the node: the lookup must not give more
+ * than the descriptor allows.  So does a directory: one with no path is
+ * removed or outside the reader's root, and ".." from it could leave that
+ * root.  So does a file that was opened outside the reader's jail: a new
+ * open could get write access that the jail does not have.
+ *
  * The caller holds the process; it is not locked.
  */
 int
-aprocfs_fd_anon(struct thread *td, struct proc *p, int fd, bool *anonp)
+aprocfs_fd_anon(struct thread *td, struct proc *p, int fd, bool *anonp,
+    struct vnode **vpp)
 {
+	struct filecaps fcaps;
 	char *fullpath, *freepath;
 	struct file *fp;
+	int error;
+	uint8_t fflags;
 
-	if (fget_remote(td, p, fd, &fp) != 0)
+	if (vpp != NULL) {
+		MPASS(p == td->td_proc);
+		*vpp = NULL;
+		fflags = 0;
+		error = fget_cap(td, fd, &cap_no_rights, &fflags, &fp, &fcaps);
+	} else
+		error = fget_remote(td, p, fd, &fp);
+	if (error != 0)
 		return (ENOENT);
 	*anonp = true;
 	if ((fp->f_type == DTYPE_VNODE || fp->f_type == DTYPE_FIFO) &&
@@ -382,6 +875,17 @@ aprocfs_fd_anon(struct thread *td, struct proc *p, int fd, bool *anonp)
 		if (vn_fullpath(fp->f_vnode, &fullpath, &freepath) == 0)
 			*anonp = false;
 		free(freepath, M_TEMP);
+	}
+	if (vpp != NULL) {
+		if (*anonp && fp->f_type == DTYPE_VNODE &&
+		    fp->f_vnode != NULL && fp->f_vnode->v_type != VDIR &&
+		    (fflags & UF_RESOLVE_BENEATH) == 0 &&
+		    filecaps_full(&fcaps) &&
+		    prison_check(td->td_ucred, fp->f_cred) == 0) {
+			vref(fp->f_vnode);
+			*vpp = fp->f_vnode;
+		}
+		filecaps_free(&fcaps);
 	}
 	fdrop(fp, td);
 	return (0);
@@ -402,6 +906,10 @@ aprocfs_do_fd(struct thread *td, const struct aprocfs_key *key,
 	error = aprocfs_getproc(td, key, PGET_CANDEBUG, &p);
 	if (error != 0)
 		return (error);
+	if ((p->p_flag & P_WEXIT) != 0) {
+		PROC_UNLOCK(p);
+		return (ENOENT);
+	}
 	_PHOLD(p);
 	PROC_UNLOCK(p);
 	error = fget_remote(td, p, key->ak_fd, &fp);
@@ -916,11 +1424,12 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 	uintmax_t ino, offset;
 	ssize_t start;
 	u_int devmaj, devmin;
-	bool cow, shared;
+	bool cow, named, shared;
 
 	sb = mc->mc_out;
 	name = "";
 	cow = (kve->kve_flags & KVME_FLAG_COW) != 0;
+	named = false;
 	shared = false;
 	offset = 0;
 	ino = 0;
@@ -947,6 +1456,7 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 		if (mc->mc_shp != 0 && kve->kve_start == mc->mc_shp)
 			name = "[vdso]";
 		break;
+	case KVME_TYPE_NONE:
 	case KVME_TYPE_SWAP:
 	case KVME_TYPE_DEFAULT:
 		if ((kve->kve_flags &
@@ -954,6 +1464,10 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 			name = kve->kve_path;
 			shared = !cow;
 			offset = kve->kve_offset;
+		} else if ((kve->kve_flags & KVME_FLAG_NAMED) != 0) {
+			/* A name that mname(2) gave, as Linux shows it. */
+			name = kve->kve_path;
+			named = true;
 		}
 		break;
 	default:
@@ -973,6 +1487,8 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 		while (sbuf_len(sb) - start < APROCFS_MAPS_NAMECOL)
 			sbuf_putc(sb, ' ');
 		sbuf_putc(sb, ' ');
+		if (named)
+			sbuf_cat(sb, "[anon:");
 		/* Linux shows a newline in a path as \012. */
 		for (s = name; *s != '\0'; s++) {
 			if (*s == '\n')
@@ -980,6 +1496,8 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 			else
 				sbuf_putc(sb, *s);
 		}
+		if (named)
+			sbuf_putc(sb, ']');
 	}
 	sbuf_putc(sb, '\n');
 }

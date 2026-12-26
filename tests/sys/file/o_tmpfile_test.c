@@ -734,7 +734,7 @@ check_filedesc(pid_t pid, int fd, const char *want)
 	found = false;
 	end = buf + size;
 	for (p = buf; p < end; p += kif->kf_structsize) {
-		kif = (struct kinfo_file *)p;
+		kif = (struct kinfo_file *)(void *)p;
 		ATF_REQUIRE(kif->kf_structsize > 0);
 		ATF_REQUIRE(p + kif->kf_structsize <= end);
 		if (kif->kf_fd == fd) {

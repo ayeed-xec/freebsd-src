@@ -5066,6 +5066,7 @@ sotoxsocket(struct socket *so, struct xsocket *xso)
 	xso->xso_family = so->so_proto->pr_domain->dom_family;
 	xso->so_timeo = so->so_timeo;
 	xso->so_error = so->so_error;
+	xso->so_gencnt = so->so_gencnt;
 	xso->so_uid = so->so_cred->cr_uid;
 	xso->so_pgid = so->so_sigio ? so->so_sigio->sio_pgid : 0;
 	SOCK_LOCK(so);

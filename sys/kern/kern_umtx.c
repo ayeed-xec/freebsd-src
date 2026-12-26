@@ -880,12 +880,32 @@ umtx_key_get(const void *addr, int type, int share, struct umtx_key *key)
 		if (vm_map_lookup(&map, (vm_offset_t)addr, VM_PROT_WRITE,
 		    &entry, &key->info.shared.object, &pindex, &prot,
 		    &wired) != KERN_SUCCESS) {
-			return (EFAULT);
+			/*
+			 * A simple wait only reads the word, so it can use a
+			 * page that the process may not write, such as a
+			 * read-only shared mapping of a file.
+			 */
+			if (type != TYPE_SIMPLE_WAIT)
+				return (EFAULT);
+			map = &td->td_proc->p_vmspace->vm_map;
+			if (vm_map_lookup(&map, (vm_offset_t)addr, VM_PROT_READ,
+			    &entry, &key->info.shared.object, &pindex, &prot,
+			    &wired) != KERN_SUCCESS)
+				return (EFAULT);
 		}
 
 		if ((share == PROCESS_SHARE) ||
 		    (share == AUTO_SHARE &&
 		     VM_INHERIT_SHARE == entry->inheritance)) {
+			/*
+			 * After a read lookup, a shared entry may still wait
+			 * for its copy.  The first write gives it another
+			 * object, and the key would not match a later waker.
+			 */
+			if ((entry->eflags & MAP_ENTRY_NEEDS_COPY) != 0) {
+				vm_map_lookup_done(map, entry);
+				return (EFAULT);
+			}
 			key->shared = 1;
 			key->info.shared.offset = (vm_offset_t)addr -
 			    entry->start + entry->offset;

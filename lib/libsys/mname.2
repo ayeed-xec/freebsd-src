@@ -1,0 +1,133 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 24, 2026
+.Dt MNAME 2
+.Os
+.Sh NAME
+.Nm mname
+.Nd name anonymous memory
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/mman.h
+.Ft int
+.Fn mname "void *addr" "size_t len" "const char *name"
+.Sh DESCRIPTION
+The
+.Fn mname
+system call gives the anonymous memory in the range from
+.Fa addr
+to
+.Fa addr
++
+.Fa len
+the name
+.Fa name .
+The length is rounded up to a whole number of pages.
+A
+.Dv NULL
+or empty
+.Fa name
+removes the name.
+.Pp
+A name is at most 79 bytes long and contains only the printable
+ASCII characters, except
+.Ql \&[ ,
+.Ql \&] ,
+.Ql \e ,
+.Ql \&$
+and
+.Ql \&` .
+The kernel keeps one copy of the name for all the map entries that have
+it.
+A name stays when a part of the range is unmapped, protected or wired, and
+.Xr fork 2
+gives it to the child.
+It goes when the memory is unmapped or replaced by a new mapping.
+Adjacent entries that differ only in their names are not merged.
+.Pp
+The
+.Va kern.proc.vmmap
+sysctl, and so
+.Xr procstat 1
+.Fl v ,
+show the name in the path of each named entry, with the
+.Dv KVME_FLAG_NAMED
+flag.
+.Xr aprocfs 4
+shows it as
+.Ql [anon:name]
+in the
+.Pa maps
+file.
+.Sh RETURN VALUES
+.Rv -std mname
+.Sh ERRORS
+The
+.Fn mname
+system call
+will fail if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa addr
+is not a multiple of the page size, or the range wraps around or is outside
+the address space of the process.
+.It Bq Er EINVAL
+.Fa name
+is longer than 79 bytes or contains a character that is not allowed.
+.It Bq Er EINVAL
+A mapping in the range is not anonymous memory: a file, a device or a
+shared memory object maps it.
+.It Bq Er ENOMEM
+A part of the range is not mapped, or is a guard
+.Pq Dv MAP_GUARD .
+.It Bq Er EFAULT
+.Fa name
+points outside the address space of the process.
+.El
+.Sh SEE ALSO
+.Xr procstat 1 ,
+.Xr fork 2 ,
+.Xr madvise 2 ,
+.Xr minherit 2 ,
+.Xr mmap 2 ,
+.Xr aprocfs 4
+.Sh STANDARDS
+The
+.Fn mname
+system call is a
+.Fx
+extension.
+It gives the function of the Linux
+.Dv PR_SET_VMA_ANON_NAME
+operation of
+.Fn prctl .
+.Sh HISTORY
+The
+.Fn mname
+system call first appeared in the freebsd-android-native fork of
+.Fx 15.1 .

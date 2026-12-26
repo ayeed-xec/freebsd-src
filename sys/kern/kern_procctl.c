@@ -676,6 +676,49 @@ no_new_privs_status(struct thread *td, struct proc *p, void *data)
 }
 
 static int
+dumpable_ctl(struct thread *td, struct proc *p, void *data)
+{
+	int state;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	state = *(int *)data;
+
+	/* Only the process itself may give its memory to debuggers. */
+	if (td->td_proc != p)
+		return (EPERM);
+	switch (state) {
+	case PROC_DUMPABLE_ENABLE:
+		p->p_flag2 &= ~P2_DUMP_DENY;
+		if ((p->p_flag & P_SUGID) != 0)
+			p->p_flag2 |= P2_DUMP_ALLOW;
+		break;
+	case PROC_DUMPABLE_DISABLE:
+		/*
+		 * Keep P2_DUMP_ALLOW: a debugger that traces a process with
+		 * changed credentials needs it to keep its access.
+		 */
+		p->p_flag2 |= P2_DUMP_DENY;
+		break;
+	default:
+		return (EINVAL);
+	}
+	return (0);
+}
+
+static int
+dumpable_status(struct thread *td, struct proc *p, void *data)
+{
+
+	if ((p->p_flag2 & (P2_NOTRACE | P2_DUMP_DENY)) != 0 ||
+	    ((p->p_flag & P_SUGID) != 0 &&
+	    (p->p_flag2 & P2_DUMP_ALLOW) == 0))
+		*(int *)data = PROC_DUMPABLE_DISABLE;
+	else
+		*(int *)data = PROC_DUMPABLE_ENABLE;
+	return (0);
+}
+
+static int
 protmax_ctl(struct thread *td, struct proc *p, void *data)
 {
 	int state;
@@ -1138,6 +1181,18 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	      .need_candebug = false,
 	      .copyin_sz = 0, .copyout_sz = sizeof(int),
 	      .exec = logsigexit_status, .copyout_on_error = false, },
+	[PROC_DUMPABLE_CTL] =
+	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
+	      .esrch_is_einval = false, .no_nonnull_data = false,
+	      .need_candebug = false,
+	      .copyin_sz = sizeof(int), .copyout_sz = 0,
+	      .exec = dumpable_ctl, .copyout_on_error = false, },
+	[PROC_DUMPABLE_STATUS] =
+	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
+	      .esrch_is_einval = false, .no_nonnull_data = false,
+	      .need_candebug = false,
+	      .copyin_sz = 0, .copyout_sz = sizeof(int),
+	      .exec = dumpable_status, .copyout_on_error = false, },
 };
 
 int

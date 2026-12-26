@@ -3457,7 +3457,14 @@
 		    _Out_ struct rfork_ids *ids
 		);
 	}
-608-609	AUE_NULL	RESERVED
+608	AUE_NULL	STD|CAPENABLED {
+		int mname(
+		    _In_ void *addr,
+		    size_t len,
+		    _In_opt_z_ const char *name
+		);
+	}
+609	AUE_NULL	RESERVED
 610	AUE_NULL	STD|CAPENABLED {
 		int epoll_ctl(
 		    int epfd,

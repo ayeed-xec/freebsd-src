@@ -113,6 +113,7 @@ SYSCTL_INT(_vm, OID_AUTO, old_msync, CTLFLAG_RW, &old_msync, 0,
 static boolean_t vm_object_page_remove_write(vm_page_t p, int flags,
 		    boolean_t *allclean);
 static void	vm_object_backing_remove(vm_object_t object);
+static u_int	vm_object_entries_at(vm_object_t object, vm_pindex_t pindex);
 
 /*
  *	Virtual memory objects maintain the actual data
@@ -231,6 +232,7 @@ _vm_object_allocate(objtype_t type, vm_pindex_t size, u_short flags,
     vm_object_t object, void *handle)
 {
 	LIST_INIT(&object->shadow_head);
+	LIST_INIT(&object->mappings);
 
 	object->type = type;
 	object->flags = flags;
@@ -701,6 +703,18 @@ vm_object_sub_shadow(vm_object_t object)
 	atomic_subtract_int(&object->shadow_count, 1);
 }
 
+/*
+ * A managed object keeps the list of its shadows, so that
+ * vm_object_page_mappings() can find the entries that see its pages
+ * through them.
+ */
+static inline bool
+vm_object_lists_shadows(vm_object_t object)
+{
+
+	return ((object->flags & OBJ_UNMANAGED) == 0);
+}
+
 static void
 vm_object_backing_remove_locked(vm_object_t object)
 {
@@ -746,7 +760,7 @@ vm_object_backing_insert_locked(vm_object_t object, vm_object_t backing_object)
 	VM_OBJECT_ASSERT_WLOCKED(object);
 
 	atomic_add_int(&backing_object->shadow_count, 1);
-	if ((backing_object->flags & OBJ_ANON) != 0) {
+	if (vm_object_lists_shadows(backing_object)) {
 		VM_OBJECT_ASSERT_WLOCKED(backing_object);
 		LIST_INSERT_HEAD(&backing_object->shadow_head, object,
 		    shadow_list);
@@ -761,7 +775,7 @@ vm_object_backing_insert(vm_object_t object, vm_object_t backing_object)
 
 	VM_OBJECT_ASSERT_WLOCKED(object);
 
-	if ((backing_object->flags & OBJ_ANON) != 0) {
+	if (vm_object_lists_shadows(backing_object)) {
 		VM_OBJECT_WLOCK(backing_object);
 		vm_object_backing_insert_locked(object, backing_object);
 		VM_OBJECT_WUNLOCK(backing_object);
@@ -781,10 +795,10 @@ vm_object_backing_insert_ref(vm_object_t object, vm_object_t backing_object)
 
 	VM_OBJECT_ASSERT_WLOCKED(object);
 
-	if ((backing_object->flags & OBJ_ANON) != 0) {
+	if (vm_object_lists_shadows(backing_object)) {
 		VM_OBJECT_WLOCK(backing_object);
 		KASSERT((backing_object->flags & OBJ_DEAD) == 0,
-		    ("shadowing dead anonymous object"));
+		    ("shadowing dead object"));
 		vm_object_reference_locked(backing_object);
 		vm_object_backing_insert_locked(object, backing_object);
 		vm_object_clear_flag(backing_object, OBJ_ONEMAPPING);
@@ -812,7 +826,7 @@ vm_object_backing_transfer(vm_object_t object, vm_object_t backing_object)
 	new_backing_object = backing_object->backing_object;
 	if (new_backing_object == NULL)
 		return;
-	if ((new_backing_object->flags & OBJ_ANON) != 0) {
+	if (vm_object_lists_shadows(new_backing_object)) {
 		VM_OBJECT_WLOCK(new_backing_object);
 		vm_object_backing_remove_locked(backing_object);
 		vm_object_backing_insert_locked(object, new_backing_object);
@@ -949,6 +963,8 @@ vm_object_terminate(vm_object_t object)
 	KASSERT(object->ref_count == 0,
 	    ("vm_object_terminate: object with references, ref_count=%d",
 	    object->ref_count));
+	KASSERT(LIST_EMPTY(&object->mappings),
+	    ("vm_object_terminate: object %p has map entries", object));
 
 	if ((object->flags & OBJ_PG_DTOR) == 0)
 		vm_object_terminate_pages(object);
@@ -1649,10 +1665,14 @@ retry:
 		vm_page_xunbusy(m);
 
 	vm_object_clear_flag(orig_object, OBJ_SPLIT);
-	VM_OBJECT_WUNLOCK(orig_object);
-	VM_OBJECT_WUNLOCK(new_object);
+	if (vm_map_entry_listed(entry)) {
+		LIST_REMOVE(entry, obj_link);
+		LIST_INSERT_HEAD(&new_object->mappings, entry, obj_link);
+	}
 	entry->object.vm_object = new_object;
 	entry->offset = 0LL;
+	VM_OBJECT_WUNLOCK(orig_object);
+	VM_OBJECT_WUNLOCK(new_object);
 	vm_object_deallocate(orig_object);
 	VM_OBJECT_WLOCK(new_object);
 }
@@ -2074,6 +2094,98 @@ wired:
 remove_pager:
 	vm_pager_freespace(object, start, (end == 0 ? object->size : end) -
 	    start);
+}
+
+/*
+ * The number of user map entries of "object" whose range covers "pindex".
+ */
+static u_int
+vm_object_entries_at(vm_object_t object, vm_pindex_t pindex)
+{
+	vm_map_entry_t entry;
+	vm_pindex_t first;
+	u_int count;
+
+	VM_OBJECT_ASSERT_LOCKED(object);
+	count = 0;
+	LIST_FOREACH(entry, &object->mappings, obj_link) {
+		first = OFF_TO_IDX(entry->offset);
+		if (pindex >= first &&
+		    pindex - first < atop(entry->end - entry->start))
+			count++;
+	}
+	return (count);
+}
+
+/*
+ *	vm_object_page_mappings:
+ *
+ *	Count the user map entries that map the page at "pindex" of
+ *	"object": the entries of the object that cover the index, and
+ *	the entries of each shadow, at any depth, that sees the page
+ *	because it holds neither a page nor a swap block of its own at
+ *	that index.
+ *
+ *	The object must be locked.  The walk descends from a backing
+ *	object to its shadows, against the lock order, so it only tries
+ *	the lock of each shadow.  If a try fails, or a collapse has the
+ *	shadow, the walk releases the locks that it took and returns EBUSY;
+ *	the caller then releases the object lock and starts again.
+ */
+int
+vm_object_page_mappings(vm_object_t object, vm_pindex_t pindex,
+    u_int *countp)
+{
+	vm_object_t child, obj;
+	vm_pindex_t off;
+	u_int count;
+	bool locked;
+
+	VM_OBJECT_ASSERT_LOCKED(object);
+	obj = object;
+	child = NULL;
+	count = vm_object_entries_at(obj, pindex);
+	for (;;) {
+		child = child == NULL ? LIST_FIRST(&obj->shadow_head) :
+		    LIST_NEXT(child, shadow_list);
+		if (child == NULL) {
+			/* All shadows of obj are done: go back up. */
+			if (obj == object)
+				break;
+			child = obj;
+			obj = obj->backing_object;
+			pindex += OFF_TO_IDX(child->backing_object_offset);
+			VM_OBJECT_RUNLOCK(child);
+			continue;
+		}
+		locked = VM_OBJECT_TRYRLOCK(child);
+		if (locked && (child->flags & OBJ_DEAD) != 0) {
+			VM_OBJECT_RUNLOCK(child);
+			locked = false;
+		}
+		if (!locked) {
+			while (obj != object) {
+				child = obj->backing_object;
+				VM_OBJECT_RUNLOCK(obj);
+				obj = child;
+			}
+			return (EBUSY);
+		}
+		off = OFF_TO_IDX(child->backing_object_offset);
+		if (pindex < off || pindex - off >= child->size ||
+		    vm_page_lookup(child, pindex - off) != NULL ||
+		    ((child->flags & OBJ_SWAP) != 0 &&
+		    vm_pager_has_page(child, pindex - off, NULL, NULL))) {
+			VM_OBJECT_RUNLOCK(child);
+			continue;
+		}
+		obj = child;
+		child = NULL;
+		pindex -= off;
+		count += vm_object_entries_at(obj, pindex);
+	}
+	*countp = count;
+	return (0);
 }
 
 /*

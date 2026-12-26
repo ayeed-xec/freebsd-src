@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 23, 2020
+.Dd October 24, 2026
 .Dt _UMTX_OP 2
 .Os
 .Sh NAME
@@ -546,6 +546,12 @@ The physical address of memory where the
 .Fa *obj
 variable is located, is used as a key to index sleeping threads.
 .Pp
+The request only reads the variable, so the variable may be in memory
+that the process cannot write, for example in a read-only shared mapping
+of a file.
+Another process can wake the waiters through its own writable mapping
+of the same object.
+.Pp
 The read of the current value of the
 .Dv *obj
 variable is not guarded by barriers.
@@ -578,6 +584,12 @@ Specify
 .Dv INT_MAX
 to wake up all waiters.
 .El
+.Pp
+As for
+.Dv UMTX_OP_WAIT ,
+the variable may be in memory that the process cannot write.
+Any process that can read the object can wake its waiters, so a waiter
+must check the value again after it wakes up.
 .It Dv UMTX_OP_MUTEX_TRYLOCK
 Try to lock umutex.
 The arguments to the request are:
@@ -1379,6 +1391,24 @@ operations can fail with the following errors:
 .Bl -tag -width "[ETIMEDOUT]"
 .It Bq Er EFAULT
 One of the arguments point to invalid memory.
+.It Bq Er EFAULT
+A request other than
+.Dv UMTX_OP_WAIT ,
+.Dv UMTX_OP_WAIT_UINT ,
+.Dv UMTX_OP_WAKE
+or a
+.Dv _PRIVATE
+request was made on memory that the process cannot write.
+.It Bq Er EFAULT
+A
+.Dv UMTX_OP_WAIT ,
+.Dv UMTX_OP_WAIT_UINT
+or
+.Dv UMTX_OP_WAKE
+request was made on a read-only mapping that still waits for a
+copy-on-write copy, for example a private mapping that
+.Xr minherit 2
+made shared.
 .It Bq Er EINVAL
 The clock identifier, specified for the
 .Vt struct _umtx_time

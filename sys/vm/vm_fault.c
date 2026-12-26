@@ -2332,8 +2332,7 @@ vm_fault_copy_entry(vm_map_t dst_map, vm_map_t src_map __unused,
 #endif
 		dst_object->domain = src_object->domain;
 
-		dst_entry->object.vm_object = dst_object;
-		dst_entry->offset = 0;
+		vm_map_entry_set_object(dst_map, dst_entry, dst_object, 0);
 		dst_entry->eflags &= ~MAP_ENTRY_VN_EXEC;
 	}
 

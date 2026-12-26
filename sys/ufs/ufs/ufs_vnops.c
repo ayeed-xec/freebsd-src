@@ -1131,6 +1131,11 @@ ufs_link(
 		error = EPERM;
 		goto out;
 	}
+	if ((ip->i_flag & IN_TMPFILE) != 0 && DOINGSUJ(vp)) {
+		error = softdep_tmpfile_prelink(ip);
+		if (error != 0)
+			goto out;
+	}
 
 	ip->i_effnlink++;
 	ip->i_nlink++;
@@ -1151,7 +1156,12 @@ ufs_link(
 		UFS_INODE_SET_FLAG(ip, IN_CHANGE);
 		if (DOINGSOFTDEP(vp))
 			softdep_revert_link(VTOI(tdvp), ip);
-	} else {
+	} else if ((ip->i_flag & IN_TMPFILE) != 0) {
+		if (DOINGSUJ(vp))
+			softdep_tmpfile_linked(ip);
+#ifdef UFS_GJOURNAL
+		ufs_gjournal_named(vp);
+#endif
 		ip->i_flag &= ~IN_TMPFILE;
 	}
 out:
@@ -2787,8 +2797,6 @@ ufs_tmpfile(struct vop_tmpfile_args *ap)
 	ASSERT_VOP_ELOCKED(dvp, "ufs_tmpfile");
 	MPASS(ap->a_vap->va_type == VREG);
 	*ap->a_vpp = NULL;
-	if (DOINGSUJ(dvp) || (dvp->v_mount->mnt_flag & MNT_GJOURNAL) != 0)
-		return (EOPNOTSUPP);
 	error = ufs_makeinode(IFREG | ap->a_vap->va_mode, dvp, ap->a_vpp,
 	    ap->a_cnp, "ufs_tmpfile", true);
 	if (error == 0 && (ap->a_vap->va_vaflags & VA_EXCLUSIVE) == 0) {
@@ -2910,6 +2918,12 @@ ufs_makeinode(int mode, struct vnode *dvp, struct vnode **vpp,
 	DIP_SET_NLINK(ip, ip->i_nlink);
 	if (!tmpfile && DOINGSOFTDEP(tvp))
 		softdep_setup_create(VTOI(dvp), ip);
+	else if (tmpfile && DOINGSUJ(dvp))
+		softdep_setup_tmpfile(VTOI(dvp), ip);
+#ifdef UFS_GJOURNAL
+	if (tmpfile)
+		ufs_gjournal_tmpfile(tvp);
+#endif
 	if ((ip->i_mode & ISGID) && !groupmember(ip->i_gid, cnp->cn_cred) &&
 	    priv_check_cred(cnp->cn_cred, PRIV_VFS_SETGID)) {
 		UFS_INODE_SET_MODE(ip, ip->i_mode & ~ISGID);

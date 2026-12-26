@@ -369,6 +369,7 @@ int	shm_unlink(const char *);
 #endif
 #if __BSD_VISIBLE
 int	memfd_create(const char *, unsigned int);
+int	mname(void *, size_t, const char *);
 void	*mremap(void *, size_t, size_t, int, ...);
 int	shm_create_largepage(const char *, int, int, int, mode_t);
 int	shm_rename(const char *, const char *, int);

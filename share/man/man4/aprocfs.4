@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 20, 2026
+.Dd October 31, 2026
 .Dt APROCFS 4
 .Os
 .Sh NAME
@@ -70,9 +70,154 @@ A program sees
 only where it is mounted.
 .Pp
 The top level directory contains:
-.Bl -tag -width "sys/kernel/pid_max"
+.Bl -tag -width "sys/kernel/random/"
+.It Pa filesystems
+One line for each file system type, as
+.Xr lsvfs 1
+lists them: a tab and the name, with
+.Dq nodev
+before the tab for a type that needs no device.
+A type that is synthetic, network or loopback, or that a jail can mount,
+needs no device.
+.It Pa kpagecount
+One entry for each physical page frame, from frame 0 to the end of the
+last memory segment: the number of map entries in all user address
+spaces that map the page, whether or not the pmap holds a translation
+for it now.
+An entry maps a page when its range covers the page in its object, or
+in a backing object that no shadow object between them hides with a copy
+of its own.
+A frame with no page, a free page and an unmanaged page give 0.
+See
+.Sx Page accounting .
+.It Pa kpageflags
+One entry for each physical page frame, as in
+.Pa kpagecount :
+the flags of the page.
+See
+.Sx Page accounting .
+.It Pa meminfo
+Lines of a key, a value and
+.Dq kB :
+.Li MemTotal ,
+.Li MemFree ,
+.Li MemAvailable
+(free and inactive pages),
+.Li Buffers ,
+.Li Cached
+(the resident pages of files and of shared memory),
+.Li SwapCached
+(0),
+.Li Active ,
+.Li Inactive ,
+.Li SwapTotal ,
+.Li SwapFree
+and
+.Li Shmem .
+.It Pa modules
+One line for each file that the kernel linker loaded, without the
+.Pa .ko
+suffix: the size, the number of files that depend on it, their names
+or
+.Dq - ,
+the word
+.Dq Live
+and a zero address.
+.It Pa mounts
+A symbolic link to
+.Pa self/mounts .
+.It Pa net/dev
+Two header lines, then one line for each network interface of the
+reader's vnet: the name, eight receive counters and eight transmit
+counters, as
+.Xr if_getcounter 9
+gives them;
+.Fx
+has no FIFO, frame, compressed or carrier counter, so those show 0.
+.It Pa net/if_inet6
+One line for each IPv6 address of the reader's vnet: the address in
+hexadecimal, the interface index, the prefix length, the scope
+.Pq 0 global, 10 host, 20 link, 40 site ,
+the flags
+.Pq 80 for an address that autoconfiguration did not make
+and the interface name.
+A jail without a vnet sees only its own addresses.
+.It Pa net/route
+A header line, then one line for each IPv4 route of the reader's FIB:
+the interface, the destination, the gateway, the flags
+.Pq 1 up, 2 gateway, 4 host ,
+zeros, the mask and zeros.
+The addresses are hexadecimal numbers of the bytes in memory order, as on
+Linux.
+A jail without a vnet sees only the host routes of its own addresses.
+.It Pa net/tcp , tcp6 , udp , udp6 , raw , raw6
+A header line, then one line for each socket of the
+.Va net.inet.tcp.pcblist ,
+.Va net.inet.udp.pcblist
+or
+.Va net.inet.raw.pcblist
+sysctl of that family: a slot number, the local and remote address and
+port, the state
+.Po
+the TCP states as Linux numbers them, 1 or 7 for UDP, 7 for a raw
+socket
+.Pc ,
+the bytes in the send and receive buffers, zeros, the owner, 0 and the
+file number that
+.Pa fd
+shows; a raw socket shows its protocol as its local port.
+An IPv6 socket with an IPv4 peer shows IPv4-mapped addresses.
+The sysctls run with the credential of the reader, so a jailed reader
+sees only the sockets of its jail.
+.It Pa net/unix
+A header line, then one line for each
+.Ux
+domain socket that the reader can see:
+a zero slot number, the number of references (two, and one for each
+socket connected to this one), the protocol (0), the flags
+.Pq Li 00010000 No for a listening socket ,
+the socket type, the state
+.Pq 1 unconnected, 2 connecting, 3 connected, 4 disconnecting ,
+the inode number that
+.Pa fd
+shows in
+.Ql socket:[inode]
+and the bound path, if any.
+A datagram socket shows as connected when it has a peer in either
+direction.
+The values come from the
+.Va net.local.stream.pcblist ,
+.Va net.local.dgram.pcblist
+and
+.Va net.local.seqpacket.pcblist
+sysctls, read with the credential of the reader, so a jailed reader sees
+only the sockets of its jail.
+.It Pa partitions
+A header line, a blank line, then one line for each disk and partition of
+.Va kern.geom.conftxt
+whose node the reader sees in its
+.Pa /dev :
+the major and minor numbers of that node, the size in kilobytes and the
+name.
 .It Pa self
 A symbolic link to the directory of the reading process.
+.It Pa stat
+A
+.Li cpu
+line for all processors and one for each, with ten counters in units of
+1/100 second: user, nice, system, idle, 0, interrupt and four zeros.
+Then
+.Li intr ,
+.Li ctxt ,
+.Li btime ,
+.Li processes
+(the forks since boot),
+.Li procs_running
+and
+.Li procs_blocked .
+.It Pa uptime
+The time since boot and the idle time of all processors, in seconds with
+two decimals.
 .It Pa version
 One line:
 the
@@ -87,12 +232,52 @@ value in parentheses.
 The values are those that the reader sees, so a jail with its own
 .Va osrelease
 shows that value.
+.It Pa vmstat
+Lines of a name and a value:
+.Li nr_free_pages ,
+.Li pgpgin
+and
+.Li pgpgout
+(the kilobytes that the vnode pager read and wrote),
+.Li pswpin
+and
+.Li pswpout
+(the pages that the swap pager read and wrote) and
+.Li pgfault .
+.It Pa sys/kernel/hostname , domainname , osrelease , ostype
+The
+.Va kern.hostname ,
+.Va kern.domainname
+.Po
+.Dq (none)
+when it is empty
+.Pc ,
+.Va kern.osrelease
+and
+.Va kern.ostype
+values that the reader sees.
+.It Pa sys/kernel/version
+The
+.Va kern.version
+value as
+.Xr uname 3
+gives it, with spaces for newlines and tabs.
 .It Pa sys/kernel/pid_max
 One more than the largest process or thread identifier:
 .Dv NO_PID
 plus the
 .Va kern.maxthread
 value.
+.It Pa sys/kernel/threads-max
+The
+.Va kern.maxthread
+value.
+.It Pa sys/kernel/random/boot_id
+A random UUID that stays the same while the module is loaded.
+.It Pa sys/kernel/random/uuid
+A new random UUID for each read.
+.It Pa sys/kernel/random/entropy_avail , poolsize
+The value 256.
 .It Pa <pid>
 A directory for each process that the reader can see.
 A thread identifier also names a directory, which is not listed.
@@ -111,6 +296,11 @@ It is empty for a zombie and for a system process.
 The name of the first thread, or the command name if the thread has
 no name, and a newline.
 The name has at most 15 bytes.
+.It Pa cwd
+A symbolic link to the working directory, as the reader's root shows its
+path.
+The reader must be able to debug the process
+.Pq Xr p_candebug 9 .
 .It Pa exe
 A symbolic link to the executable, as the
 .Va kern.proc.pathname
@@ -119,6 +309,22 @@ sysctl gives it.
 A directory with one entry for each open file descriptor.
 See
 .Sx File descriptors .
+.It Pa fdinfo
+A directory with one file for each open file descriptor:
+.Li pos
+(the offset),
+.Li flags
+(the open flags in octal, as
+.Dv F_GETFL
+gives them),
+.Li mnt_id
+(the file system identifier of the mount, or 0)
+and
+.Li ino
+(the number that
+.Pa fd
+shows).
+The reader must be able to debug the process.
 .It Pa maps
 One line for each entry of the address space, as the
 .Va kern.proc.vmmap
@@ -131,9 +337,43 @@ for a private one, the offset, the device, the inode number and the
 path.
 The path column shows
 .Ql [stack]
-for the stack and
+for the stack,
 .Ql [vdso]
-for the shared page.
+for the shared page and
+.Ql [anon:name]
+for anonymous memory that
+.Xr mname 2
+named.
+.It Pa mounts
+One line for each mount that the process can see, as
+.Xr getfsstat 2
+gives them to it, so only the mounts below the root of its jail, with
+paths relative to that root:
+the source, the mount point, the
+.Fx
+file system type, the options and two zeros.
+The options are
+.Ql ro
+or
+.Ql rw ,
+then
+.Ql nosuid ,
+.Ql noexec ,
+.Ql sync
+and
+.Ql noatime
+when they apply.
+A space, a tab, a newline or a backslash in a field shows as its octal
+escape, for example
+.Ql \e040 ,
+as the
+.Fn getmntent
+function of the Linux and Android C libraries expects.
+.It Pa pagemap
+One entry for each virtual page of the process, from address 0 to the
+end of its address space.
+See
+.Sx Page accounting .
 .It Pa stat
 One line of 52 fields, in the order of the Linux
 .Pa stat
@@ -162,6 +402,7 @@ A thread directory has
 .Pa exe ,
 .Pa fd ,
 .Pa maps ,
+.Pa pagemap ,
 .Pa stat
 and
 .Pa status ,
@@ -197,11 +438,44 @@ for an anonymous one, or
 for a file whose path is not known, followed by
 .Ql \ (deleted)
 when the file has no links.
-Such an entry is not a symbolic link.
-Opening an entry of the calling process duplicates the descriptor, as
+Such an entry is a symbolic link for
+.Xr lstat 2
+and
+.Xr readlink 2 ,
+but a lookup that follows it does not follow the description.
+.Pp
+For a descriptor of the calling process that refers to a file with no
+known path and is not a directory, a lookup that follows the entry
+reaches the open file itself, as
 .Xr fdescfs 4
-does.
-Opening an entry of another process fails.
+does with the
+.Cm nodup
+option.
+.Xr open 2
+then opens the file again, with its own offset, and
+.Xr linkat 2
+with
+.Dv AT_SYMLINK_FOLLOW
+gives a name to an
+.Dv O_TMPFILE
+file.
+.Xr lstat 2
+and
+.Xr readlink 2
+do not follow the entry.
+A descriptor with limited
+.Xr capsicum 4
+rights or with
+.Dv O_RESOLVE_BENEATH
+does not allow this lookup, and neither does a file that a process outside
+the jail of the reader opened.
+.Pp
+Opening any other entry of the calling process duplicates the descriptor,
+as
+.Xr fdescfs 4
+does without
+.Cm nodup .
+Opening such an entry of another process fails.
 .Pp
 For an
 .Dv O_TMPFILE
@@ -216,17 +490,115 @@ It does not follow directory renames or removals.
 If the path was unavailable at creation or is outside the reader's jail,
 the description remains
 .Ql /#<inode> (deleted) .
-The entry still duplicates the descriptor when opened.
 A successful
 .Xr linkat 2
 discards the saved path.
+.Ss Page accounting
+The files
+.Pa pagemap ,
+.Pa kpagecount
+and
+.Pa kpageflags
+are arrays of 64-bit entries in the byte order of the machine.
+Entry
+.Ar n
+is at the offset
+.Ar n
+times 8.
+A read can start at any offset and gives the requested bytes up to the
+end of the file.
+A read at or after the end gives 0 bytes.
+.Pp
+A
+.Pa pagemap
+entry has these bits:
+.Bl -tag -width "0-54"
+.It 63
+The page is in memory.
+A page of anonymous memory is present whether or not the pmap holds a
+translation for it now.
+A page of a file, of a shared memory object or of a device is present only
+while the pmap of the process maps it, so the entry does not show what other
+processes read.
+.It 62
+The page has a copy in swap and bit 63 is clear.
+The page can also be in memory.
+.It 61
+The page belongs to a file or to a shared memory object, or is
+anonymous memory that the mapping shares.
+.It 0\(en54
+The page frame number of a page in memory.
+It is 0 unless the mount has the
+.Cm pagemap
+option and the effective user ID of the credential that opened the file
+is 0.
+.El
+.Pp
+The other bits are 0.
+A page that is neither in memory nor in swap, an address in a guard area
+and an address with no mapping give 0.
+.Pp
+A
+.Pa kpageflags
+entry has these bits, with the names of the Linux file:
+.Bl -tag -width "KPF_UNEVICTABLE"
+.It Dv KPF_REFERENCED
+Bit 2: the page has its reference flag, or a mapping of it was
+referenced.
+.It Dv KPF_UPTODATE
+Bit 3: all of the page is valid.
+.It Dv KPF_DIRTY
+Bit 4: the page is dirty, or a mapping of it was modified.
+.It Dv KPF_LRU
+Bit 5: the page is in a page queue.
+.It Dv KPF_ACTIVE
+Bit 6: the page is in the active queue.
+.It Dv KPF_MMAP
+Bit 11: the page is mapped, as
+.Pa kpagecount
+counts it.
+.It Dv KPF_ANON
+Bit 12: the page belongs to anonymous memory.
+.It Dv KPF_SWAPBACKED
+Bit 14: the page belongs to an object that swap can back.
+.It Dv KPF_UNEVICTABLE
+Bit 18: the page is wired or in the unswappable queue.
+.It Dv KPF_NOPAGE
+Bit 20: the frame has no page.
+.It Dv KPF_THP
+Bit 22: the page is in a fully populated superpage reservation.
+.El
+.Pp
+The other bits are 0.
+.Pp
+Frame numbers and the kpage files show physical memory.
+.Pa kpagecount
+and
+.Pa kpageflags
+have the mode 0400 and the owner root, and an open of them fails unless
+the mount has the
+.Cm pagemap
+option.
+.Ss Mount options
+.Bl -tag -width "pagemap"
+.It Cm pagemap
+Show page frame numbers in
+.Pa pagemap
+to a reader with the effective user ID 0, and let root open
+.Pa kpagecount
+and
+.Pa kpageflags .
+A jailed process cannot mount with this option; the configuration of
+the jail sets it on the mount of the jail.
+.El
 .Ss Access
 A process directory is visible only to readers that
 .Xr p_cansee 9
 allows, which includes the jail check.
-.Pa fd
-and
+.Pa fd ,
 .Pa maps
+and
+.Pa pagemap
 also need the permission of
 .Xr p_candebug 9 ,
 as the
@@ -242,12 +614,20 @@ on any node fail with
 .Er EINVAL .
 .Sh FILES
 .Bl -tag -width "/proc/self/status" -compact
+.It Pa /proc/kpagecount
+.It Pa /proc/kpageflags
+.It Pa /proc/meminfo
+.It Pa /proc/mounts
+.It Pa /proc/net/unix
+.It Pa /proc/stat
+.It Pa /proc/uptime
 .It Pa /proc/version
 .It Pa /proc/sys/kernel/pid_max
 .It Pa /proc/self
 .It Pa /proc/<pid>/stat
 .It Pa /proc/<pid>/status
 .It Pa /proc/<pid>/maps
+.It Pa /proc/<pid>/pagemap
 .It Pa /proc/<pid>/fd/<n>
 .It Pa /proc/<pid>/task/<tid>
 .El
@@ -258,6 +638,36 @@ file system on
 .Pa /compat/android/proc :
 .Pp
 .Dl "mount -t aprocfs aprocfs /compat/android/proc"
+.Pp
+To mount it with page frame numbers and the kpage files:
+.Pp
+.Dl "mount -t aprocfs -o pagemap aprocfs /compat/android/proc"
+.Sh ERRORS
+In addition to the errors of
+.Xr nmount 2 ,
+.Xr open 2
+and
+.Xr read 2 :
+.Bl -tag -width Er
+.It Bq Er EACCES
+The reader cannot debug the process of a
+.Pa pagemap
+file that it opens.
+.It Bq Er EACCES
+A user other than root opens
+.Pa kpagecount
+or
+.Pa kpageflags ,
+or the mount does not have the
+.Cm pagemap
+option.
+.It Bq Er EPERM
+A jailed process mounts
+.Nm
+with the
+.Cm pagemap
+option.
+.El
 .Sh SEE ALSO
 .Xr procstat 1 ,
 .Xr jail 2 ,
@@ -303,3 +713,10 @@ The priority field of
 .Pa stat
 does not show a priority that a timeshare thread borrows through a
 priority-inheritance mutex.
+.Pp
+A
+.Pa pagemap
+entry of a page in swap does not give the swap type and offset.
+The soft-dirty and exclusive bits of
+.Pa pagemap
+are always 0.

@@ -109,7 +109,6 @@ static struct domain localdomain;
 static uma_zone_t	unp_zone;
 static unp_gen_t	unp_gencnt;	/* (l) */
 static u_int		unp_count;	/* (l) Count of local sockets. */
-static ino_t		unp_ino;	/* Prototype for fake inode numbers. */
 static int		unp_rights;	/* (g) File descriptors in flight. */
 static struct unp_head	unp_shead;	/* (l) List of stream sockets. */
 static struct unp_head	unp_dhead;	/* (l) List of datagram sockets. */
@@ -538,7 +537,7 @@ common:
 		UNP_LINK_WLOCK();
 
 	unp->unp_gencnt = ++unp_gencnt;
-	unp->unp_ino = ++unp_ino;
+	unp->unp_ino = so->so_gencnt;
 	unp_count++;
 	switch (so->so_type) {
 	case SOCK_STREAM:
@@ -3580,6 +3579,7 @@ unp_pcblist(SYSCTL_HANDLER_ARGS)
 			xu->xu_firstref = (uintptr_t)LIST_FIRST(&unp->unp_refs);
 			xu->xu_nextref = (uintptr_t)LIST_NEXT(unp, unp_reflink);
 			xu->unp_gencnt = unp->unp_gencnt;
+			xu->xu_ino = unp->unp_ino;
 			sotoxsocket(unp->unp_socket, &xu->xu_socket);
 			UNP_PCB_UNLOCK(unp);
 			error = SYSCTL_OUT(req, xu, sizeof *xu);

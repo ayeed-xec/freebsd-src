@@ -27,7 +27,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd April 21, 2025
+.Dd October 24, 2026
 .Dt PROCCTL 2
 .Os
 .Sh NAME
@@ -127,6 +127,54 @@ If the currently executed image in the process itself has ASLR enabled,
 the
 .Dv PROC_ASLR_ACTIVE
 flag is or-ed with the value listed above.
+.It Dv PROC_DUMPABLE_CTL
+Controls the dumpable attribute of the calling process.
+After
+.Dv PROC_DUMPABLE_DISABLE ,
+a new debugger without privilege cannot attach to the process, and the
+process does not dump core.
+A debugger that already traces the process keeps its access.
+The
+.Fa data
+parameter must point to an integer variable holding one of the following
+values:
+.Bl -tag -width indent
+.It Dv PROC_DUMPABLE_ENABLE
+Make the process dumpable.
+If the credentials of the process changed since its last
+.Xr execve 2 ,
+this also lets a debugger with the same credentials attach, and lets the
+process dump core, without the privilege that such a process requires.
+.It Dv PROC_DUMPABLE_DISABLE
+Make the process not dumpable.
+.El
+.Pp
+Each change of the credentials of the process and each
+.Xr execve 2
+reset the attribute.
+After the reset, a process with changed credentials is not dumpable,
+and another process is dumpable.
+A process that is not dumpable only because its credentials changed
+still dumps core if the
+.Xr sysctl 8
+variable
+.Va kern.sugid_coredump
+is set to 1.
+A child inherits the attribute from the parent on
+.Xr fork 2 .
+Only allowed for self.
+.It Dv PROC_DUMPABLE_STATUS
+Returns the dumpable attribute of the specified process in the integer
+variable pointed to by
+.Fa data .
+The value is
+.Dv PROC_DUMPABLE_DISABLE
+if tracing is disabled by
+.Dv PROC_TRACE_CTL ,
+if the process made itself not dumpable,
+or if its credentials changed and it did not make itself dumpable again.
+Otherwise the value is
+.Dv PROC_DUMPABLE_ENABLE .
 .It Dv PROC_LOGSIGEXIT_CTL
 Controls the logging of exits due to signals that would normally cause a core
 dump.
@@ -933,6 +981,16 @@ request referenced an unsupported
 .Fa id ,
 .Fa idtype
 or invalid signal number.
+.It Bq Er EINVAL
+The value of the integer
+.Fa data
+parameter for the
+.Dv PROC_DUMPABLE_CTL
+request is invalid.
+.It Bq Er EPERM
+A
+.Dv PROC_DUMPABLE_CTL
+request specified a target process other than the calling process.
 .El
 .Sh SEE ALSO
 .Xr dtrace 1 ,
@@ -969,3 +1027,13 @@ and first appeared in
 .Pp
 ASLR support was added for checklist compliance in
 .Fx 13.0 .
+.Pp
+The
+.Dv PROC_DUMPABLE_CTL
+and
+.Dv PROC_DUMPABLE_STATUS
+operations are based on the
+.Ql prctl(PR_SET_DUMPABLE, ...)
+feature in Linux,
+and first appeared in the freebsd-android-native fork of
+.Fx 15.1 .

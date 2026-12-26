@@ -24,18 +24,23 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 18, 2026
+.Dd October 31, 2026
 .Dt ASYSFS 4
 .Os
 .Sh NAME
 .Nm asysfs
 .Nd system file system in the layout of Android
 .Sh SYNOPSIS
-To load the file system as a module at boot time, place the following
-line in
+The
+.Nm
+file system is in the
+.Pa aprocfs.ko
+module, together with
+.Xr aprocfs 4 .
+To load the module at boot time, place the following line in
 .Xr loader.conf 5 :
 .Bd -literal -offset indent
-asysfs_load="YES"
+aprocfs_load="YES"
 .Ed
 .Pp
 To mount it in a jail, add a line such as the following to
@@ -63,6 +68,90 @@ only where it is mounted.
 .Pp
 The file system contains:
 .Bl -tag -width "devices/system/cpu/possible"
+.It Pa bus/pci/devices/<slot>
+A directory for each PCI function that
+.Xr pciconf 8
+lists, named by the domain, the bus, the slot and the function, for example
+.Pa 0000:00:01.0 .
+The files
+.Pa vendor ,
+.Pa device ,
+.Pa subsystem_vendor ,
+.Pa subsystem_device ,
+.Pa class
+and
+.Pa revision
+have the identifiers in hexadecimal.
+.Pa uevent
+has the driver, the identifiers, the slot name and the module alias in
+.Ql KEY=value
+lines.
+.Pa config
+has the configuration space: 256 bytes for a reader with
+.Dv PRIV_DRIVER ,
+and the 64 bytes of the header for other readers, as on Linux.
+.It Pa bus/usb/devices/<device>
+A directory for each USB device:
+.Pa usb<bus>
+for a root hub and
+.Pa <bus>-<port>[.<port>...]
+for another device, the ports from the root hub down.
+The buses are counted from 1, as on Linux.
+The files
+.Pa idVendor ,
+.Pa idProduct ,
+.Pa busnum ,
+.Pa devnum ,
+.Pa manufacturer
+and
+.Pa product
+have the values of the device, and
+.Pa uevent
+has the type, the product, the class and the numbers in
+.Ql KEY=value
+lines.
+.It Pa class/net
+A symbolic link for each network interface of the reader's
+.Xr VNET 9 ,
+named by the interface and leading to
+.Pa ../../devices/virtual/net/<interface> .
+Each operation finds the interface again in the vnet of the reader's jail,
+so the interfaces of another vnet do not show.
+.It Pa class/power_supply/AC , BAT0
+The ACPI AC adapter, with the files
+.Pa type
+.Pq Ql Mains
+and
+.Pa online ,
+and the batteries that
+.Xr acpi_battery 4
+adds up, as one battery with the files
+.Pa type
+.Pq Ql Battery ,
+.Pa present ,
+.Pa capacity
+and
+.Pa status .
+Each directory shows only when its
+.Va hw.acpi.acline
+or
+.Va hw.acpi.battery
+sysctl exists.
+.It Pa class/thermal/thermal_zone<n>
+The ACPI thermal zone
+.Va hw.acpi.thermal.tz<n> ,
+with the files
+.Pa type
+.Pq Ql acpitz
+and
+.Pa temp ,
+the temperature in thousandths of a degree Celsius.
+.It Pa devices/virtual/net/<interface>
+A directory for each network interface of the reader's vnet.
+Its file
+.Pa address
+has the link level address in hexadecimal bytes separated by colons;
+the loopback interface shows six zero bytes, as on Linux.
 .It Pa devices/system/cpu/online
 The CPUs that run threads, in the list format of
 .Xr cpuset 1 ,
@@ -84,10 +173,10 @@ value, and a newline.
 .El
 .Pp
 All files are read-only.
-.Nm
-is a
-.Xr pseudofs 9
-file system.
+.Xr fsync 2
+and
+.Xr fdatasync 2
+on any node return 0.
 .Sh EXAMPLES
 To mount an
 .Nm
@@ -98,11 +187,17 @@ file system on
 .Sh SEE ALSO
 .Xr cpuset 1 ,
 .Xr mount 2 ,
+.Xr getifaddrs 3 ,
+.Xr acpi_battery 4 ,
+.Xr acpi_thermal 4 ,
 .Xr aprocfs 4 ,
+.Xr pci 4 ,
+.Xr usb 4 ,
 .Xr jail.conf 5 ,
 .Xr jail 8 ,
 .Xr mount 8 ,
-.Xr pseudofs 9
+.Xr pciconf 8 ,
+.Xr VNET 9
 .Sh HISTORY
 The
 .Nm
@@ -111,9 +206,4 @@ file system first appeared in the freebsd-android-native fork of
 .Sh AUTHORS
 .An Ayeed Shaikh Aq Mt Ayeed.AI10@race.reva.edu.in
 .Sh BUGS
-.Xr fsync 2
-on an
-.Nm
-node returns 0, as on every
-.Xr pseudofs 9
-file system.
+The directory of an interface contains no attribute files.

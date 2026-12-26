@@ -106,6 +106,7 @@ struct vm_map_entry {
 	vm_size_t max_free;		/* max free space in subtree */
 	union vm_map_object object;	/* object I point to */
 	vm_ooffset_t offset;		/* offset into object */
+	LIST_ENTRY(vm_map_entry) obj_link; /* mappings list of the object */
 	vm_eflags_t eflags;		/* map entry flags */
 	vm_prot_t protection;		/* protection code */
 	vm_prot_t max_protection;	/* maximum protection */
@@ -114,6 +115,16 @@ struct vm_map_entry {
 	int wired_count;		/* can be paged if = 0 */
 	struct ucred *cred;		/* tmp storage for creator ref */
 	struct thread *wiring_thread;
+	struct vm_map_name *name;	/* name of anonymous memory */
+};
+
+/*
+ * The name of a range of anonymous memory (mname(2)), shared by the
+ * entries that have it, also across fork(2).
+ */
+struct vm_map_name {
+	u_int	vmn_refs;
+	char	vmn_name[];
 };
 
 #define	MAP_ENTRY_NOSYNC		0x00000001
@@ -482,6 +493,8 @@ vm_map_entry_read_succ(void *token, struct vm_map_entry *const clone,
 bool vm_map_check_boundary(vm_map_t, vm_offset_t, vm_offset_t);
 boolean_t vm_map_check_protection (vm_map_t, vm_offset_t, vm_offset_t, vm_prot_t);
 int vm_map_delete(vm_map_t, vm_offset_t, vm_offset_t);
+void vm_map_entry_set_object(vm_map_t map, vm_map_entry_t entry,
+    vm_object_t object, vm_ooffset_t offset);
 int vm_map_find(vm_map_t, vm_object_t, vm_ooffset_t, vm_offset_t *, vm_size_t,
     vm_offset_t, int, vm_prot_t, vm_prot_t, int);
 int vm_map_find_locked(vm_map_t, vm_object_t, vm_ooffset_t, vm_offset_t *,
@@ -503,6 +516,14 @@ int vm_map_lookup_locked(vm_map_t *, vm_offset_t, vm_prot_t, vm_map_entry_t *, v
     vm_pindex_t *, vm_prot_t *, boolean_t *);
 void vm_map_lookup_done (vm_map_t, vm_map_entry_t);
 boolean_t vm_map_lookup_entry (vm_map_t, vm_offset_t, vm_map_entry_t *);
+
+/* The entry is on the mappings list of its object. */
+static inline bool
+vm_map_entry_listed(vm_map_entry_t entry)
+{
+
+	return (entry->obj_link.le_prev != NULL);
+}
 
 static inline vm_map_entry_t
 vm_map_entry_first(vm_map_t map)
@@ -545,6 +566,10 @@ int vm_map_sync(vm_map_t, vm_offset_t, vm_offset_t, boolean_t, boolean_t);
 int vm_map_madvise (vm_map_t, vm_offset_t, vm_offset_t, int);
 int vm_map_mremap(vm_map_t map, vm_offset_t old_start, vm_size_t old_size,
     vm_size_t new_size, int flags, vm_offset_t *addrp);
+struct vm_map_name *vm_map_name_alloc(const char *name);
+void vm_map_name_release(struct vm_map_name *vmn);
+int vm_map_set_name(vm_map_t map, vm_offset_t start, vm_offset_t end,
+    struct vm_map_name *vmn);
 int vm_map_stack (vm_map_t, vm_offset_t, vm_size_t, vm_prot_t, vm_prot_t, int);
 int vm_map_unwire(vm_map_t map, vm_offset_t start, vm_offset_t end,
     int flags);

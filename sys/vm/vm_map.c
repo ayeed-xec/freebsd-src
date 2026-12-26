@@ -69,12 +69,14 @@
 #include <sys/ktr.h>
 #include <sys/limits.h>
 #include <sys/lock.h>
+#include <sys/malloc.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/vmmeter.h>
 #include <sys/mman.h>
 #include <sys/vnode.h>
 #include <sys/racct.h>
+#include <sys/refcount.h>
 #include <sys/resourcevar.h>
 #include <sys/rwlock.h>
 #include <sys/file.h>
@@ -123,6 +125,8 @@
  */
 
 static struct mtx map_sleep_mtx;
+static MALLOC_DEFINE(M_VMNAME, "vm_map_name", "names of anonymous memory");
+
 static uma_zone_t mapentzone;
 static uma_zone_t kmapentzone;
 static uma_zone_t vmspace_zone;
@@ -130,7 +134,14 @@ static int vmspace_zinit(void *mem, int size, int flags);
 static void _vm_map_init(vm_map_t map, pmap_t pmap, vm_offset_t min,
     vm_offset_t max);
 static void vm_map_entry_deallocate(vm_map_entry_t entry, boolean_t system_map);
+static bool vm_map_entry_nameable(vm_map_entry_t entry);
+static bool vm_map_name_eq(const struct vm_map_name *a,
+    const struct vm_map_name *b);
+static struct vm_map_name *vm_map_name_hold(struct vm_map_name *vmn);
 static void vm_map_entry_dispose(vm_map_t map, vm_map_entry_t entry);
+static void vm_map_entry_link_object(vm_map_t map, vm_map_entry_t entry);
+static vm_object_t vm_map_entry_lock_object(vm_map_entry_t entry);
+static void vm_map_entry_unlink_object(vm_map_entry_t entry);
 static void vm_map_entry_unwire(vm_map_t map, vm_map_entry_t entry);
 static int vm_map_growstack(vm_map_t map, vm_offset_t addr,
     vm_map_entry_t gap_entry);
@@ -928,6 +939,8 @@ vm_map_init_system(vm_map_t map, pmap_t pmap, vm_offset_t min, vm_offset_t max)
 static void
 vm_map_entry_dispose(vm_map_t map, vm_map_entry_t entry)
 {
+	KASSERT(!vm_map_entry_listed(entry),
+	    ("%s: entry %p is on a mappings list", __func__, entry));
 	uma_zfree(vm_map_is_system(map) ? kmapentzone : mapentzone, entry);
 }
 
@@ -969,7 +982,79 @@ vm_map_entry_create(vm_map_t map)
 	}
 	KASSERT(new_entry != NULL,
 	    ("vm_map_entry_create: kernel resources exhausted"));
+	new_entry->obj_link.le_prev = NULL;
 	return (new_entry);
+}
+
+/*
+ * The entries of a user map that reference a managed object are on the
+ * mappings list of that object, so that the pages of the object can be
+ * counted against their mappings without the pmap, which may drop a
+ * translation at any time.  The object lock protects the list and the
+ * start, end and offset of each entry on it.
+ */
+static void
+vm_map_entry_link_object(vm_map_t map, vm_map_entry_t entry)
+{
+	vm_object_t object;
+
+	VM_MAP_ASSERT_LOCKED(map);
+	KASSERT(!vm_map_entry_listed(entry),
+	    ("%s: entry %p is on a mappings list", __func__, entry));
+	if (vm_map_is_system(map) ||
+	    (entry->eflags & MAP_ENTRY_IS_SUB_MAP) != 0)
+		return;
+	object = entry->object.vm_object;
+	if (object == NULL || (object->flags & OBJ_UNMANAGED) != 0)
+		return;
+	VM_OBJECT_WLOCK(object);
+	LIST_INSERT_HEAD(&object->mappings, entry, obj_link);
+	VM_OBJECT_WUNLOCK(object);
+}
+
+static void
+vm_map_entry_unlink_object(vm_map_entry_t entry)
+{
+	vm_object_t object;
+
+	if (!vm_map_entry_listed(entry))
+		return;
+	object = entry->object.vm_object;
+	VM_OBJECT_WLOCK(object);
+	LIST_REMOVE(entry, obj_link);
+	entry->obj_link.le_prev = NULL;
+	VM_OBJECT_WUNLOCK(object);
+}
+
+/*
+ * Lock the object of an entry on a mappings list, for a change of the
+ * range of the entry.  Returns NULL for an entry that is on no list.
+ */
+static vm_object_t
+vm_map_entry_lock_object(vm_map_entry_t entry)
+{
+	vm_object_t object;
+
+	if (!vm_map_entry_listed(entry))
+		return (NULL);
+	object = entry->object.vm_object;
+	VM_OBJECT_WLOCK(object);
+	return (object);
+}
+
+/*
+ * Give an entry another object and offset, and move the entry to the
+ * mappings list of the new object.
+ */
+void
+vm_map_entry_set_object(vm_map_t map, vm_map_entry_t entry,
+    vm_object_t object, vm_ooffset_t offset)
+{
+
+	vm_map_entry_unlink_object(entry);
+	entry->object.vm_object = object;
+	entry->offset = offset;
+	vm_map_entry_link_object(map, entry);
 }
 
 /*
@@ -1505,13 +1590,17 @@ static void
 vm_map_entry_resize(vm_map_t map, vm_map_entry_t entry, vm_size_t grow_amount)
 {
 	vm_map_entry_t header, llist, rlist, root;
+	vm_object_t object;
 
 	VM_MAP_ASSERT_LOCKED(map);
 	header = &map->header;
 	root = vm_map_splay_split(map, entry->start, 0, &llist, &rlist);
 	KASSERT(root != NULL, ("%s: resize object not mapped", __func__));
 	vm_map_splay_findnext(root, &rlist);
+	object = vm_map_entry_lock_object(entry);
 	entry->end += grow_amount;
+	if (object != NULL)
+		VM_OBJECT_WUNLOCK(object);
 	root->max_free = vm_size_max(
 	    vm_map_splay_merge_left(header, root, llist),
 	    vm_map_splay_merge_succ(header, root, rlist));
@@ -1772,7 +1861,7 @@ vm_map_insert1(vm_map_t map, vm_object_t object, vm_ooffset_t offset,
 		if (prev_entry->inheritance == inheritance &&
 		    prev_entry->protection == prot &&
 		    prev_entry->max_protection == max &&
-		    prev_entry->wired_count == 0) {
+		    prev_entry->wired_count == 0 && prev_entry->name == NULL) {
 			KASSERT((prev_entry->eflags & MAP_ENTRY_USER_WIRED) ==
 			    0, ("prev_entry %p has incoherent wiring",
 			    prev_entry));
@@ -1811,6 +1900,7 @@ vm_map_insert1(vm_map_t map, vm_object_t object, vm_ooffset_t offset,
 	new_entry->start = start;
 	new_entry->end = end;
 	new_entry->cred = NULL;
+	new_entry->name = NULL;
 
 	new_entry->eflags = protoeflags;
 	new_entry->object.vm_object = object;
@@ -1832,6 +1922,7 @@ vm_map_insert1(vm_map_t map, vm_object_t object, vm_ooffset_t offset,
 	 * Insert the new entry into the list
 	 */
 	vm_map_entry_link(map, new_entry);
+	vm_map_entry_link_object(map, new_entry);
 	if ((new_entry->eflags & MAP_ENTRY_GUARD) == 0)
 		map->size += new_entry->end - new_entry->start;
 
@@ -2392,7 +2483,8 @@ vm_map_mergeable_neighbors(vm_map_entry_t prev, vm_map_entry_t entry)
 	    prev->max_protection == entry->max_protection &&
 	    prev->inheritance == entry->inheritance &&
 	    prev->wired_count == entry->wired_count &&
-	    prev->cred == entry->cred);
+	    prev->cred == entry->cred &&
+	    vm_map_name_eq(prev->name, entry->name));
 }
 
 static void
@@ -2413,6 +2505,7 @@ vm_map_merged_neighbor_dispose(vm_map_t map, vm_map_entry_t entry)
 		vm_object_deallocate(entry->object.vm_object);
 	if (entry->cred != NULL)
 		crfree(entry->cred);
+	vm_map_name_release(entry->name);
 	vm_map_entry_dispose(map, entry);
 }
 
@@ -2430,11 +2523,23 @@ vm_map_entry_t
 vm_map_try_merge_entries(vm_map_t map, vm_map_entry_t prev_entry,
     vm_map_entry_t entry)
 {
+	vm_object_t object;
 
 	VM_MAP_ASSERT_LOCKED(map);
 	if ((entry->eflags & MAP_ENTRY_NOMERGE_MASK) == 0 &&
 	    vm_map_mergeable_neighbors(prev_entry, entry)) {
+		/*
+		 * The entries share their object.  Change the range of
+		 * "entry" and take "prev_entry" off the mappings list in
+		 * one step for a reader of the list.
+		 */
+		object = vm_map_entry_lock_object(prev_entry);
 		vm_map_entry_unlink(map, prev_entry, UNLINK_MERGE_NEXT);
+		if (object != NULL) {
+			LIST_REMOVE(prev_entry, obj_link);
+			prev_entry->obj_link.le_prev = NULL;
+			VM_OBJECT_WUNLOCK(object);
+		}
 		vm_map_merged_neighbor_dispose(map, prev_entry);
 		return (entry);
 	}
@@ -2447,7 +2552,7 @@ vm_map_try_merge_entries(vm_map_t map, vm_map_entry_t prev_entry,
  *	Allocate an object to back a map entry.
  */
 static inline void
-vm_map_entry_back(vm_map_entry_t entry)
+vm_map_entry_back(vm_map_t map, vm_map_entry_t entry)
 {
 	vm_object_t object;
 
@@ -2457,8 +2562,7 @@ vm_map_entry_back(vm_map_entry_t entry)
 	    ("map entry %p is a submap", entry));
 	object = vm_object_allocate_anon(atop(entry->end - entry->start), NULL,
 	    entry->cred);
-	entry->object.vm_object = object;
-	entry->offset = 0;
+	vm_map_entry_set_object(map, entry, object, 0);
 	entry->cred = NULL;
 }
 
@@ -2479,7 +2583,7 @@ vm_map_entry_charge_object(vm_map_t map, vm_map_entry_t entry)
 	object = entry->object.vm_object;
 	if (object == NULL && !vm_map_is_system(map) &&
 	    (entry->eflags & MAP_ENTRY_GUARD) == 0)
-		vm_map_entry_back(entry);
+		vm_map_entry_back(map, entry);
 	else if (object != NULL &&
 	    ((entry->eflags & MAP_ENTRY_NEEDS_COPY) == 0) &&
 	    entry->cred != NULL) {
@@ -2517,8 +2621,10 @@ vm_map_entry_clone(vm_map_t map, vm_map_entry_t entry)
 	/* Clone the entry. */
 	new_entry = vm_map_entry_create(map);
 	*new_entry = *entry;
+	new_entry->obj_link.le_prev = NULL;
 	if (new_entry->cred != NULL)
 		crhold(entry->cred);
+	vm_map_name_hold(new_entry->name);
 	if ((entry->eflags & MAP_ENTRY_IS_SUB_MAP) == 0) {
 		vm_object_reference(new_entry->object.vm_object);
 		vm_map_entry_set_vnode_text(new_entry, true);
@@ -2530,6 +2636,25 @@ vm_map_entry_clone(vm_map_t map, vm_map_entry_t entry)
 		 */
 	}
 	return (new_entry);
+}
+
+/*
+ * Link the clone of an entry into the map, where it takes a part of the
+ * range of the entry, and onto the mappings list of their object.  The
+ * object lock makes the two changes one for a reader of the list.
+ */
+static void
+vm_map_entry_link_clone(vm_map_t map, vm_map_entry_t entry,
+    vm_map_entry_t new_entry)
+{
+	vm_object_t object;
+
+	object = vm_map_entry_lock_object(entry);
+	vm_map_entry_link(map, new_entry);
+	if (object != NULL) {
+		LIST_INSERT_HEAD(&object->mappings, new_entry, obj_link);
+		VM_OBJECT_WUNLOCK(object);
+	}
 }
 
 /*
@@ -2570,7 +2695,7 @@ vm_map_clip_start(vm_map_t map, vm_map_entry_t entry, vm_offset_t startaddr)
 	 * so that this entry has the specified starting address.
 	 */
 	new_entry->end = startaddr;
-	vm_map_entry_link(map, new_entry);
+	vm_map_entry_link_clone(map, entry, new_entry);
 	return (KERN_SUCCESS);
 }
 
@@ -2643,7 +2768,7 @@ vm_map_clip_end(vm_map_t map, vm_map_entry_t entry, vm_offset_t endaddr)
 	 * so that this entry has the specified ending address.
 	 */
 	new_entry->start = endaddr;
-	vm_map_entry_link(map, new_entry);
+	vm_map_entry_link_clone(map, entry, new_entry);
 
 	return (KERN_SUCCESS);
 }
@@ -3325,6 +3450,140 @@ unlock:
 }
 
 /*
+ *	vm_map_name_alloc:
+ *
+ *	Make a name for anonymous memory, with one reference.
+ */
+struct vm_map_name *
+vm_map_name_alloc(const char *name)
+{
+	struct vm_map_name *vmn;
+	size_t len;
+
+	len = strlen(name) + 1;
+	vmn = malloc(sizeof(*vmn) + len, M_VMNAME, M_WAITOK);
+	refcount_init(&vmn->vmn_refs, 1);
+	memcpy(vmn->vmn_name, name, len);
+	return (vmn);
+}
+
+static struct vm_map_name *
+vm_map_name_hold(struct vm_map_name *vmn)
+{
+
+	if (vmn != NULL)
+		refcount_acquire(&vmn->vmn_refs);
+	return (vmn);
+}
+
+void
+vm_map_name_release(struct vm_map_name *vmn)
+{
+
+	if (vmn != NULL && refcount_release(&vmn->vmn_refs))
+		free(vmn, M_VMNAME);
+}
+
+static bool
+vm_map_name_eq(const struct vm_map_name *a, const struct vm_map_name *b)
+{
+
+	return (a == b || (a != NULL && b != NULL &&
+	    strcmp(a->vmn_name, b->vmn_name) == 0));
+}
+
+/*
+ * An entry that can take a name: anonymous memory, so no submap, and no
+ * file, device or shared memory object at the bottom of the shadow chain.
+ */
+static bool
+vm_map_entry_nameable(vm_map_entry_t entry)
+{
+	vm_object_t lobj, obj, tobj;
+	bool anon;
+
+	if ((entry->eflags & MAP_ENTRY_IS_SUB_MAP) != 0)
+		return (false);
+	obj = entry->object.vm_object;
+	if (obj == NULL)
+		return (true);
+	VM_OBJECT_RLOCK(obj);
+	for (lobj = tobj = obj; tobj != NULL; tobj = tobj->backing_object) {
+		if (tobj != obj)
+			VM_OBJECT_RLOCK(tobj);
+		if (lobj != obj)
+			VM_OBJECT_RUNLOCK(lobj);
+		lobj = tobj;
+	}
+	anon = (lobj->flags & OBJ_ANON) != 0;
+	if (lobj != obj)
+		VM_OBJECT_RUNLOCK(lobj);
+	VM_OBJECT_RUNLOCK(obj);
+	return (anon);
+}
+
+/*
+ *	vm_map_set_name:
+ *
+ *	Give the anonymous memory of [start, end) the name vmn, or no name
+ *	when vmn is NULL.  Each entry takes its own reference.  The whole
+ *	range must be mapped, with anonymous memory only; a guard is not
+ *	mapped memory.
+ */
+int
+vm_map_set_name(vm_map_t map, vm_offset_t start, vm_offset_t end,
+    struct vm_map_name *vmn)
+{
+	vm_map_entry_t entry, lentry, prev_entry, start_entry;
+	vm_offset_t mapped;
+	int rv;
+
+	if (start == end)
+		return (KERN_SUCCESS);
+	vm_map_lock(map);
+	VM_MAP_RANGE_CHECK(map, start, end);
+	if (!vm_map_lookup_entry(map, start, &entry)) {
+		rv = KERN_INVALID_ADDRESS;
+		goto unlock;
+	}
+	for (mapped = start; entry->start < end;
+	    entry = vm_map_entry_succ(entry)) {
+		if (entry->start > mapped ||
+		    (entry->eflags & MAP_ENTRY_GUARD) != 0) {
+			rv = KERN_INVALID_ADDRESS;
+			goto unlock;
+		}
+		if (!vm_map_entry_nameable(entry)) {
+			rv = KERN_INVALID_ARGUMENT;
+			goto unlock;
+		}
+		mapped = entry->end;
+	}
+	if (mapped < end) {
+		rv = KERN_INVALID_ADDRESS;
+		goto unlock;
+	}
+	rv = vm_map_lookup_clip_start(map, start, &start_entry, &prev_entry);
+	if (rv != KERN_SUCCESS)
+		goto unlock;
+	if (vm_map_lookup_entry(map, end - 1, &lentry)) {
+		rv = vm_map_clip_end(map, lentry, end);
+		if (rv != KERN_SUCCESS)
+			goto unlock;
+	}
+	for (entry = start_entry; entry->start < end; prev_entry = entry,
+	    entry = vm_map_entry_succ(entry)) {
+		vm_map_name_release(entry->name);
+		entry->name = vm_map_name_hold(vmn);
+		vm_map_try_merge_entries(map, prev_entry, entry);
+	}
+	vm_map_try_merge_entries(map, prev_entry, entry);
+unlock:
+	vm_map_unlock(map);
+	return (rv);
+}
+
+/*
  *	vm_map_entry_in_transition:
  *
  *	Release the map lock, and sleep until the entry is no longer in
@@ -3964,8 +4223,11 @@ static void
 vm_map_entry_deallocate(vm_map_entry_t entry, boolean_t system_map)
 {
 
+	KASSERT(!vm_map_entry_listed(entry),
+	    ("%s: entry %p is on a mappings list", __func__, entry));
 	if ((entry->eflags & MAP_ENTRY_IS_SUB_MAP) == 0)
 		vm_object_deallocate(entry->object.vm_object);
+	vm_map_name_release(entry->name);
 	uma_zfree(system_map ? kmapentzone : mapentzone, entry);
 }
 
@@ -3982,6 +4244,7 @@ vm_map_entry_delete(vm_map_t map, vm_map_entry_t entry)
 	vm_size_t size;
 
 	vm_map_entry_unlink(map, entry, UNLINK_MERGE_NONE);
+	vm_map_entry_unlink_object(entry);
 	object = entry->object.vm_object;
 
 	if ((entry->eflags & MAP_ENTRY_GUARD) != 0) {
@@ -4476,16 +4739,20 @@ vm_map_mremap_insert(vm_map_t map, vm_map_entry_t tmpl, vm_object_t object,
 		vm_pager_update_writecount(object, start, end);
 
 	/*
-	 * vm_map_insert() gives only the inheritance of MAP_INHERIT_SHARE
-	 * and the default behavior.  Set the others on the new range alone,
-	 * because "entry" can include a neighbor that it was merged with.
+	 * vm_map_insert() gives only the inheritance of MAP_INHERIT_SHARE,
+	 * the default behavior and no name.  Set the others on the new range
+	 * alone, because "entry" can include a neighbor that it was merged
+	 * with.
 	 */
 	if (entry->inheritance != tmpl->inheritance ||
-	    vm_map_entry_behavior(entry) != vm_map_entry_behavior(tmpl)) {
+	    vm_map_entry_behavior(entry) != vm_map_entry_behavior(tmpl) ||
+	    !vm_map_name_eq(entry->name, tmpl->name)) {
 		(void)vm_map_clip_start(map, entry, start);
 		(void)vm_map_clip_end(map, entry, end);
 		entry->inheritance = tmpl->inheritance;
 		vm_map_entry_set_behavior(entry, vm_map_entry_behavior(tmpl));
+		vm_map_name_release(entry->name);
+		entry->name = vm_map_name_hold(tmpl->name);
 		vm_map_try_merge_entries(map, vm_map_entry_pred(entry), entry);
 		vm_map_try_merge_entries(map, entry, vm_map_entry_succ(entry));
 	}
@@ -4519,6 +4786,7 @@ vm_map_mremap_zero(vm_map_t map, vm_map_entry_t tmpl, vm_offset_t start,
 	entry->cred = (tmpl->protection & VM_PROT_WRITE) != 0 ?
 	    crhold(curthread->td_ucred) : NULL;
 	entry->wiring_thread = NULL;
+	entry->name = vm_map_name_hold(tmpl->name);
 	vm_map_entry_link(map, entry);
 	map->size += end - start;
 }
@@ -4561,8 +4829,11 @@ vm_map_mremap_move(vm_map_t map, vm_map_entry_t first, vm_offset_t end,
 		}
 		vm_map_entry_unlink(map, entry, UNLINK_MERGE_NONE);
 		entry->next_read = entry->next_read - start + new_start;
+		object = vm_map_entry_lock_object(entry);
 		entry->start = entry->start - start + new_start;
 		entry->end = entry->end - start + new_start;
+		if (object != NULL)
+			VM_OBJECT_WUNLOCK(object);
 		vm_map_entry_link(map, entry);
 	}
 }
@@ -5144,6 +5415,7 @@ vm_map_copy_entry(
 			dst_entry->eflags |= MAP_ENTRY_COW |
 			    MAP_ENTRY_NEEDS_COPY;
 			dst_entry->offset = src_entry->offset;
+			vm_map_entry_link_object(dst_map, dst_entry);
 			if (src_entry->eflags & MAP_ENTRY_WRITECNT) {
 				/*
 				 * MAP_ENTRY_WRITECNT cannot
@@ -5157,6 +5429,7 @@ vm_map_copy_entry(
 				 */
 				fake_entry = vm_map_entry_create(dst_map);
 				fake_entry->eflags = MAP_ENTRY_WRITECNT;
+				fake_entry->name = NULL;
 				src_entry->eflags &= ~MAP_ENTRY_WRITECNT;
 				vm_object_reference(src_object);
 				fake_entry->object.vm_object = src_object;
@@ -5296,7 +5569,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			 */
 			object = old_entry->object.vm_object;
 			if (object == NULL) {
-				vm_map_entry_back(old_entry);
+				vm_map_entry_back(old_map, old_entry);
 				object = old_entry->object.vm_object;
 			}
 
@@ -5306,12 +5579,14 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			 */
 			vm_object_reference(object);
 			if (old_entry->eflags & MAP_ENTRY_NEEDS_COPY) {
+				vm_map_entry_unlink_object(old_entry);
 				vm_object_shadow(&old_entry->object.vm_object,
 				    &old_entry->offset,
 				    old_entry->end - old_entry->start,
 				    old_entry->cred,
 				    /* Transfer the second reference too. */
 				    true);
+				vm_map_entry_link_object(old_map, old_entry);
 				old_entry->eflags &= ~MAP_ENTRY_NEEDS_COPY;
 				old_entry->cred = NULL;
 
@@ -5359,10 +5634,12 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			 */
 			new_entry = vm_map_entry_create(new_map);
 			*new_entry = *old_entry;
+			new_entry->obj_link.le_prev = NULL;
 			new_entry->eflags &= ~(MAP_ENTRY_USER_WIRED |
 			    MAP_ENTRY_IN_TRANSITION);
 			new_entry->wiring_thread = NULL;
 			new_entry->wired_count = 0;
+			vm_map_name_hold(new_entry->name);
 			if (new_entry->eflags & MAP_ENTRY_WRITECNT) {
 				vm_pager_update_writecount(object,
 				    new_entry->start, new_entry->end);
@@ -5374,6 +5651,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			 * inserting at the end of the new map.
 			 */
 			vm_map_entry_link(new_map, new_entry);
+			vm_map_entry_link_object(new_map, new_entry);
 			vmspace_map_entry_forked(vm1, vm2, new_entry);
 
 			/*
@@ -5391,6 +5669,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			 */
 			new_entry = vm_map_entry_create(new_map);
 			*new_entry = *old_entry;
+			new_entry->obj_link.le_prev = NULL;
 			/*
 			 * Copied entry is COW over the old object.
 			 */
@@ -5400,6 +5679,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			new_entry->wired_count = 0;
 			new_entry->object.vm_object = NULL;
 			new_entry->cred = NULL;
+			vm_map_name_hold(new_entry->name);
 			vm_map_entry_link(new_map, new_entry);
 			vmspace_map_entry_forked(vm1, vm2, new_entry);
 			vm_map_copy_entry(old_map, new_map, old_entry,
@@ -5424,6 +5704,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			new_entry->protection = old_entry->protection;
 			new_entry->max_protection = old_entry->max_protection;
 			new_entry->inheritance = VM_INHERIT_ZERO;
+			new_entry->name = vm_map_name_hold(old_entry->name);
 
 			vm_map_entry_link(new_map, new_entry);
 			vmspace_map_entry_forked(vm1, vm2, new_entry);
@@ -5990,8 +6271,10 @@ RetryLookupLocked:
 				entry->cred = cred;
 			}
 			eobject = entry->object.vm_object;
+			vm_map_entry_unlink_object(entry);
 			vm_object_shadow(&entry->object.vm_object,
 			    &entry->offset, size, entry->cred, false);
+			vm_map_entry_link_object(map, entry);
 			if (eobject == entry->object.vm_object) {
 				/*
 				 * The object was not shadowed.
@@ -6018,9 +6301,8 @@ RetryLookupLocked:
 	if (entry->object.vm_object == NULL && !vm_map_is_system(map)) {
 		if (vm_map_lock_upgrade(map))
 			goto RetryLookup;
-		entry->object.vm_object = vm_object_allocate_anon(atop(size),
-		    NULL, entry->cred);
-		entry->offset = 0;
+		vm_map_entry_set_object(map, entry,
+		    vm_object_allocate_anon(atop(size), NULL, entry->cred), 0);
 		entry->cred = NULL;
 		vm_map_lock_downgrade(map);
 	}

@@ -398,6 +398,7 @@ FBSD_1.9 {
 	extattr_set_at;
 	ioprio_get;
 	ioprio_set;
+	mname;
 	mremap;
 	pdrfork;
 	pdrfork_thread;

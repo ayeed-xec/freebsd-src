@@ -67,6 +67,8 @@
 #define	PROC_WXMAP_STATUS	22	/* query W^X */
 #define	PROC_LOGSIGEXIT_CTL	23	/* en/dis logging on sigexit */
 #define	PROC_LOGSIGEXIT_STATUS	24	/* query logging on sigexit */
+#define	PROC_DUMPABLE_CTL	25	/* allow or deny debug and coredumps */
+#define	PROC_DUMPABLE_STATUS	26	/* query dumpable status */
 
 /* Operations for PROC_SPROTECT (passed in integer arg). */
 #define	PPROT_OP(x)	((x) & 0xf)
@@ -158,6 +160,9 @@ struct procctl_reaper_kill {
 #define	PROC_LOGSIGEXIT_CTL_NOFORCE		1
 #define	PROC_LOGSIGEXIT_CTL_FORCE_ENABLE	2
 #define	PROC_LOGSIGEXIT_CTL_FORCE_DISABLE	3
+
+#define	PROC_DUMPABLE_ENABLE		1
+#define	PROC_DUMPABLE_DISABLE		2
 
 #ifndef _KERNEL
 __BEGIN_DECLS

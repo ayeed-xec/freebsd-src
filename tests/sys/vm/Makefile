@@ -5,11 +5,13 @@ TESTSDIR=	${TESTSBASE}/sys/vm
 ATF_TESTS_C+=	madvise_fork_test \
 		mlock_test \
 		mmap_test \
+		mname_test \
 		mremap_test \
 		page_fault_signal \
 		shared_shadow_inval_test \
 		vm_sysinfo_test
 
+LIBADD.mname_test+=	util
 LIBADD.mremap_test+=	pthread util
 
 .if ${MACHINE_CPUARCH} == "aarch64"

@@ -833,6 +833,8 @@ FBSDprivate_1.0 {
 	__sys_mremap;
 	_rfork_ids;
 	__sys_rfork_ids;
+	_mname;
+	__sys_mname;
 	_epoll_ctl;
 	__sys_epoll_ctl;
 	_epoll_pwait2;
