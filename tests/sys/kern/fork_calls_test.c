@@ -493,12 +493,12 @@ ATF_TC_BODY(fuzz, tc)
 			done++;
 			continue;
 		}
-		/* mremap(2) can take away the code or the stack. */
-		ATF_REQUIRE_MSG(WIFSIGNALED(status) &&
-		    (WTERMSIG(status) == SIGKILL ||
-		    WTERMSIG(status) == SIGSEGV ||
-		    WTERMSIG(status) == SIGBUS || WTERMSIG(status) == SIGILL),
-		    "child status %#x", status);
+		/*
+		 * The child can signal itself, and mremap(2) can take away
+		 * its code or stack.
+		 */
+		ATF_REQUIRE_MSG(WIFSIGNALED(status), "child status %#x",
+		    status);
 	}
 	printf("%d of %d children made all calls\n", done, FUZZ_CHILDREN);
 	ATF_CHECK(done > 0);
