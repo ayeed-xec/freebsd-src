@@ -26,6 +26,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/ioprio.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <sys/thr.h>
@@ -357,6 +358,32 @@ ATF_TC_BODY(new_threads, tc)
 	ATF_CHECK_EQ_MSG(0, bad, "%d threads kept the old value", bad);
 }
 
+ATF_TC_WITHOUT_HEAD(new_threads_ioprio);
+ATF_TC_BODY(new_threads_ioprio, tc)
+{
+	int bad, high, i, idle;
+
+	high = IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 0);
+	idle = IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0);
+	/* Only a process group selects all threads. */
+	if (getpgrp() != getpid())
+		ATF_REQUIRE_EQ(0, setpgid(0, 0));
+	for (i = 0; i < 8; i++)
+		(void)chain_main(NULL);
+
+	bad = 0;
+	for (i = 0; i < 5000; i++) {
+		ATF_REQUIRE_EQ(0, ioprio_set(IOPRIO_WHO_PGRP, 0, high));
+		ATF_REQUIRE_EQ(0, ioprio_set(IOPRIO_WHO_PGRP, 0, idle));
+		/* This gives the highest priority of the threads. */
+		if (ioprio_get(IOPRIO_WHO_PGRP, 0) != idle)
+			bad++;
+	}
+	atomic_store(&chain_stop, true);
+	usleep(200000);
+	ATF_CHECK_EQ_MSG(0, bad, "%d times a thread kept the old value", bad);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, self);
@@ -371,6 +398,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, kinfo);
 	ATF_TP_ADD_TC(tp, einval);
 	ATF_TP_ADD_TC(tp, new_threads);
+	ATF_TP_ADD_TC(tp, new_threads_ioprio);
 
 	return (atf_no_error());
 }
