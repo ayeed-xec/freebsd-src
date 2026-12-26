@@ -39,6 +39,8 @@
 #include <sys/umtx.h>
 #include <sys/umtxvar.h>
 
+#include <machine/frame.h>
+
 #include <bsm/audit_kevents.h>
 #include <compat/linux/linux_errno.h>
 #include <compat/linux/linux_errno.inc>
@@ -49,7 +51,7 @@
  * Android arm64 system call numbers and constants.  The values match
  * LINUX_SYS_linux_* in sys/arm64/linux/linux_syscall.h, LINUX_FUTEX_* in
  * sys/compat/linux/linux_futex.h, and LINUX_O_* in
- * sys/compat/linux/linux_file.h.
+ * sys/compat/linux/linux_file.h and sys/arm64/linux/linux.h.
  */
 #define	ANDROID_AT_FDCWD		-100
 
@@ -66,10 +68,10 @@
 #define	ANDROID_O_NDELAY		ANDROID_O_NONBLOCK
 #define	ANDROID_O_SYNC			000010000
 #define	ANDROID_O_ASYNC			000020000
-#define	ANDROID_O_DIRECT		000040000
-#define	ANDROID_O_LARGEFILE		000100000
-#define	ANDROID_O_DIRECTORY		000200000
-#define	ANDROID_O_NOFOLLOW		000400000
+#define	ANDROID_O_DIRECTORY		000040000
+#define	ANDROID_O_NOFOLLOW		000100000
+#define	ANDROID_O_DIRECT		000200000
+#define	ANDROID_O_LARGEFILE		000400000
 #define	ANDROID_O_CLOEXEC		002000000
 #define	ANDROID_O_PATH			010000000
 #define	ANDROID_SYS_openat		56
@@ -117,30 +119,10 @@ struct android_futex_args {
 };
 
 static int
-android_errno(int error)
-{
-
-	if (error == ERESTART)
-		error = EINTR;
-	if (error < 0 || error > ELAST)
-		return (LINUX_EINVAL);
-	return (-linux_errtbl[error]);
-}
-
-static int
-android_finish(struct thread *td, int error)
-{
-
-	if (error != 0)
-		td->td_retval[0] = -(register_t)android_errno(error);
-	return (0);
-}
-
-static int
 android_nosys(struct thread *td, void *uap __unused)
 {
 
-	return (android_finish(td, ENOSYS));
+	return (ENOSYS);
 }
 
 static int
@@ -170,7 +152,7 @@ android_read(struct thread *td, void *uap)
 
 	nbyte = (size_t)uarg->nbyte;
 	if (nbyte > IOSIZE_MAX)
-		return (android_finish(td, EINVAL));
+		return (EINVAL);
 	aiov.iov_base = (void *)(uintptr_t)uarg->buf;
 	aiov.iov_len = nbyte;
 	auio.uio_iov = &aiov;
@@ -181,7 +163,7 @@ android_read(struct thread *td, void *uap)
 	auio.uio_rw = UIO_READ;
 	auio.uio_td = td;
 	error = kern_readv(td, (int)uarg->fd, &auio);
-	return (android_finish(td, error));
+	return (error);
 }
 
 static int
@@ -195,7 +177,7 @@ android_write(struct thread *td, void *uap)
 
 	nbyte = (size_t)uarg->nbyte;
 	if (nbyte > IOSIZE_MAX)
-		return (android_finish(td, EINVAL));
+		return (EINVAL);
 	aiov.iov_base = (void *)(uintptr_t)uarg->buf;
 	aiov.iov_len = nbyte;
 	auio.uio_iov = &aiov;
@@ -206,7 +188,7 @@ android_write(struct thread *td, void *uap)
 	auio.uio_rw = UIO_WRITE;
 	auio.uio_td = td;
 	error = kern_writev(td, (int)uarg->fd, &auio);
-	return (android_finish(td, error));
+	return (error);
 }
 
 static int
@@ -214,7 +196,7 @@ android_close(struct thread *td, void *uap)
 {
 	struct android_close_args *uarg = uap;
 
-	return (android_finish(td, kern_close(td, (int)uarg->fd)));
+	return (kern_close(td, (int)uarg->fd));
 }
 
 static int
@@ -282,7 +264,7 @@ android_openat(struct thread *td, void *uap)
 	} while (error == ERELOOKUP);
 	if (error == EMLINK)
 		error = ELOOP;
-	return (android_finish(td, error));
+	return (error);
 }
 
 static int
@@ -296,7 +278,7 @@ android_futex(struct thread *td, void *uap)
 
 	uaddr = (uint32_t *)(uintptr_t)uarg->uaddr;
 	if (((uintptr_t)uaddr & (sizeof(*uaddr) - 1)) != 0)
-		return (android_finish(td, EINVAL));
+		return (EINVAL);
 	op = (int)uarg->op;
 	private = (op & ANDROID_FUTEX_PRIVATE_FLAG) != 0;
 	op &= ~ANDROID_FUTEX_PRIVATE_FLAG;
@@ -307,10 +289,10 @@ android_futex(struct thread *td, void *uap)
 			error = copyin((const void *)(uintptr_t)uarg->timeout,
 			    &ts, sizeof(ts));
 			if (error != 0)
-				return (android_finish(td, error));
+				return (error);
 			if (ts.tv_sec < 0 || ts.tv_nsec < 0 ||
 			    ts.tv_nsec >= 1000000000)
-				return (android_finish(td, EINVAL));
+				return (EINVAL);
 			ut._timeout = ts;
 			ut._flags = 0;
 			ut._clockid = CLOCK_MONOTONIC;
@@ -318,23 +300,15 @@ android_futex(struct thread *td, void *uap)
 		}
 		error = kern_umtx_futex_wait(td, uaddr, (uint32_t)uarg->val,
 		    utp, private);
-		return (android_finish(td, error));
+		return (error);
 	case ANDROID_FUTEX_WAKE:
 		error = kern_umtx_futex_wake(td, uaddr, (int)uarg->val,
 		    private);
-		return (android_finish(td, error));
+		return (error);
 	default:
-		return (android_finish(td, ENOSYS));
+		return (ENOSYS);
 	}
 }
-
-static struct sysent android_nosys_sysent = {
-	.sy_narg = 0,
-	.sy_call = (sy_call_t *)android_nosys,
-	.sy_auevent = AUE_NULL,
-	.sy_flags = SYF_CAPENABLED,
-	.sy_thrcnt = SY_THR_STATIC,
-};
 
 static struct sysent android_sysent[] = {
 	{ .sy_narg = 4, .sy_call = (sy_call_t *)android_openat,
@@ -358,6 +332,10 @@ static struct sysent android_sysent[] = {
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)android_gettid,
 	  .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED,
 	  .sy_thrcnt = SY_THR_STATIC },
+	/* Any other number. */
+	{ .sy_narg = 0, .sy_call = (sy_call_t *)android_nosys,
+	  .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED,
+	  .sy_thrcnt = SY_THR_STATIC },
 };
 
 struct sysent *
@@ -374,9 +352,46 @@ android_sysent_lookup(u_int code)
 	};
 	u_int i;
 
+	_Static_assert(nitems(android_sysent) == nitems(codes) + 1,
+	    "android_sysent and codes do not match");
 	for (i = 0; i < nitems(codes); i++) {
 		if (code == codes[i])
-			return (&android_sysent[i]);
+			break;
 	}
-	return (&android_nosys_sysent);
+	return (&android_sysent[i]);
+}
+
+bool
+android_sysent_contains(const struct sysent *callp)
+{
+
+	return (callp >= &android_sysent[0] &&
+	    callp < &android_sysent[nitems(android_sysent)]);
+}
+
+/*
+ * An Android system call returns a negative errno in x0.  It preserves all
+ * other registers and the condition flags.
+ */
+void
+android_set_syscall_retval(struct thread *td, int error)
+{
+	struct trapframe *frame;
+
+	frame = td->td_frame;
+	switch (error) {
+	case 0:
+		frame->tf_x[0] = td->td_retval[0];
+		break;
+	case ERESTART:
+		frame->tf_elr -= 4;
+		break;
+	case EJUSTRETURN:
+		break;
+	default:
+		if (error < 0 || error > ELAST)
+			error = EINVAL;
+		frame->tf_x[0] = linux_errtbl[error];
+		break;
+	}
 }

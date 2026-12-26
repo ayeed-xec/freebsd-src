@@ -26,9 +26,11 @@
  */
 
 #include <sys/types.h>
+#include <sys/ptrace.h>
 #include <sys/wait.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,6 +146,45 @@ ATF_TC_WITHOUT_HEAD(signal);
 ATF_TC_BODY(signal, tc)
 {
 	expect_helper_ok(tc, "android_svc_helper_marked", "signal");
+}
+
+/* The kernel must record the native error of a failed Android call. */
+ATF_TC_WITHOUT_HEAD(native_error);
+ATF_TC_BODY(native_error, tc)
+{
+	char path[PATH_MAX];
+	struct ptrace_lwpinfo pl;
+	struct ptrace_sc_ret psr;
+	pid_t pid;
+	int status;
+	bool found;
+
+	helper_path(tc, path, sizeof(path), "android_svc_helper_marked");
+	ATF_REQUIRE((pid = fork()) != -1);
+	if (pid == 0) {
+		if (ptrace(PT_TRACE_ME, 0, NULL, 0) == 0)
+			execl(path, path, "bad_close", (char *)NULL);
+		_exit(127);
+	}
+	found = false;
+	for (;;) {
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+		if (!WIFSTOPPED(status))
+			break;
+		ATF_REQUIRE_EQ(0, ptrace(PT_LWPINFO, pid, (caddr_t)&pl,
+		    sizeof(pl)));
+		if ((pl.pl_flags & PL_FLAG_SCX) != 0 &&
+		    pl.pl_syscall_code == 57) {
+			ATF_REQUIRE_EQ(0, ptrace(PT_GET_SC_RET, pid,
+			    (caddr_t)&psr, sizeof(psr)));
+			ATF_CHECK_EQ_MSG(EBADF, psr.sr_error,
+			    "sr_error is %d", psr.sr_error);
+			found = true;
+		}
+		ATF_REQUIRE_EQ(0, ptrace(PT_TO_SCX, pid, (caddr_t)1, 0));
+	}
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ATF_CHECK(found);
 }
 
 ATF_TC_WITHOUT_HEAD(mixed);
@@ -302,6 +343,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, syscalls);
 	ATF_TP_ADD_TC(tp, futex);
 	ATF_TP_ADD_TC(tp, signal);
+	ATF_TP_ADD_TC(tp, native_error);
 	ATF_TP_ADD_TC(tp, mixed);
 	ATF_TP_ADD_TC(tp, exec_flag);
 	ATF_TP_ADD_TC(tp, plain);

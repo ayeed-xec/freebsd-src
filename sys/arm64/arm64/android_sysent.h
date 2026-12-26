@@ -29,5 +29,7 @@
 #define _ARM64_ANDROID_SYSENT_H_
 
 struct sysent *android_sysent_lookup(u_int);
+bool android_sysent_contains(const struct sysent *);
+void android_set_syscall_retval(struct thread *, int);
 
 #endif /* !_ARM64_ANDROID_SYSENT_H_ */

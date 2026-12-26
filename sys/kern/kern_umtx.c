@@ -1327,7 +1327,8 @@ do_wait(struct thread *td, void *addr, u_long id,
 	}
 	umtxq_unlock(&uq->uq_key);
 	umtx_key_release(&uq->uq_key);
-	if (error == ERESTART)
+	/* A futex wait without a timeout can restart. */
+	if (error == ERESTART && (!futex || timeout != NULL))
 		error = EINTR;
 	return (error);
 }

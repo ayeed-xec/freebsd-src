@@ -55,7 +55,8 @@ END(native_syscall)
  * long android_syscall(long num, long a0, long a1, long a2, long a3,
  *     long a4, long a5, long *carry)
  *
- * Direct Android table call through svc #0.
+ * Direct Android table call through svc #0.  Bit 0 of *carry is the carry flag,
+ * which is clear before the call.  Bit 1 is set if the call changed x1.
  */
 ENTRY(android_syscall)
 	mov	x8, x0
@@ -65,8 +66,13 @@ ENTRY(android_syscall)
 	mov	x3, x4
 	mov	x4, x5
 	mov	x5, x6
+	mov	x10, x1
+	cmn	xzr, xzr
 	svc	#0
 	cset	x9, cs
+	cmp	x1, x10
+	cset	x11, ne
+	orr	x9, x9, x11, lsl #1
 	str	x9, [x7]
 	ret
 END(android_syscall)

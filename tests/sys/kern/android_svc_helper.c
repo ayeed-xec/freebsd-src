@@ -52,7 +52,7 @@
 #define	ANDROID_FUTEX_WAKE		1
 #define	ANDROID_FUTEX_PRIVATE_FLAG	128
 
-/* Linux open flags for Android openat, matching sys/compat/linux/linux_file.h. */
+/* Linux arm64 open flags for Android openat. */
 #define	ANDROID_O_RDONLY	000000000
 #define	ANDROID_O_WRONLY	000000001
 #define	ANDROID_O_RDWR		000000002
@@ -61,8 +61,10 @@
 #define	ANDROID_O_TRUNC		000001000
 #define	ANDROID_O_APPEND	000002000
 #define	ANDROID_O_NONBLOCK	000004000
-#define	ANDROID_O_DIRECTORY	000200000
-#define	ANDROID_O_NOFOLLOW	000400000
+#define	ANDROID_O_DIRECTORY	000040000
+#define	ANDROID_O_NOFOLLOW	000100000
+#define	ANDROID_O_DIRECT	000200000
+#define	ANDROID_O_LARGEFILE	000400000
 #define	ANDROID_O_CLOEXEC	002000000
 
 /* Linux errno values returned negated in x0. */
@@ -75,6 +77,7 @@
 #define	A_ENOTDIR	20
 #define	A_EINVAL	22
 #define	A_ENOSYS	38
+#define	A_ELOOP		40
 #define	A_ETIMEDOUT	110
 
 #define	CLOCK_MONOTONIC_NATIVE	4
@@ -513,7 +516,7 @@ mode_routing(void)
 
 	p1 = npid();
 	check_native_ok("marked_native_getpid", p1);
-	p2 = a6(ANDROID_SYS_getpid, 0, 0, 0, 0, 0, 0);
+	p2 = a6(ANDROID_SYS_getpid, 0, 0x1234, 0, 0, 0, 0);
 	check_android("android_getpid", p2, p1.v);
 	pp = nppid();
 	check_native_ok("marked_native_getppid", pp);
@@ -532,10 +535,27 @@ mode_routing(void)
 	    a6(1, 0, 0, 0, 0, 0, 0), -A_ENOSYS);
 }
 
+/* Open and close a path; return the native file status flags. */
+static int
+check_openat(const char *what, const char *path, long flags)
+{
+	struct sres r;
+	int status;
+
+	r = a6(ANDROID_SYS_openat, -100, (long)path, flags, 0, 0, 0);
+	if (r.c != 0 || r.v < 0) {
+		fail3(what, r, 0);
+		return (0);
+	}
+	status = (int)n_fcntl((int)r.v, F_GETFL, 0);
+	check_android(what, a6(ANDROID_SYS_close, r.v, 0, 0, 0, 0, 0), 0);
+	return (status);
+}
+
 static void
 mode_syscalls(void)
 {
-	char path[64], *q;
+	char path[64], link[72], *q;
 	struct sres r;
 	int fds[2], fd, fd2, fds2[2];
 	char buf[16];
@@ -661,6 +681,20 @@ mode_syscalls(void)
 	check_android("android_openat_directory_on_file",
 	    a6(ANDROID_SYS_openat, -100, (long)path,
 	    ANDROID_O_RDONLY | ANDROID_O_DIRECTORY, 0, 0, 0), -A_ENOTDIR);
+	check_openat("android_openat_directory", "/tmp", ANDROID_O_DIRECTORY);
+
+	stpcpy_(stpcpy_(link, path), ".lnk");
+	(void)n_unlink(link);
+	check_native_ok("symlink",
+	    n6(SYS_symlink, (long)path, (long)link, 0, 0, 0, 0));
+	check_android("android_openat_nofollow",
+	    a6(ANDROID_SYS_openat, -100, (long)link,
+	    ANDROID_O_RDONLY | ANDROID_O_NOFOLLOW, 0, 0, 0), -A_ELOOP);
+	check_openat("android_openat_largefile", link, ANDROID_O_LARGEFILE);
+	status = check_openat("android_openat_direct", path, ANDROID_O_DIRECT);
+	if ((status & O_DIRECT) == 0)
+		fail1("android_openat_direct_flag", status, O_DIRECT);
+	(void)n_unlink(link);
 
 	r = a6(ANDROID_SYS_openat, -100, (long)path,
 	    ANDROID_O_RDONLY | ANDROID_O_CLOEXEC, 0, 0, 0);
@@ -819,8 +853,7 @@ mode_futex(void)
 
 static volatile long sig_ready;
 static volatile long sig_target_tid;
-static char sig_stack[65536] __attribute__((aligned(16)));
-static char sig_stack2[65536] __attribute__((aligned(16)));
+static char sig_stack[5][65536] __attribute__((aligned(16)));
 
 static void
 kill_after_ms(void *arg)
@@ -833,11 +866,52 @@ kill_after_ms(void *arg)
 	thr_exit_now();
 }
 
+/* Send the signal, then complete the read or the futex wait. */
+static void
+kill_then_complete(void *arg)
+{
+	long fd = (long)arg;
+
+	store_rel(&sig_ready, 1);
+	n_sleep_ms(100);
+	(void)n6(SYS_thr_kill, sig_target_tid, SIGUSR1, 0, 0, 0, 0);
+	n_sleep_ms(100);
+	if (fd >= 0)
+		(void)n6(SYS_write, fd, (long)"r", 1, 0, 0, 0);
+	else
+		(void)a6(ANDROID_SYS_futex, (long)&fut_word,
+		    ANDROID_FUTEX_WAKE, 1, 0, 0, 0);
+	thr_exit_now();
+}
+
+static void
+check_interrupt(const char *what, int flags, void (*fn)(void *), long arg,
+    char *stack, const long call[5], long want)
+{
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = sig_handler;
+	sa.sa_flags = flags;
+	sig_ready = 0;
+	sig_count = 0;
+	if (n_sigaction(SIGUSR1, &sa) != 0 ||
+	    spawn_thread(fn, (void *)arg, stack, sizeof(sig_stack[0])) != 0) {
+		fail1(what, 1, 0);
+		return;
+	}
+	wait_flag(&sig_ready, 2000);
+	check_android(what,
+	    a6(call[0], call[1], call[2], call[3], call[4], 0, 0), want);
+	if (sig_count != 1)
+		fail1(what, sig_count, 1);
+}
+
 static void
 mode_signal(void)
 {
-	struct sigaction sa;
-	struct sres r;
+	struct timespec ts;
+	long futex_call[5], read_call[5];
 	int fds[2];
 	char ch;
 
@@ -845,46 +919,35 @@ mode_signal(void)
 		fail1("signal_pipe2", -1, 0);
 		return;
 	}
-
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = sig_handler;
-	sa.sa_flags = 0;
-	if (n_sigaction(SIGUSR1, &sa) != 0) {
-		fail1("signal_sigaction", 1, 0);
-		return;
-	}
 	sig_target_tid = nthr_self().v;
-	sig_ready = 0;
-	sig_count = 0;
-	if (spawn_thread(kill_after_ms, (void *)100, sig_stack,
-	    sizeof(sig_stack)) != 0) {
-		fail1("signal_spawn", 1, 0);
-		return;
-	}
-	wait_flag(&sig_ready, 2000);
-	r = a6(ANDROID_SYS_read, fds[0], (long)&ch, 1, 0, 0, 0);
-	check_android("android_read_interrupted", r, -A_EINTR);
-	if (sig_count != 1)
-		fail1("android_read_signal_handler", sig_count, 1);
+	read_call[0] = ANDROID_SYS_read;
+	read_call[1] = fds[0];
+	read_call[2] = (long)&ch;
+	read_call[3] = 1;
+	read_call[4] = 0;
+	fut_word = 0;
+	futex_call[0] = ANDROID_SYS_futex;
+	futex_call[1] = (long)&fut_word;
+	futex_call[2] = ANDROID_FUTEX_WAIT;
+	futex_call[3] = 0;
+	futex_call[4] = 0;
 
-	/* SA_RESTART: the Android call still returns -EINTR, not restarted. */
-	sa.sa_flags = SA_RESTART;
-	if (n_sigaction(SIGUSR1, &sa) != 0) {
-		fail1("signal_sigaction_restart", 1, 0);
-		return;
-	}
-	sig_ready = 0;
-	sig_count = 0;
-	if (spawn_thread(kill_after_ms, (void *)100, sig_stack2,
-	    sizeof(sig_stack2)) != 0) {
-		fail1("signal_spawn_restart", 1, 0);
-		return;
-	}
-	wait_flag(&sig_ready, 2000);
-	r = a6(ANDROID_SYS_read, fds[0], (long)&ch, 1, 0, 0, 0);
-	check_android("android_read_restart_eintr", r, -A_EINTR);
-	if (sig_count != 1)
-		fail1("android_read_restart_handler", sig_count, 1);
+	check_interrupt("read_interrupted", 0, kill_after_ms, 100,
+	    sig_stack[0], read_call, -A_EINTR);
+	ch = 0;
+	check_interrupt("read_restarted", SA_RESTART, kill_then_complete,
+	    fds[1], sig_stack[1], read_call, 1);
+	if (ch != 'r')
+		fail1("read_restarted_data", ch, 'r');
+	check_interrupt("futex_interrupted", 0, kill_after_ms, 100,
+	    sig_stack[2], futex_call, -A_EINTR);
+	check_interrupt("futex_restarted", SA_RESTART, kill_then_complete, -1,
+	    sig_stack[3], futex_call, 0);
+	ts.tv_sec = 10;
+	ts.tv_nsec = 0;
+	futex_call[4] = (long)&ts;
+	check_interrupt("futex_timed_interrupted", SA_RESTART, kill_after_ms,
+	    100, sig_stack[4], futex_call, -A_EINTR);
 
 	(void)a6(ANDROID_SYS_close, fds[0], 0, 0, 0, 0, 0);
 	(void)n6(SYS_close, fds[1], 0, 0, 0, 0, 0);
@@ -1101,6 +1164,8 @@ helper_main(long argc, char **argv)
 		mode_futex();
 	else if (str_eq(mode, "signal"))
 		mode_signal();
+	else if (str_eq(mode, "bad_close"))
+		(void)a6(ANDROID_SYS_close, 999, 0, 0, 0, 0, 0);
 	else if (str_eq(mode, "mixed"))
 		mode_mixed();
 	else if (str_eq(mode, "exec"))
