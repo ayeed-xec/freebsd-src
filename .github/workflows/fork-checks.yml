@@ -53,7 +53,21 @@ jobs:
           fetch-depth: 2
       - name: style(9)
         run: |
-          git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+          # The generated system call files are not in style(9).
+          git diff HEAD^1 HEAD -- '*.c' '*.h' \
+              ':!lib/libsys/_libsys.h' \
+              ':!sys/kern/init_sysent.c' \
+              ':!sys/kern/syscalls.c' \
+              ':!sys/kern/systrace_args.c' \
+              ':!sys/sys/syscall.h' \
+              ':!sys/sys/sysproto.h' \
+              ':!sys/compat/freebsd32/freebsd32_proto.h' \
+              ':!sys/compat/freebsd32/freebsd32_syscall.h' \
+              ':!sys/compat/freebsd32/freebsd32_syscalls.c' \
+              ':!sys/compat/freebsd32/freebsd32_sysent.c' \
+              ':!sys/compat/freebsd32/freebsd32_systrace_args.c' \
+              > "$RUNNER_TEMP/pr.diff"
+          [ -s "$RUNNER_TEMP/pr.diff" ] || exit 0
           perl tools/build/checkstyle9.pl --terse --patch "$RUNNER_TEMP/pr.diff"
       - name: Commit messages
         if: always()
