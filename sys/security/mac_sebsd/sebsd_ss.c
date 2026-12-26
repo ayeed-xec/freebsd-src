@@ -362,19 +362,42 @@ sebsd_context_valid(const struct sebsd_policy *pol,
 
 /* Access decisions. */
 
-static bool
-mls_test(const struct sebsd_level *l, const struct sebsd_level *r,
-    uint32_t op)
+static uint32_t
+context_id(const struct sebsd_context *ctx, uint32_t attr)
 {
 
-	switch (op) {
-	case CEXPR_EQ:
+	if ((attr & SEBSD_CON_USER) != 0)
+		return (ctx->user);
+	if ((attr & SEBSD_CON_ROLE) != 0)
+		return (ctx->role);
+	return (ctx->type);
+}
+
+static bool
+levels_hold(const struct sebsd_term *t, const struct sebsd_context *src,
+    const struct sebsd_context *tgt)
+{
+	/* Indexes into level[], in the order of the SEBSD_CON_LEVELS bits. */
+	static const uint8_t pairs[][2] = {
+		{ 0, 2 }, { 0, 3 }, { 1, 2 }, { 1, 3 }, { 0, 1 }, { 2, 3 }
+	};
+	const struct sebsd_level *level[] = {
+		&src->low, &src->high, &tgt->low, &tgt->high
+	};
+	const struct sebsd_level *l, *r;
+	const uint8_t *pair;
+
+	pair = pairs[ffs(t->attr >> SEBSD_CON_LEVEL_SHIFT) - 1];
+	l = level[pair[0]];
+	r = level[pair[1]];
+	switch (t->op) {
+	case SEBSD_OP_EQ:
 		return (level_eq(l, r));
-	case CEXPR_NEQ:
+	case SEBSD_OP_NE:
 		return (!level_eq(l, r));
-	case CEXPR_DOM:
+	case SEBSD_OP_DOM:
 		return (sebsd_level_dom(l, r));
-	case CEXPR_DOMBY:
+	case SEBSD_OP_DOMBY:
 		return (sebsd_level_dom(r, l));
 	default:
 		return (!sebsd_level_dom(l, r) && !sebsd_level_dom(r, l));
@@ -382,81 +405,49 @@ mls_test(const struct sebsd_level *l, const struct sebsd_level *r,
 }
 
 static bool
-constraint_true(const struct sebsd_constraint *con,
-    const struct sebsd_context *s, const struct sebsd_context *t)
+term_holds(const struct sebsd_term *t, const struct sebsd_context *src,
+    const struct sebsd_context *tgt)
 {
-	const struct sebsd_level *l, *r;
-	const struct sebsd_cterm *term;
-	bool stack[SEBSD_CEXPR_DEPTH];
-	uint32_t i, sv, tv, v;
-	int sp;
+	const struct sebsd_context *ctx;
+	bool equal;
 
-	sp = 0;
+	if ((t->attr & SEBSD_CON_LEVELS) != 0)
+		return (levels_hold(t, src, tgt));
+	if (t->kind == SEBSD_TERM_NAMES) {
+		ctx = (t->attr & SEBSD_CON_TARGET) != 0 ? tgt : src;
+		equal = sebsd_eb_test(&t->names, context_id(ctx, t->attr) - 1);
+	} else
+		equal = context_id(src, t->attr) == context_id(tgt, t->attr);
+	return (equal == (t->op == SEBSD_OP_EQ));
+}
+
+static bool
+constraint_holds(const struct sebsd_constraint *con,
+    const struct sebsd_context *src, const struct sebsd_context *tgt)
+{
+	const struct sebsd_term *t;
+	uint32_t i, stack;
+
+	/* The top value is bit 0; the loader limits the depth. */
+	stack = 0;
 	for (i = 0; i < con->nterm; i++) {
-		term = &con->term[i];
-		switch (term->kind) {
-		case CEXPR_NOT:
-			stack[sp - 1] = !stack[sp - 1];
-			continue;
-		case CEXPR_AND:
-			sp--;
-			stack[sp - 1] = stack[sp - 1] && stack[sp];
-			continue;
-		case CEXPR_OR:
-			sp--;
-			stack[sp - 1] = stack[sp - 1] || stack[sp];
-			continue;
-		case CEXPR_ATTR:
-			switch (term->attr) {
-			case CEXPR_USER:
-				sv = s->user;
-				tv = t->user;
-				break;
-			case CEXPR_ROLE:
-				sv = s->role;
-				tv = t->role;
-				break;
-			case CEXPR_TYPE:
-				sv = s->type;
-				tv = t->type;
-				break;
-			default:
-				l = term->attr == CEXPR_L1L2 ||
-				    term->attr == CEXPR_L1H2 ||
-				    term->attr == CEXPR_L1H1 ? &s->low :
-				    term->attr == CEXPR_L2H2 ? &t->low :
-				    &s->high;
-				r = term->attr == CEXPR_L1L2 ||
-				    term->attr == CEXPR_H1L2 ? &t->low :
-				    term->attr == CEXPR_L1H1 ? &s->high :
-				    &t->high;
-				stack[sp++] = mls_test(l, r, term->op);
-				continue;
-			}
-			stack[sp++] = term->op == CEXPR_EQ ? sv == tv :
-			    sv != tv;
-			continue;
-		default:	/* CEXPR_NAMES */
-			switch (term->attr & ~CEXPR_TARGET) {
-			case CEXPR_USER:
-				v = (term->attr & CEXPR_TARGET) ? t->user :
-				    s->user;
-				break;
-			case CEXPR_ROLE:
-				v = (term->attr & CEXPR_TARGET) ? t->role :
-				    s->role;
-				break;
-			default:
-				v = (term->attr & CEXPR_TARGET) ? t->type :
-				    s->type;
-				break;
-			}
-			stack[sp++] = sebsd_eb_test(&term->names, v - 1) ==
-			    (term->op == CEXPR_EQ);
-			continue;
+		t = &con->term[i];
+		switch (t->kind) {
+		case SEBSD_TERM_NOT:
+			stack ^= 1;
+			break;
+		case SEBSD_TERM_AND:
+			stack = (stack >> 1) & (stack | ~1U);
+			break;
+		case SEBSD_TERM_OR:
+			stack = (stack >> 1) | (stack & 1);
+			break;
+		default:
+			stack = stack << 1 | term_holds(t, src, tgt);
+			break;
 		}
 	}
-	return (stack[0]);
+	return (stack != 0);
 }
 
 /* allow, auditallow and dontaudit for two types, with type bounds. */
@@ -527,7 +518,7 @@ sebsd_compute_av(const struct sebsd_policy *pol, const struct sebsd_context *s,
 	c = &pol->cls[cls - 1];
 	for (i = 0; i < c->nconstraint; i++)
 		if ((avd->allowed & c->constraint[i].av) != 0 &&
-		    !constraint_true(&c->constraint[i], s, t))
+		    !constraint_holds(&c->constraint[i], s, t))
 			avd->allowed &= ~c->constraint[i].av;
 	km = &pol->kmap[SEBSD_KC_PROCESS];
 	if (cls == km->cls && s->role != t->role) {

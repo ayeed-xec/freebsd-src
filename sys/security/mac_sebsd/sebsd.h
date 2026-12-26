@@ -62,7 +62,7 @@ void	 sebsd_free(void *p);
 #define	SEBSD_NAME_MAX		255
 #define	SEBSD_PATH_MAX		1024
 #define	SEBSD_FSTYPE_MAX	4096	/* the scan for duplicates is slow */
-#define	SEBSD_CEXPR_DEPTH	32
+#define	SEBSD_CON_DEPTH		32	/* values that fit in a uint32_t */
 #define	SEBSD_BOUNDS_DEPTH	8
 #define	SEBSD_NPERM		32
 
@@ -121,39 +121,36 @@ struct sebsd_context {
 };
 
 /* Constraint terms; the values are those of the binary policy. */
-#define	CEXPR_NOT		1
-#define	CEXPR_AND		2
-#define	CEXPR_OR		3
-#define	CEXPR_ATTR		4
-#define	CEXPR_NAMES		5
-#define	CEXPR_USER		0x0001
-#define	CEXPR_ROLE		0x0002
-#define	CEXPR_TYPE		0x0004
-#define	CEXPR_TARGET		0x0008
-#define	CEXPR_L1L2		0x0020
-#define	CEXPR_L1H2		0x0040
-#define	CEXPR_H1L2		0x0080
-#define	CEXPR_H1H2		0x0100
-#define	CEXPR_L1H1		0x0200
-#define	CEXPR_L2H2		0x0400
-#define	CEXPR_MLS_MASK		0x07e0
-#define	CEXPR_EQ		1
-#define	CEXPR_NEQ		2
-#define	CEXPR_DOM		3
-#define	CEXPR_DOMBY		4
-#define	CEXPR_INCOMP		5
+#define	SEBSD_TERM_NOT		1
+#define	SEBSD_TERM_AND		2
+#define	SEBSD_TERM_OR		3
+#define	SEBSD_TERM_COMPARE	4
+#define	SEBSD_TERM_NAMES	5
 
-struct sebsd_cterm {
+#define	SEBSD_CON_USER		0x1
+#define	SEBSD_CON_ROLE		0x2
+#define	SEBSD_CON_TYPE		0x4
+#define	SEBSD_CON_TARGET	0x8
+#define	SEBSD_CON_LEVELS	0x7e0	/* one bit for each level pair */
+#define	SEBSD_CON_LEVEL_SHIFT	5
+
+#define	SEBSD_OP_EQ		1
+#define	SEBSD_OP_NE		2
+#define	SEBSD_OP_DOM		3
+#define	SEBSD_OP_DOMBY		4
+#define	SEBSD_OP_INCOMP		5
+
+struct sebsd_term {
 	uint32_t	kind;
 	uint32_t	attr;
 	uint32_t	op;
-	struct sebsd_ebitmap names;
+	struct sebsd_ebitmap names;	/* SEBSD_TERM_NAMES only */
 };
 
 struct sebsd_constraint {
 	uint32_t	av;
 	uint32_t	nterm;
-	struct sebsd_cterm *term;
+	struct sebsd_term *term;	/* in postfix order */
 };
 
 struct sebsd_class {

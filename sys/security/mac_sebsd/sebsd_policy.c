@@ -195,6 +195,8 @@ static int	parse_level(struct sebsd_policy *, struct cursor *,
 static int	parse_mls_symbols(struct sebsd_policy *, struct cursor *);
 static int	parse_name(struct sebsd_policy *, struct cursor *, uint32_t,
 		    enum name_kind, const char **);
+static int	parse_names(struct sebsd_policy *, struct cursor *,
+		    struct sebsd_term *);
 static int	parse_ocontexts(struct sebsd_policy *, struct cursor *,
 		    uint32_t);
 static int	parse_range(struct sebsd_policy *, struct cursor *,
@@ -204,6 +206,8 @@ static int	parse_transitions(struct sebsd_policy *, struct cursor *);
 static int	parse_types(struct sebsd_policy *, struct cursor *);
 static int	parse_users(struct sebsd_policy *, struct cursor *);
 static int	build_kmap(struct sebsd_policy *);
+static int	check_constraint(const struct sebsd_policy *, struct cursor *,
+		    const struct sebsd_constraint *);
 static int	check_level(const struct sebsd_policy *,
 		    const struct sebsd_level *);
 static int	check_ids(const struct sebsd_ebitmap *, uint32_t);
@@ -215,6 +219,7 @@ static void	index_init(struct sebsd_policy *, struct sebsd_index *,
 static int	names_add(struct sebsd_names *, const char *, uint32_t);
 static void	names_init(struct sebsd_policy *, struct sebsd_names *,
 		    uint32_t);
+static bool	term_valid(const struct sebsd_term *);
 
 const char *
 sebsd_kclass_name(enum sebsd_kclass kc)
@@ -750,16 +755,62 @@ parse_commons(struct sebsd_policy *pol, struct cursor *c,
 	return (0);
 }
 
+static bool
+term_valid(const struct sebsd_term *t)
+{
+	uint32_t attr;
+
+	attr = t->attr;
+	switch (t->kind) {
+	case SEBSD_TERM_NOT:
+	case SEBSD_TERM_AND:
+	case SEBSD_TERM_OR:
+		return (true);
+	case SEBSD_TERM_COMPARE:
+		if ((attr & SEBSD_CON_LEVELS) != 0)
+			return ((attr & ~SEBSD_CON_LEVELS) == 0 &&
+			    (attr & (attr - 1)) == 0 &&
+			    t->op >= SEBSD_OP_EQ && t->op <= SEBSD_OP_INCOMP);
+		break;
+	case SEBSD_TERM_NAMES:
+		attr &= ~SEBSD_CON_TARGET;
+		break;
+	default:
+		return (false);
+	}
+	return ((attr == SEBSD_CON_USER || attr == SEBSD_CON_ROLE ||
+	    attr == SEBSD_CON_TYPE) &&
+	    (t->op == SEBSD_OP_EQ || t->op == SEBSD_OP_NE));
+}
+
+static int
+parse_names(struct sebsd_policy *pol, struct cursor *c, struct sebsd_term *t)
+{
+	struct sebsd_ebitmap incl = { 0 }, excl = { 0 };
+	uint32_t flags;
+	int error;
+
+	if ((error = parse_ebitmap(pol, c, &t->names)) != 0 ||
+	    (error = parse_ebitmap(pol, c, &incl)) != 0 ||
+	    (error = parse_ebitmap(pol, c, &excl)) != 0 ||
+	    (error = cur_u32(c, &flags)) != 0)
+		return (error);
+	if ((t->attr & SEBSD_CON_TYPE) == 0 &&
+	    (incl.n != 0 || excl.n != 0 || flags != 0))
+		return (fail(c, "bad constraint"));
+	return (0);
+}
+
 static int
 parse_constraint(struct sebsd_policy *pol, struct cursor *c,
     struct sebsd_constraint *con)
 {
-	struct sebsd_cterm *t;
-	uint32_t i, depth;
+	struct sebsd_term *t;
+	uint32_t depth, i;
 	int error;
 
 	if ((error = cur_u32(c, &con->av)) != 0 ||
-	    (error = cur_count(c, 12, &con->nterm)) != 0)
+	    (error = cur_count(c, 3 * sizeof(uint32_t), &con->nterm)) != 0)
 		return (error);
 	con->term = alloc_array(pol, con->nterm, sizeof(*con->term));
 	depth = 0;
@@ -769,54 +820,28 @@ parse_constraint(struct sebsd_policy *pol, struct cursor *c,
 		    (error = cur_u32(c, &t->attr)) != 0 ||
 		    (error = cur_u32(c, &t->op)) != 0)
 			return (error);
+		if (!term_valid(t))
+			return (fail(c, "bad constraint"));
 		switch (t->kind) {
-		case CEXPR_NOT:
+		case SEBSD_TERM_NOT:
 			if (depth < 1)
 				return (fail(c, "bad constraint"));
 			break;
-		case CEXPR_AND:
-		case CEXPR_OR:
+		case SEBSD_TERM_AND:
+		case SEBSD_TERM_OR:
 			if (depth < 2)
 				return (fail(c, "bad constraint"));
 			depth--;
 			break;
-		case CEXPR_ATTR:
-			if (t->attr == CEXPR_USER || t->attr == CEXPR_ROLE ||
-			    t->attr == CEXPR_TYPE) {
-				if (t->op != CEXPR_EQ && t->op != CEXPR_NEQ)
-					return (fail(c, "bad constraint"));
-			} else if (t->attr == 0 ||
-			    (t->attr & ~CEXPR_MLS_MASK) != 0 ||
-			    !powerof2(t->attr) || t->op < CEXPR_EQ ||
-			    t->op > CEXPR_INCOMP)
-				return (fail(c, "bad constraint"));
-			depth++;
-			break;
-		case CEXPR_NAMES: {
-			struct sebsd_ebitmap inc, exc;
-			uint32_t what, flags;
-
-			what = t->attr & ~CEXPR_TARGET;
-			if ((what != CEXPR_USER && what != CEXPR_ROLE &&
-			    what != CEXPR_TYPE) ||
-			    (t->op != CEXPR_EQ && t->op != CEXPR_NEQ))
-				return (fail(c, "bad constraint"));
-			if ((error = parse_ebitmap(pol, c, &t->names)) != 0 ||
-			    (error = parse_ebitmap(pol, c, &inc)) != 0 ||
-			    (error = parse_ebitmap(pol, c, &exc)) != 0 ||
-			    (error = cur_u32(c, &flags)) != 0)
-				return (error);
-			if (what != CEXPR_TYPE &&
-			    (inc.n != 0 || exc.n != 0 || flags != 0))
-				return (fail(c, "bad constraint"));
-			depth++;
-			break;
-		}
 		default:
-			return (fail(c, "bad constraint"));
+			if (depth == SEBSD_CON_DEPTH)
+				return (fail(c, "constraint too deep"));
+			depth++;
+			break;
 		}
-		if (depth > SEBSD_CEXPR_DEPTH)
-			return (fail(c, "constraint too deep"));
+		if (t->kind == SEBSD_TERM_NAMES &&
+		    (error = parse_names(pol, c, t)) != 0)
+			return (error);
 	}
 	if (depth != 1)
 		return (fail(c, "bad constraint"));
@@ -1612,11 +1637,34 @@ check_bounds(const struct sebsd_policy *pol, uint32_t t)
 }
 
 static int
+check_constraint(const struct sebsd_policy *pol, struct cursor *c,
+    const struct sebsd_constraint *con)
+{
+	const struct sebsd_term *t;
+	uint32_t i, max;
+
+	for (i = 0; i < con->nterm; i++) {
+		t = &con->term[i];
+		if (t->kind != SEBSD_TERM_NAMES)
+			continue;
+		if ((t->attr & SEBSD_CON_USER) != 0)
+			max = pol->nuser;
+		else if ((t->attr & SEBSD_CON_ROLE) != 0)
+			max = pol->nrole;
+		else
+			max = pol->ntype;
+		if (check_ids(&t->names, max) != 0)
+			return (fail(c, "bad constraint name"));
+	}
+	return (0);
+}
+
+static int
 check_policy(struct sebsd_policy *pol, struct cursor *c)
 {
 	const struct sebsd_class *cls;
-	const struct sebsd_cterm *t;
-	uint32_t i, j, k, max, what;
+	uint32_t i, j;
+	int error;
 
 	for (i = 0; i < pol->nrole; i++)
 		if (check_ids(&pol->role[i].types, pol->ntype) != 0)
@@ -1636,17 +1684,9 @@ check_policy(struct sebsd_policy *pol, struct cursor *c)
 		if (cls->name == NULL)
 			return (fail(c, "class ID without a class"));
 		for (j = 0; j < cls->nconstraint; j++)
-			for (k = 0; k < cls->constraint[j].nterm; k++) {
-				t = &cls->constraint[j].term[k];
-				if (t->kind != CEXPR_NAMES)
-					continue;
-				what = t->attr & ~CEXPR_TARGET;
-				max = what == CEXPR_USER ? pol->nuser :
-				    what == CEXPR_ROLE ? pol->nrole :
-				    pol->ntype;
-				if (check_ids(&t->names, max) != 0)
-					return (fail(c, "bad constraint name"));
-			}
+			if ((error = check_constraint(pol, c,
+			    &cls->constraint[j])) != 0)
+				return (error);
 	}
 	return (0);
 }
