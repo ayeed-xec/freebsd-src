@@ -3306,6 +3306,7 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 	char *jpath, *nbuf, *nfree, *obuf, *ofree;
 	size_t nlen;
 	int error;
+	bool again;
 
 	pr = td->td_ucred->cr_prison;
 	if (pr == &prison0)
@@ -3389,10 +3390,16 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 		error = ENAMETOOLONG;
 		goto out;
 	}
-	pwd_pivot(pr, rvp, nvp);
+	again = pwd_pivot(pr, rvp, nvp);
 	prison_pivot(pr, nvp, jpath);
 	sx_xunlock(&allprison_lock);
 	sx_sunlock(&allproc_lock);
+	while (again) {
+		pause("pivotpd", 1);
+		sx_slock(&allproc_lock);
+		again = pwd_pivot(pr, rvp, nvp);
+		sx_sunlock(&allproc_lock);
+	}
 
 out:
 	sx_xunlock(&pivot_root_lock);
