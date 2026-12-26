@@ -213,27 +213,31 @@ ATF_TC_HEAD(other_processes, tc)
 ATF_TC_BODY(other_processes, tc)
 {
 	pid_t inroot, insub, pid;
-	int go[2], jid;
+	int go[2], jid, ready[2];
 	char c;
 
 	prepare();
 	jid = make_jail("pivot_root_other", true);
 	ATF_REQUIRE(pipe(go) == 0);
+	ATF_REQUIRE(pipe(ready) == 0);
 
 	inroot = start_in_jail(jid, "/");
 	if (inroot == 0) {
-		if (read(go[0], &c, 1) != 1)
+		if (write(ready[1], "r", 1) != 1 || read(go[0], &c, 1) != 1)
 			_exit(1);
 		_exit(same_file(".", "/") && access("newmark", F_OK) == 0 ?
 		    0 : 2);
 	}
 	insub = start_in_jail(jid, "/sub");
 	if (insub == 0) {
-		if (read(go[0], &c, 1) != 1)
+		if (write(ready[1], "r", 1) != 1 || read(go[0], &c, 1) != 1)
 			_exit(1);
 		_exit(access("subfile", F_OK) == 0 ? 0 : 2);
 	}
 
+	/* The pivot takes the path /sub away. */
+	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
+	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
 	pid = start_in_jail(jid, "/");
 	if (pid == 0)
 		_exit(pivot_root("/new", "/new/old") == 0 ? 0 : 1);
