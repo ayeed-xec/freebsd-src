@@ -2592,7 +2592,7 @@ ATF_TC_BODY(mappings_pressure, tc)
 	struct helper h;
 	struct region r;
 	char path[64];
-	uint64_t swap;
+	uint64_t pme, swap;
 	uint64_t *cnt, *pm;
 	u_long physmem;
 	size_t both, i, len, nfile, none, npages, pg, swapped, wrong;
@@ -2661,8 +2661,9 @@ ATF_TC_BODY(mappings_pressure, tc)
 
 	/*
 	 * Both processes unmap the first quarter, and nothing writes any
-	 * more, so the pressure stops.  A present page of the rest has
-	 * the two mappings of the two processes.
+	 * more.  A present page of the rest has the two mappings of the
+	 * two processes.  The page daemon can still free a page between
+	 * the two reads; the page is then in swap.
 	 */
 	ATF_REQUIRE_EQ(0, munmap(r.addr, r.len));
 	helper_step(&h);
@@ -2674,7 +2675,12 @@ ATF_TC_BODY(mappings_pressure, tc)
 		if ((pm[i] & PM_PRESENT) == 0)
 			continue;
 		ATF_REQUIRE(PM_PFN(pm[i]) != 0);
-		if (kpagecount(PM_PFN(pm[i])) != 2)
+		if (kpagecount(PM_PFN(pm[i])) == 2)
+			continue;
+		ATF_REQUIRE_EQ((ssize_t)sizeof(pme), pread(pfd, &pme,
+		    sizeof(pme), (off_t)(((uintptr_t)s / pg + i) *
+		    sizeof(pme))));
+		if ((pme & (PM_PRESENT | PM_SWAP)) != PM_SWAP)
 			wrong++;
 	}
 	ATF_CHECK_MSG(wrong == 0, "%zu present shared pages do not count 2",
