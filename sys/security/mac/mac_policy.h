@@ -682,6 +682,24 @@ typedef int	(*mpo_vnode_execve_will_transition_t)(struct ucred *old,
 		    struct vnode *vp, struct label *vplabel,
 		    struct label *interpvplabel, struct image_params *imgp,
 		    struct label *execlabel);
+/*
+ * Flags of mpo_vnode_execve_will_transition_flags (mac_framework.h), set
+ * only with a non-zero return.  MAC_EXEC_ANYWAY: the policy checked the
+ * mount flags, the tracer, no-new-privileges and capability mode, and
+ * wants the transition also where the kernel would skip it (a nosuid
+ * mount, a traced process, no-new-privileges, capability mode, an ABI that
+ * refuses set-id).
+ * It never applies the set-id bits.  MAC_EXEC_NOSECURE: the transition
+ * does not set P_SUGID.  A flag stays only if each policy that asks for a
+ * transition sets it; with another policy that uses the old hook, the
+ * kernel skips the transition in those cases.  A policy implements one of
+ * the two hooks; the framework calls only the flags hook if both exist.
+ * Neither may sleep.
+ */
+typedef int	(*mpo_vnode_execve_will_transition_flags_t)(struct ucred *old,
+		    struct vnode *vp, struct label *vplabel,
+		    struct label *interpvplabel, struct image_params *imgp,
+		    struct label *execlabel, int *flagsp);
 typedef int	(*mpo_vnode_externalize_label_t)(struct label *label,
 		    char *element_name, struct sbuf *sb, int *claimed);
 typedef void	(*mpo_vnode_init_label_t)(struct label *label);
@@ -991,6 +1009,8 @@ struct mac_policy_ops {
 	mpo_vnode_create_extattr_t		mpo_vnode_create_extattr;
 	mpo_vnode_execve_transition_t		mpo_vnode_execve_transition;
 	mpo_vnode_execve_will_transition_t	mpo_vnode_execve_will_transition;
+	mpo_vnode_execve_will_transition_flags_t
+					mpo_vnode_execve_will_transition_flags;
 	mpo_vnode_externalize_label_t		mpo_vnode_externalize_label;
 	mpo_vnode_init_label_t			mpo_vnode_init_label;
 	mpo_vnode_internalize_label_t		mpo_vnode_internalize_label;

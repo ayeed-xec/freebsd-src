@@ -26,12 +26,13 @@
  */
 
 /*
- * aprocfs: a /proc in the layout that Linux programs read, for the
- * Android jail.  See aprocfs(5).
+ * aprocfs and asysfs: a /proc and a /sys in the layout that Linux programs
+ * read, for the Android jail.  See aprocfs(4) and asysfs(4).
  */
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -50,7 +51,15 @@ static vfs_root_t	aprocfs_root;
 static vfs_statfs_t	aprocfs_statfs;
 static vfs_unmount_t	aprocfs_unmount;
 
+static struct vfsops	asysfs_vfsops;
+
 static const char *aprocfs_opts[] = {
+	"from",
+	"pagemap",
+	NULL
+};
+
+static const char *asysfs_opts[] = {
 	"from",
 	NULL
 };
@@ -58,25 +67,42 @@ static const char *aprocfs_opts[] = {
 static int
 aprocfs_mount(struct mount *mp)
 {
+	struct aprocfs_mount *amp;
+	bool pagemap;
 
 	if ((mp->mnt_flag & (MNT_UPDATE | MNT_ROOTFS)) != 0)
 		return (EOPNOTSUPP);
-	if (vfs_filteropt(mp->mnt_optnew, aprocfs_opts) != 0)
+	if (vfs_filteropt(mp->mnt_optnew, mp->mnt_op == &asysfs_vfsops ?
+	    asysfs_opts : aprocfs_opts) != 0)
 		return (EINVAL);
+	/* Frame numbers show physical memory; a jail cannot ask for them. */
+	pagemap = vfs_flagopt(mp->mnt_optnew, "pagemap", NULL, 0) != 0;
+	if (pagemap && jailed(curthread->td_ucred))
+		return (EPERM);
+	amp = malloc(sizeof(*amp), M_APROCFS, M_WAITOK | M_ZERO);
+	if (pagemap)
+		amp->am_flags |= APROCFS_MNT_PAGEMAP;
+	mp->mnt_data = amp;
 	MNT_ILOCK(mp);
 	mp->mnt_kern_flag |= MNTK_LOOKUP_SHARED | MNTK_EXTENDED_SHARED;
 	MNT_IUNLOCK(mp);
 	vfs_getnewfsid(mp);
-	vfs_mountedfrom(mp, "aprocfs");
+	vfs_mountedfrom(mp, mp->mnt_vfc->vfc_name);
 	return (0);
 }
 
 static int
 aprocfs_unmount(struct mount *mp, int mntflags)
 {
+	int error;
 
-	return (vflush(mp, 0, (mntflags & MNT_FORCE) != 0 ? FORCECLOSE : 0,
-	    curthread));
+	error = vflush(mp, 0, (mntflags & MNT_FORCE) != 0 ? FORCECLOSE : 0,
+	    curthread);
+	if (error != 0)
+		return (error);
+	free(mp->mnt_data, M_APROCFS);
+	mp->mnt_data = NULL;
+	return (0);
 }
 
 static int
@@ -85,7 +111,7 @@ aprocfs_root(struct mount *mp, int flags, struct vnode **vpp)
 	struct aprocfs_key key;
 
 	memset(&key, 0, sizeof(key));
-	key.ak_type = APROCFS_ROOT;
+	key.ak_type = mp->mnt_op == &asysfs_vfsops ? ASYSFS_ROOT : APROCFS_ROOT;
 	return (aprocfs_vget(mp, &key, flags, vpp));
 }
 
@@ -110,5 +136,60 @@ static struct vfsops aprocfs_vfsops = {
 	.vfs_unmount =		aprocfs_unmount,
 };
 
-VFS_SET(aprocfs_vfsops, aprocfs, VFCF_SYNTHETIC | VFCF_JAIL);
+/* asysfs shares everything but its root. */
+static struct vfsops asysfs_vfsops = {
+	.vfs_mount =		aprocfs_mount,
+	.vfs_root =		aprocfs_root,
+	.vfs_statfs =		aprocfs_statfs,
+	.vfs_unmount =		aprocfs_unmount,
+};
+
+static struct vfsconf aprocfs_vfsconf = {
+	.vfc_version =	VFS_VERSION,
+	.vfc_name =	"aprocfs",
+	.vfc_vfsops =	&aprocfs_vfsops,
+	.vfc_typenum =	-1,
+	.vfc_flags =	VFCF_SYNTHETIC | VFCF_JAIL,
+};
+
+static struct vfsconf asysfs_vfsconf = {
+	.vfc_version =	VFS_VERSION,
+	.vfc_name =	"asysfs",
+	.vfc_vfsops =	&asysfs_vfsops,
+	.vfc_typenum =	-1,
+	.vfc_flags =	VFCF_SYNTHETIC | VFCF_JAIL,
+};
+
+/*
+ * The linker unloads the modules of a file one at a time and stops at the
+ * first one that refuses, so a busy aprocfs alone would still lose asysfs.
+ * Keep both while either one is mounted.
+ */
+static int
+aprocfs_modevent(module_t mod, int type, void *data)
+{
+
+	if (type == MOD_UNLOAD && (aprocfs_vfsconf.vfc_refcount != 0 ||
+	    asysfs_vfsconf.vfc_refcount != 0))
+		return (EBUSY);
+	return (vfs_modevent(mod, type, data));
+}
+
+static moduledata_t aprocfs_mod = {
+	"aprocfs",
+	aprocfs_modevent,
+	&aprocfs_vfsconf
+};
+DECLARE_MODULE(aprocfs, aprocfs_mod, SI_SUB_VFS, SI_ORDER_MIDDLE);
 MODULE_VERSION(aprocfs, 1);
+
+static moduledata_t asysfs_mod = {
+	"asysfs",
+	aprocfs_modevent,
+	&asysfs_vfsconf
+};
+DECLARE_MODULE(asysfs, asysfs_mod, SI_SUB_VFS, SI_ORDER_MIDDLE);
+/* Version 1 was a pseudofs(9) module of its own. */
+MODULE_VERSION(asysfs, 2);
+MODULE_DEPEND(asysfs, pci, 1, 1, 1);
+MODULE_DEPEND(asysfs, usb, 1, 1, 1);

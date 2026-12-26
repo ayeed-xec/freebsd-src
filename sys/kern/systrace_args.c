@@ -3590,6 +3590,15 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 2;
 		break;
 	}
+	/* mname */
+	case 608: {
+		struct mname_args *p = params;
+		uarg[a++] = (intptr_t)p->addr; /* void * */
+		uarg[a++] = p->len; /* size_t */
+		uarg[a++] = (intptr_t)p->name; /* const char * */
+		*n_args = 3;
+		break;
+	}
 	/* epoll_ctl */
 	case 610: {
 		struct epoll_ctl_args *p = params;
@@ -9720,6 +9729,22 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* mname */
+	case 608:
+		switch (ndx) {
+		case 0:
+			p = "userland void *";
+			break;
+		case 1:
+			p = "size_t";
+			break;
+		case 2:
+			p = "userland const char *";
+			break;
+		default:
+			break;
+		};
+		break;
 	/* epoll_ctl */
 	case 610:
 		switch (ndx) {
@@ -11966,6 +11991,11 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 	case 607:
 		if (ndx == 0 || ndx == 1)
 			p = "pid_t";
+		break;
+	/* mname */
+	case 608:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
 		break;
 	/* epoll_ctl */
 	case 610:

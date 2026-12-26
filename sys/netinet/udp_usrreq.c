@@ -392,6 +392,10 @@ udp_multi_input(struct mbuf *m, int proto, struct sockaddr_in *udp_in)
 			 * packets from that FIB.
 			 */
 			continue;
+		/* A socket bound to another interface does not get it. */
+		if (!in_pcbbindif_match(inp,
+		    in_pcbbindif_id(m->m_pkthdr.rcvif)))
+			continue;
 
 		/*
 		 * Handle socket delivery policy for any-source
