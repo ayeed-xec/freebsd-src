@@ -93,6 +93,7 @@
 
 /* netinet6/raw_ip6.c */
 extern struct protosw rip6_protosw;
+extern struct protosw icmp6_dgram_protosw;
 /* netinet6/udp6_usrreq.c */
 extern struct protosw udp6_protosw, udplite6_protosw;
 /* netinet/tcp_usrreq.c */
@@ -115,7 +116,7 @@ struct domain inet6domain = {
 	.dom_ifattach =		in6_domifattach,
 	.dom_ifdetach =		in6_domifdetach,
 	.dom_ifmtu    =		in6_domifmtu,
-	.dom_nprotosw =		14,
+	.dom_nprotosw =		15,
 	.dom_protosw = {
 		&tcp6_protosw,
 		&udp6_protosw,
@@ -126,6 +127,7 @@ struct domain inet6domain = {
 		NULL, NULL,
 #endif
 		&udplite6_protosw,
+		&icmp6_dgram_protosw,
 		&rip6_protosw,
 		/* Spacer 8 times for loadable protocols. XXXGL: why 8? */
 		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,

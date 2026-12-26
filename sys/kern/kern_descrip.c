@@ -4480,7 +4480,8 @@ pwd_set_rootvnode(void)
 /*
  * Give the processes of prison `pr' whose current, root, jail or alternate
  * root directory is `olddp' the directory `newdp' in its place, for
- * pivot_root(2).  Child prisons do not change.
+ * pivot_root(2).  Child prisons do not change.  The caller holds
+ * allproc_lock.
  */
 void
 pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
@@ -4489,8 +4490,8 @@ pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
 	struct pwd *newpwd, *oldpwd;
 	struct proc *p;
 
+	sx_assert(&allproc_lock, SA_LOCKED);
 	newpwd = pwd_alloc();
-	sx_slock(&allproc_lock);
 	LIST_FOREACH(p, &pr->pr_proclist, p_jaillist) {
 		PROC_LOCK(p);
 		pdp = pdhold(p);
@@ -4531,7 +4532,6 @@ pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
 		pddrop(pdp);
 		newpwd = pwd_alloc();
 	}
-	sx_sunlock(&allproc_lock);
 	pwd_drop(newpwd);
 }
 

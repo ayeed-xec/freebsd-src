@@ -710,9 +710,12 @@ void	mac_vnode_destroy(struct vnode *);
 void	mac_vnode_execve_transition(struct ucred *oldcred,
 	    struct ucred *newcred, struct vnode *vp,
 	    struct label *interpvplabel, struct image_params *imgp);
+/* Flags of mac_vnode_execve_will_transition(); see mac_policy.h. */
+#define	MAC_EXEC_ANYWAY		0x00000001
+#define	MAC_EXEC_NOSECURE	0x00000002
 int	mac_vnode_execve_will_transition(struct ucred *cred,
 	    struct vnode *vp, struct label *interpvplabel,
-	    struct image_params *imgp);
+	    struct image_params *imgp, int *flagsp);
 void	mac_vnode_relabel(struct ucred *cred, struct vnode *vp,
 	    struct label *newlabel);
 
