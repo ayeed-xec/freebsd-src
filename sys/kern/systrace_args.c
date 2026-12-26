@@ -3620,6 +3620,88 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 5;
 		break;
 	}
+	/* extattr_get_at */
+	case 612: {
+		struct extattr_get_at_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->path; /* const char * */
+		iarg[a++] = p->flag; /* int */
+		iarg[a++] = p->attrnamespace; /* int */
+		uarg[a++] = (intptr_t)p->attrname; /* const char * */
+		uarg[a++] = (intptr_t)p->data; /* void * */
+		uarg[a++] = p->nbytes; /* size_t */
+		*n_args = 7;
+		break;
+	}
+	/* extattr_set_at */
+	case 613: {
+		struct extattr_set_at_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->path; /* const char * */
+		iarg[a++] = p->flag; /* int */
+		iarg[a++] = p->attrnamespace; /* int */
+		uarg[a++] = (intptr_t)p->attrname; /* const char * */
+		uarg[a++] = (intptr_t)p->data; /* const void * */
+		uarg[a++] = p->nbytes; /* size_t */
+		iarg[a++] = p->options; /* int */
+		*n_args = 8;
+		break;
+	}
+	/* extattr_list_at */
+	case 614: {
+		struct extattr_list_at_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->path; /* const char * */
+		iarg[a++] = p->flag; /* int */
+		uarg[a++] = (intptr_t)p->data; /* void * */
+		uarg[a++] = p->nbytes; /* size_t */
+		*n_args = 5;
+		break;
+	}
+	/* ioprio_get */
+	case 615: {
+		struct ioprio_get_args *p = params;
+		iarg[a++] = p->which; /* int */
+		iarg[a++] = p->who; /* int */
+		*n_args = 2;
+		break;
+	}
+	/* ioprio_set */
+	case 616: {
+		struct ioprio_set_args *p = params;
+		iarg[a++] = p->which; /* int */
+		iarg[a++] = p->who; /* int */
+		iarg[a++] = p->ioprio; /* int */
+		*n_args = 3;
+		break;
+	}
+	/* sched_setattr */
+	case 617: {
+		struct sched_setattr_args *p = params;
+		iarg[a++] = p->pid; /* pid_t */
+		uarg[a++] = (intptr_t)p->attr; /* struct sched_attr * */
+		uarg[a++] = p->flags; /* u_int */
+		*n_args = 3;
+		break;
+	}
+	/* sched_getattr */
+	case 618: {
+		struct sched_getattr_args *p = params;
+		iarg[a++] = p->pid; /* pid_t */
+		uarg[a++] = (intptr_t)p->attr; /* struct sched_attr * */
+		uarg[a++] = p->size; /* u_int */
+		uarg[a++] = p->flags; /* u_int */
+		*n_args = 4;
+		break;
+	}
+	/* pivot_root */
+	case 619: {
+		struct pivot_root_args *p = params;
+		uarg[a++] = (intptr_t)p->new_root; /* const char * */
+		uarg[a++] = (intptr_t)p->put_old; /* const char * */
+		*n_args = 2;
+		break;
+	}
 	default:
 		*n_args = 0;
 		break;
@@ -9704,6 +9786,164 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* extattr_get_at */
+	case 612:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland const char *";
+			break;
+		case 2:
+			p = "int";
+			break;
+		case 3:
+			p = "int";
+			break;
+		case 4:
+			p = "userland const char *";
+			break;
+		case 5:
+			p = "userland void *";
+			break;
+		case 6:
+			p = "size_t";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* extattr_set_at */
+	case 613:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland const char *";
+			break;
+		case 2:
+			p = "int";
+			break;
+		case 3:
+			p = "int";
+			break;
+		case 4:
+			p = "userland const char *";
+			break;
+		case 5:
+			p = "userland const void *";
+			break;
+		case 6:
+			p = "size_t";
+			break;
+		case 7:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* extattr_list_at */
+	case 614:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland const char *";
+			break;
+		case 2:
+			p = "int";
+			break;
+		case 3:
+			p = "userland void *";
+			break;
+		case 4:
+			p = "size_t";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* ioprio_get */
+	case 615:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* ioprio_set */
+	case 616:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		case 2:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* sched_setattr */
+	case 617:
+		switch (ndx) {
+		case 0:
+			p = "pid_t";
+			break;
+		case 1:
+			p = "userland struct sched_attr *";
+			break;
+		case 2:
+			p = "u_int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* sched_getattr */
+	case 618:
+		switch (ndx) {
+		case 0:
+			p = "pid_t";
+			break;
+		case 1:
+			p = "userland struct sched_attr *";
+			break;
+		case 2:
+			p = "u_int";
+			break;
+		case 3:
+			p = "u_int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* pivot_root */
+	case 619:
+		switch (ndx) {
+		case 0:
+			p = "userland const char *";
+			break;
+		case 1:
+			p = "userland const char *";
+			break;
+		default:
+			break;
+		};
+		break;
 	default:
 		break;
 	};
@@ -11764,6 +12004,46 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* epoll_pwait2 */
 	case 611:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* extattr_get_at */
+	case 612:
+		if (ndx == 0 || ndx == 1)
+			p = "ssize_t";
+		break;
+	/* extattr_set_at */
+	case 613:
+		if (ndx == 0 || ndx == 1)
+			p = "ssize_t";
+		break;
+	/* extattr_list_at */
+	case 614:
+		if (ndx == 0 || ndx == 1)
+			p = "ssize_t";
+		break;
+	/* ioprio_get */
+	case 615:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* ioprio_set */
+	case 616:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* sched_setattr */
+	case 617:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* sched_getattr */
+	case 618:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* pivot_root */
+	case 619:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;

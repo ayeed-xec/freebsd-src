@@ -241,6 +241,7 @@ MAN+=	abort2.2 \
 	inotify.2 \
 	intro.2 \
 	ioctl.2 \
+	ioprio_get.2 \
 	issetugid.2 \
 	jail.2 \
 	kcmp.2 \
@@ -297,6 +298,7 @@ MAN+=	abort2.2 \
 	pathconf.2 \
 	pdfork.2 \
 	pipe.2 \
+	pivot_root.2 \
 	poll.2 \
 	posix_fadvise.2 \
 	posix_fallocate.2 \
@@ -318,6 +320,7 @@ MAN+=	abort2.2 \
 	rtprio.2 \
 	sched_get_priority_max.2 \
 	sched_getcpu.3 \
+	sched_setattr.2 \
 	sched_setparam.2 \
 	sched_setscheduler.2 \
 	sched_yield.2 \
@@ -441,11 +444,14 @@ MLINKS+=extattr_get_file.2 extattr.2 \
 	extattr_get_file.2 extattr_delete_fd.2 \
 	extattr_get_file.2 extattr_delete_file.2 \
 	extattr_get_file.2 extattr_delete_link.2 \
+	extattr_get_file.2 extattr_get_at.2 \
 	extattr_get_file.2 extattr_get_fd.2 \
 	extattr_get_file.2 extattr_get_link.2 \
+	extattr_get_file.2 extattr_list_at.2 \
 	extattr_get_file.2 extattr_list_fd.2 \
 	extattr_get_file.2 extattr_list_file.2 \
 	extattr_get_file.2 extattr_list_link.2 \
+	extattr_get_file.2 extattr_set_at.2 \
 	extattr_get_file.2 extattr_set_fd.2 \
 	extattr_get_file.2 extattr_set_file.2 \
 	extattr_get_file.2 extattr_set_link.2
@@ -477,6 +483,7 @@ MLINKS+=inotify.2 inotify_init.2 \
 	inotify.2 inotify_add_watch_at.2 \
 	inotify.2 inotify_rm_watch.2
 MLINKS+=intro.2 errno.2
+MLINKS+=ioprio_get.2 ioprio_set.2
 MLINKS+=jail.2 jail_attach.2 \
 	jail.2 jail_get.2 \
 	jail.2 jail_remove.2 \
@@ -527,6 +534,7 @@ MLINKS+=rfork.2 rfork_ids.2
 MLINKS+=rtprio.2 rtprio_thread.2
 MLINKS+=sched_get_priority_max.2 sched_get_priority_min.2 \
 	sched_get_priority_max.2 sched_rr_get_interval.2
+MLINKS+=sched_setattr.2 sched_getattr.2
 MLINKS+=sched_setparam.2 sched_getparam.2
 MLINKS+=sched_setscheduler.2 sched_getscheduler.2
 MLINKS+=sctp_generic_sendmsg.2 sctp_generic_sendmsg_iov.2

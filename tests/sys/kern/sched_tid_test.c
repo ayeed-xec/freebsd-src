@@ -292,10 +292,37 @@ ATF_TC_BODY(eperm, tc)
 	p = prio(SCHED_OTHER, 0);
 	ATF_CHECK_ERRNO(EPERM, sched_setparam(tid, &p) == -1);
 	ATF_CHECK_ERRNO(EPERM, sched_setscheduler(tid, SCHED_OTHER, &p) == -1);
+	ATF_CHECK_ERRNO(EPERM, sched_setscheduler(tid,
+	    SCHED_OTHER | SCHED_RESET_ON_FORK, &p) == -1);
 	/* The policy needs the privilege for the calling thread too. */
 	ATF_CHECK_ERRNO(EPERM, sched_setscheduler(0, SCHED_OTHER, &p) == -1);
+}
+
+ATF_TC(user_reset_other);
+ATF_TC_HEAD(user_reset_other, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "unprivileged");
+}
+ATF_TC_BODY(user_reset_other, tc)
+{
+	struct sched_param p;
+
+	p = prio(SCHED_OTHER, 0);
+	ATF_REQUIRE(sched_setscheduler(0, SCHED_OTHER | SCHED_RESET_ON_FORK,
+	    &p) == 0);
+	ATF_CHECK_EQ(SCHED_OTHER | SCHED_RESET_ON_FORK, sched_getscheduler(0));
+	ATF_REQUIRE(sched_setscheduler(self_id(),
+	    SCHED_OTHER | SCHED_RESET_ON_FORK, &p) == 0);
+	/* Only a privileged user can clear the flag. */
+	ATF_CHECK_ERRNO(EPERM, sched_setscheduler(0, SCHED_OTHER, &p) == -1);
+	ATF_CHECK_EQ(SCHED_OTHER | SCHED_RESET_ON_FORK, sched_getscheduler(0));
+	/* The realtime policies still need the privilege. */
+	p = prio(SCHED_FIFO, 0);
 	ATF_CHECK_ERRNO(EPERM, sched_setscheduler(0,
-	    SCHED_OTHER | SCHED_RESET_ON_FORK, &p) == -1);
+	    SCHED_FIFO | SCHED_RESET_ON_FORK, &p) == -1);
+	p = prio(SCHED_RR, 0);
+	ATF_CHECK_ERRNO(EPERM, sched_setscheduler(0,
+	    SCHED_RR | SCHED_RESET_ON_FORK, &p) == -1);
 }
 
 ATF_TC(reset_flag);
@@ -564,6 +591,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, other_process);
 	ATF_TP_ADD_TC(tp, esrch);
 	ATF_TP_ADD_TC(tp, eperm);
+	ATF_TP_ADD_TC(tp, user_reset_other);
 	ATF_TP_ADD_TC(tp, reset_flag);
 	ATF_TP_ADD_TC(tp, flag_kept);
 	ATF_TP_ADD_TC(tp, flag_cleared);

@@ -66,6 +66,7 @@ static int md_list(const char *, int, const char *);
 static char *geom_config_get(struct gconf *g, const char *name);
 static void md_prthumanval(char *length);
 static void print_options(const char *s, const char *);
+static off_t md_strtosize(const char *, int);
 
 #define OPT_VERBOSE	0x01
 #define OPT_UNIT	0x02
@@ -80,8 +81,8 @@ usage(void)
 
 	fprintf(stderr,
 "usage: mdconfig -a -t type [-n] [-o [no]option] ... [-f file]\n"
-"                [-s size] [-S sectorsize] [-u unit] [-L label]\n"
-"                [-x sectors/track] [-y heads/cylinder]\n"
+"                [-O offset] [-s size] [-S sectorsize] [-u unit]\n"
+"                [-L label] [-x sectors/track] [-y heads/cylinder]\n"
 "       mdconfig -d -u unit [-o [no]force]\n"
 "       mdconfig -r -u unit -s size [-o [no]force]\n"
 "       mdconfig -l [-v] [-n] [-f file] [-u unit]\n"
@@ -101,7 +102,8 @@ main(int argc, char **argv)
 {
 	int ch, i, vflag;
 	char *p;
-	char *fflag = NULL, *sflag = NULL, *tflag = NULL, *uflag = NULL;
+	char *fflag = NULL, *Oflag = NULL, *sflag = NULL, *tflag = NULL;
+	char *uflag = NULL;
 
 	bzero(&mdio, sizeof(mdio));
 	mdio.md_file = malloc(PATH_MAX);
@@ -115,7 +117,8 @@ main(int argc, char **argv)
 	if (argc == 1)
 		usage();
 
-	while ((ch = getopt(argc, argv, "ab:df:lno:rs:S:t:u:vx:y:L:")) != -1) {
+	while ((ch = getopt(argc, argv,
+	    "ab:df:lno:O:rs:S:t:u:vx:y:L:")) != -1) {
 		switch (ch) {
 		case 'a':
 			if (action != UNSET && action != ATTACH)
@@ -229,25 +232,13 @@ main(int argc, char **argv)
 			if (sflag != NULL)
 				errx(1, "-s can be passed only once");
 			sflag = optarg;
-			mdio.md_mediasize = (off_t)strtoumax(optarg, &p, 0);
-			if (p == NULL || *p == '\0')
-				mdio.md_mediasize *= DEV_BSIZE;
-			else if (*p == 'b' || *p == 'B')
-				; /* do nothing */
-			else if (*p == 'k' || *p == 'K')
-				mdio.md_mediasize <<= 10;
-			else if (*p == 'm' || *p == 'M')
-				mdio.md_mediasize <<= 20;
-			else if (*p == 'g' || *p == 'G')
-				mdio.md_mediasize <<= 30;
-			else if (*p == 't' || *p == 'T') {
-				mdio.md_mediasize <<= 30;
-				mdio.md_mediasize <<= 10;
-			} else if (*p == 'p' || *p == 'P') {
-				mdio.md_mediasize <<= 30;
-				mdio.md_mediasize <<= 20;
-			} else
-				errx(1, "unknown suffix on -s argument");
+			mdio.md_mediasize = md_strtosize(optarg, ch);
+			break;
+		case 'O':
+			if (Oflag != NULL)
+				errx(1, "-O can be passed only once");
+			Oflag = optarg;
+			mdio.md_offset = md_strtosize(optarg, ch);
 			break;
 		case 'u':
 			if (!strncmp(optarg, _PATH_DEV, sizeof(_PATH_DEV) - 1))
@@ -299,6 +290,12 @@ main(int argc, char **argv)
 		if ((fflag != NULL || argc > 0) && mdio.md_type != MD_VNODE)
 			errx(1, "only -t vnode can be used with file name");
 
+		if (Oflag != NULL) {
+			if (mdio.md_type != MD_VNODE)
+				errx(1, "-O can only be used with -t vnode");
+			mdio.md_options |= MD_OFFSET;
+		}
+
 		if (mdio.md_type == MD_VNODE) {
 			if (fflag != NULL) {
 				if (argc != 0)
@@ -329,6 +326,8 @@ main(int argc, char **argv)
 	} else {
 		if (mdio.md_sectorsize != 0)
 			errx(1, "-S can only be used with -a");
+		if (Oflag != NULL)
+			errx(1, "-O can only be used with -a");
 		if (action != RESIZE && sflag != NULL)
 			errx(1, "-s can only be used with -a and -r");
 		if (mdio.md_fwsectors != 0)
@@ -461,6 +460,38 @@ print_options(const char *dev, const char *file)
 		printf("%smustdealloc", sep);
 		sep = ",";
 	}
+	if (mdiox.md_options & MD_OFFSET) {
+		printf("%soffset=%jd", sep, (intmax_t)mdiox.md_offset);
+		sep = ",";
+	}
+}
+
+static off_t
+md_strtosize(const char *arg, int ch)
+{
+	off_t size;
+	char *p;
+
+	size = (off_t)strtoumax(arg, &p, 0);
+	if (p == NULL || *p == '\0')
+		size *= DEV_BSIZE;
+	else if (*p == 'b' || *p == 'B')
+		; /* do nothing */
+	else if (*p == 'k' || *p == 'K')
+		size <<= 10;
+	else if (*p == 'm' || *p == 'M')
+		size <<= 20;
+	else if (*p == 'g' || *p == 'G')
+		size <<= 30;
+	else if (*p == 't' || *p == 'T') {
+		size <<= 30;
+		size <<= 10;
+	} else if (*p == 'p' || *p == 'P') {
+		size <<= 30;
+		size <<= 20;
+	} else
+		errx(1, "unknown suffix on -%c argument", ch);
+	return (size);
 }
 
 static void
@@ -478,8 +509,11 @@ md_set_file(const char *fn)
 		err(1, "could not stat %s", fn);
 	if (!S_ISREG(sb.st_mode))
 		errx(1, "%s is not a regular file", fn);
-	if (mdio.md_mediasize == 0)
-		mdio.md_mediasize = sb.st_size;
+	if (mdio.md_mediasize == 0) {
+		if (mdio.md_offset > sb.st_size)
+			errx(1, "offset is past the end of %s", fn);
+		mdio.md_mediasize = sb.st_size - mdio.md_offset;
+	}
 	close(fd);
 }
 

@@ -1969,6 +1969,56 @@ struct epoll_pwait2_args {
 	char timeout_l_[PADL_(const struct timespec *)]; const struct timespec * timeout; char timeout_r_[PADR_(const struct timespec *)];
 	char sigmask_l_[PADL_(const sigset_t *)]; const sigset_t * sigmask; char sigmask_r_[PADR_(const sigset_t *)];
 };
+struct extattr_get_at_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char path_l_[PADL_(const char *)]; const char * path; char path_r_[PADR_(const char *)];
+	char flag_l_[PADL_(int)]; int flag; char flag_r_[PADR_(int)];
+	char attrnamespace_l_[PADL_(int)]; int attrnamespace; char attrnamespace_r_[PADR_(int)];
+	char attrname_l_[PADL_(const char *)]; const char * attrname; char attrname_r_[PADR_(const char *)];
+	char data_l_[PADL_(void *)]; void * data; char data_r_[PADR_(void *)];
+	char nbytes_l_[PADL_(size_t)]; size_t nbytes; char nbytes_r_[PADR_(size_t)];
+};
+struct extattr_set_at_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char path_l_[PADL_(const char *)]; const char * path; char path_r_[PADR_(const char *)];
+	char flag_l_[PADL_(int)]; int flag; char flag_r_[PADR_(int)];
+	char attrnamespace_l_[PADL_(int)]; int attrnamespace; char attrnamespace_r_[PADR_(int)];
+	char attrname_l_[PADL_(const char *)]; const char * attrname; char attrname_r_[PADR_(const char *)];
+	char data_l_[PADL_(const void *)]; const void * data; char data_r_[PADR_(const void *)];
+	char nbytes_l_[PADL_(size_t)]; size_t nbytes; char nbytes_r_[PADR_(size_t)];
+	char options_l_[PADL_(int)]; int options; char options_r_[PADR_(int)];
+};
+struct extattr_list_at_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char path_l_[PADL_(const char *)]; const char * path; char path_r_[PADR_(const char *)];
+	char flag_l_[PADL_(int)]; int flag; char flag_r_[PADR_(int)];
+	char data_l_[PADL_(void *)]; void * data; char data_r_[PADR_(void *)];
+	char nbytes_l_[PADL_(size_t)]; size_t nbytes; char nbytes_r_[PADR_(size_t)];
+};
+struct ioprio_get_args {
+	char which_l_[PADL_(int)]; int which; char which_r_[PADR_(int)];
+	char who_l_[PADL_(int)]; int who; char who_r_[PADR_(int)];
+};
+struct ioprio_set_args {
+	char which_l_[PADL_(int)]; int which; char which_r_[PADR_(int)];
+	char who_l_[PADL_(int)]; int who; char who_r_[PADR_(int)];
+	char ioprio_l_[PADL_(int)]; int ioprio; char ioprio_r_[PADR_(int)];
+};
+struct sched_setattr_args {
+	char pid_l_[PADL_(pid_t)]; pid_t pid; char pid_r_[PADR_(pid_t)];
+	char attr_l_[PADL_(struct sched_attr *)]; struct sched_attr * attr; char attr_r_[PADR_(struct sched_attr *)];
+	char flags_l_[PADL_(u_int)]; u_int flags; char flags_r_[PADR_(u_int)];
+};
+struct sched_getattr_args {
+	char pid_l_[PADL_(pid_t)]; pid_t pid; char pid_r_[PADR_(pid_t)];
+	char attr_l_[PADL_(struct sched_attr *)]; struct sched_attr * attr; char attr_r_[PADR_(struct sched_attr *)];
+	char size_l_[PADL_(u_int)]; u_int size; char size_r_[PADR_(u_int)];
+	char flags_l_[PADL_(u_int)]; u_int flags; char flags_r_[PADR_(u_int)];
+};
+struct pivot_root_args {
+	char new_root_l_[PADL_(const char *)]; const char * new_root; char new_root_r_[PADR_(const char *)];
+	char put_old_l_[PADL_(const char *)]; const char * put_old; char put_old_r_[PADR_(const char *)];
+};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2386,6 +2436,14 @@ int	sys_rfork_ids(struct thread *, struct rfork_ids_args *);
 int	sys_mname(struct thread *, struct mname_args *);
 int	sys_epoll_ctl(struct thread *, struct epoll_ctl_args *);
 int	sys_epoll_pwait2(struct thread *, struct epoll_pwait2_args *);
+int	sys_extattr_get_at(struct thread *, struct extattr_get_at_args *);
+int	sys_extattr_set_at(struct thread *, struct extattr_set_at_args *);
+int	sys_extattr_list_at(struct thread *, struct extattr_list_at_args *);
+int	sys_ioprio_get(struct thread *, struct ioprio_get_args *);
+int	sys_ioprio_set(struct thread *, struct ioprio_set_args *);
+int	sys_sched_setattr(struct thread *, struct sched_setattr_args *);
+int	sys_sched_getattr(struct thread *, struct sched_getattr_args *);
+int	sys_pivot_root(struct thread *, struct pivot_root_args *);
 
 #ifdef COMPAT_43
 
@@ -3395,6 +3453,14 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_mname	AUE_NULL
 #define	SYS_AUE_epoll_ctl	AUE_NULL
 #define	SYS_AUE_epoll_pwait2	AUE_NULL
+#define	SYS_AUE_extattr_get_at	AUE_EXTATTR_GET_FD
+#define	SYS_AUE_extattr_set_at	AUE_EXTATTR_SET_FD
+#define	SYS_AUE_extattr_list_at	AUE_EXTATTR_LIST_FD
+#define	SYS_AUE_ioprio_get	AUE_NULL
+#define	SYS_AUE_ioprio_set	AUE_NULL
+#define	SYS_AUE_sched_setattr	AUE_NULL
+#define	SYS_AUE_sched_getattr	AUE_NULL
+#define	SYS_AUE_pivot_root	AUE_PIVOT_ROOT
 
 #undef PAD_
 #undef PADL_

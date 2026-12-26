@@ -548,4 +548,12 @@
 #define	SYS_mname	608
 #define	SYS_epoll_ctl	610
 #define	SYS_epoll_pwait2	611
-#define	SYS_MAXSYSCALL	612
+#define	SYS_extattr_get_at	612
+#define	SYS_extattr_set_at	613
+#define	SYS_extattr_list_at	614
+#define	SYS_ioprio_get	615
+#define	SYS_ioprio_set	616
+#define	SYS_sched_setattr	617
+#define	SYS_sched_getattr	618
+#define	SYS_pivot_root	619
+#define	SYS_MAXSYSCALL	620

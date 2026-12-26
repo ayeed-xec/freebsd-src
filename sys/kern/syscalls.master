@@ -3482,4 +3482,71 @@
 		    _In_opt_ const sigset_t *sigmask
 		);
 	}
+612	AUE_EXTATTR_GET_FD	STD|CAPENABLED {
+		ssize_t extattr_get_at(
+		    int fd,
+		    _In_z_ const char *path,
+		    int flag,
+		    int attrnamespace,
+		    _In_z_ const char *attrname,
+		    _Out_writes_bytes_opt_(nbytes) void *data,
+		    size_t nbytes
+		);
+	}
+613	AUE_EXTATTR_SET_FD	STD|CAPENABLED {
+		ssize_t extattr_set_at(
+		    int fd,
+		    _In_z_ const char *path,
+		    int flag,
+		    int attrnamespace,
+		    _In_z_ const char *attrname,
+		    _In_reads_bytes_(nbytes) const void *data,
+		    size_t nbytes,
+		    int options
+		);
+	}
+614	AUE_EXTATTR_LIST_FD	STD|CAPENABLED {
+		ssize_t extattr_list_at(
+		    int fd,
+		    _In_z_ const char *path,
+		    int flag,
+		    _Out_writes_bytes_opt_(nbytes) void *data,
+		    size_t nbytes
+		);
+	}
+615	AUE_NULL	STD|CAPENABLED {
+		int ioprio_get(
+		    int which,
+		    int who
+		);
+	}
+616	AUE_NULL	STD|CAPENABLED {
+		int ioprio_set(
+		    int which,
+		    int who,
+		    int ioprio
+		);
+	}
+617	AUE_NULL	STD|CAPENABLED {
+		int sched_setattr(
+		    pid_t pid,
+		    _Inout_ struct sched_attr *attr,
+		    u_int flags
+		);
+	}
+618	AUE_NULL	STD|CAPENABLED {
+		int sched_getattr(
+		    pid_t pid,
+		    _Out_writes_bytes_(size) struct sched_attr *attr,
+		    u_int size,
+		    u_int flags
+		);
+	}
+619	AUE_PIVOT_ROOT	STD {
+		int pivot_root(
+		    _In_z_ const char *new_root,
+		    _In_z_ const char *put_old
+		);
+	}
+
 ; vim: syntax=off

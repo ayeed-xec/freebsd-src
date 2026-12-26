@@ -32,6 +32,7 @@
 #include <sys/systm.h>
 #include <sys/capsicum.h>
 #include <sys/lock.h>
+#include <sys/malloc.h>
 #include <sys/mount.h>
 #include <sys/mutex.h>
 #include <sys/sysproto.h>
@@ -40,6 +41,7 @@
 #include <sys/filedesc.h>
 #include <sys/limits.h>
 #include <sys/vnode.h>
+#include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/extattr.h>
 #include <sys/syscallsubr.h>
@@ -164,19 +166,21 @@ out:
  *
  * Arguments: unlocked vnode "vp", attribute namespace "attrnamespace",
  *            kernelspace string pointer "attrname", userspace buffer
- *            pointer "data", buffer length "nbytes", thread "td".
+ *            pointer "data", buffer length "nbytes", EXTATTR_CREATE or
+ *            EXTATTR_REPLACE "options", thread "td".
  * Returns: 0 on success, an error number otherwise
  * Locks: none
  * References: vp must be a valid reference for the duration of the call
  */
 static int
 extattr_set_vp(struct vnode *vp, int attrnamespace, const char *attrname,
-    void *data, size_t nbytes, struct thread *td)
+    void *data, size_t nbytes, int options, struct thread *td)
 {
 	struct mount *mp;
 	struct uio auio;
 	struct iovec aiov;
 	ssize_t cnt;
+	size_t size;
 	int error;
 
 	if (nbytes > IOSIZE_MAX)
@@ -205,14 +209,26 @@ extattr_set_vp(struct vnode *vp, int attrnamespace, const char *attrname,
 		goto done;
 #endif
 
+	/*
+	 * The exclusive lock keeps the existence check and the set atomic.
+	 */
+	if (options != 0) {
+		error = VOP_GETEXTATTR(vp, attrnamespace, attrname, NULL, &size,
+		    td->td_ucred, td);
+		if (error == 0)
+			error = (options & EXTATTR_CREATE) != 0 ? EEXIST : 0;
+		else if (error == ENOATTR && (options & EXTATTR_CREATE) != 0)
+			error = 0;
+		if (error != 0)
+			goto done;
+	}
+
 	error = VOP_SETEXTATTR(vp, attrnamespace, attrname, &auio,
 	    td->td_ucred, td);
 	cnt -= auio.uio_resid;
 	td->td_retval[0] = cnt;
 
-#ifdef MAC
 done:
-#endif
 	VOP_UNLOCK(vp);
 	vn_finished_write(mp);
 	return (error);
@@ -258,7 +274,7 @@ kern_extattr_set_fd(struct thread *td, int fd, int attrnamespace,
 		return (error);
 
 	error = extattr_set_vp(fp->f_vnode, attrnamespace,
-	    attrname, data, nbytes, td);
+	    attrname, data, nbytes, 0, td);
 	fdrop(fp, td);
 
 	return (error);
@@ -330,7 +346,7 @@ kern_extattr_set_path(struct thread *td, const char *path, int attrnamespace,
 	NDFREE_PNBUF(&nd);
 
 	error = extattr_set_vp(nd.ni_vp, attrnamespace, attrname, data,
-	    nbytes, td);
+	    nbytes, 0, td);
 
 	vrele(nd.ni_vp);
 	return (error);
@@ -341,14 +357,15 @@ kern_extattr_set_path(struct thread *td, const char *path, int attrnamespace,
  *
  * Arguments: unlocked vnode "vp", attribute namespace "attrnamespace",
  *            kernelspace string pointer "attrname", userspace buffer
- *            pointer "data", buffer length "nbytes", thread "td".
+ *            pointer "data", buffer length "nbytes", ERANGE for a short
+ *            buffer "exact", thread "td".
  * Returns: 0 on success, an error number otherwise
  * Locks: none
  * References: vp must be a valid reference for the duration of the call
  */
 static int
 extattr_get_vp(struct vnode *vp, int attrnamespace, const char *attrname,
-    void *data, size_t nbytes, struct thread *td)
+    void *data, size_t nbytes, bool exact, struct thread *td)
 {
 	struct uio auio, *auiop;
 	struct iovec aiov;
@@ -391,6 +408,19 @@ extattr_get_vp(struct vnode *vp, int attrnamespace, const char *attrname,
 		goto done;
 #endif
 
+	/*
+	 * A set needs the exclusive lock, so the length cannot change
+	 * between the check and the read.
+	 */
+	if (exact && auiop != NULL) {
+		error = VOP_GETEXTATTR(vp, attrnamespace, attrname, NULL, &size,
+		    td->td_ucred, td);
+		if (error == 0 && size > nbytes)
+			error = ERANGE;
+		if (error != 0)
+			goto done;
+	}
+
 	error = VOP_GETEXTATTR(vp, attrnamespace, attrname, auiop, sizep,
 	    td->td_ucred, td);
 
@@ -399,9 +429,7 @@ extattr_get_vp(struct vnode *vp, int attrnamespace, const char *attrname,
 		td->td_retval[0] = cnt;
 	} else
 		td->td_retval[0] = size;
-#ifdef MAC
 done:
-#endif
 	VOP_UNLOCK(vp);
 	return (error);
 }
@@ -446,7 +474,7 @@ kern_extattr_get_fd(struct thread *td, int fd, int attrnamespace,
 		return (error);
 
 	error = extattr_get_vp(fp->f_vnode, attrnamespace,
-	    attrname, data, nbytes, td);
+	    attrname, data, nbytes, false, td);
 
 	fdrop(fp, td);
 	return (error);
@@ -516,7 +544,7 @@ kern_extattr_get_path(struct thread *td, const char *path, int attrnamespace,
 	NDFREE_PNBUF(&nd);
 
 	error = extattr_get_vp(nd.ni_vp, attrnamespace, attrname, data,
-	    nbytes, td);
+	    nbytes, false, td);
 
 	vrele(nd.ni_vp);
 	return (error);
@@ -848,5 +876,263 @@ kern_extattr_list_path(struct thread *td, const char *path, int attrnamespace,
 	error = extattr_list_vp(nd.ni_vp, attrnamespace, auiop, td);
 
 	vrele(nd.ni_vp);
+	return (error);
+}
+
+/*
+ * The largest list of extattr_list_at(2), the Linux XATTR_LIST_MAX.
+ */
+#define	EXTATTR_LIST_MAX	65536
+
+/*
+ * Look up the file of an extattr_*_at(2) call, as fstatat(2) does.
+ */
+static int
+extattr_at_lookup(struct thread *td, int fd, const char *path, int flag,
+    cap_rights_t *rightsp, struct vnode **vpp)
+{
+	struct nameidata nd;
+	int error;
+
+	if ((flag & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0)
+		return (EINVAL);
+	if ((flag & AT_EMPTY_PATH) == 0) {
+		char c;
+
+		error = copyin(path, &c, sizeof(c));
+		if (error != 0)
+			return (error);
+		if (c == '\0')
+			return (ENOENT);
+	}
+	NDINIT_ATRIGHTS(&nd, LOOKUP, at2cnpflags(flag, AT_SYMLINK_NOFOLLOW |
+	    AT_EMPTY_PATH) | AUDITVNODE1, UIO_USERSPACE, path, fd, rightsp);
+	error = namei(&nd);
+	if (error != 0) {
+		/* An empty path names a descriptor that is not a vnode. */
+		if (error == ENOTDIR &&
+		    (nd.ni_resflags & NIRES_EMPTYPATH) != 0)
+			error = EINVAL;
+		return (error);
+	}
+	NDFREE_PNBUF(&nd);
+	*vpp = nd.ni_vp;
+	return (0);
+}
+
+#ifndef _SYS_SYSPROTO_H_
+struct extattr_get_at_args {
+	int fd;
+	const char *path;
+	int flag;
+	int attrnamespace;
+	const char *attrname;
+	void *data;
+	size_t nbytes;
+};
+#endif
+int
+sys_extattr_get_at(struct thread *td, struct extattr_get_at_args *uap)
+{
+	char attrname[EXTATTR_MAXNAMELEN + 1];
+	struct vnode *vp;
+	cap_rights_t rights;
+	int error;
+
+	error = copyinstr(uap->attrname, attrname, sizeof(attrname), NULL);
+	if (error != 0)
+		return (error);
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_VALUE(uap->attrnamespace);
+	AUDIT_ARG_TEXT(attrname);
+	if (uap->nbytes != 0 && uap->data == NULL)
+		return (EFAULT);
+
+	error = extattr_at_lookup(td, uap->fd, uap->path, uap->flag,
+	    cap_rights_init_one(&rights, CAP_EXTATTR_GET), &vp);
+	if (error != 0)
+		return (error);
+	error = extattr_get_vp(vp, uap->attrnamespace, attrname,
+	    uap->nbytes != 0 ? uap->data : NULL, uap->nbytes, true, td);
+	vrele(vp);
+	return (error);
+}
+
+#ifndef _SYS_SYSPROTO_H_
+struct extattr_set_at_args {
+	int fd;
+	const char *path;
+	int flag;
+	int attrnamespace;
+	const char *attrname;
+	const void *data;
+	size_t nbytes;
+	int options;
+};
+#endif
+int
+sys_extattr_set_at(struct thread *td, struct extattr_set_at_args *uap)
+{
+	char attrname[EXTATTR_MAXNAMELEN + 1];
+	struct vnode *vp;
+	cap_rights_t rights;
+	int error;
+
+	if (uap->options != 0 && uap->options != EXTATTR_CREATE &&
+	    uap->options != EXTATTR_REPLACE)
+		return (EINVAL);
+	error = copyinstr(uap->attrname, attrname, sizeof(attrname), NULL);
+	if (error != 0)
+		return (error);
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_VALUE(uap->attrnamespace);
+	AUDIT_ARG_TEXT(attrname);
+
+	error = extattr_at_lookup(td, uap->fd, uap->path, uap->flag,
+	    cap_rights_init_one(&rights, CAP_EXTATTR_SET), &vp);
+	if (error != 0)
+		return (error);
+	error = extattr_set_vp(vp, uap->attrnamespace, attrname,
+	    __DECONST(void *, uap->data), uap->nbytes, uap->options, td);
+	vrele(vp);
+	return (error);
+}
+
+/*
+ * Append the names of one name space to the Linux list "list" of length
+ * "*lenp".  The native list "raw" has a length byte before each name.
+ */
+static int
+extattr_list_append(char *list, size_t *lenp, const char *raw, size_t rawlen,
+    const char *prefix)
+{
+	size_t len, n, plen;
+	const char *p;
+
+	len = *lenp;
+	plen = strlen(prefix);
+	for (p = raw; p < raw + rawlen; p += n + 1) {
+		n = (u_char)p[0];
+		if (n > (size_t)(raw + rawlen - p - 1))
+			return (EIO);
+		if (plen + n + 2 > EXTATTR_LIST_MAX - len)
+			return (E2BIG);
+		memcpy(list + len, prefix, plen);
+		list[len + plen] = '.';
+		memcpy(list + len + plen + 1, p + 1, n);
+		len += plen + n + 1;
+		list[len++] = '\0';
+	}
+	*lenp = len;
+	return (0);
+}
+
+static int
+extattr_list_at_vp(struct vnode *vp, void *data, size_t nbytes,
+    struct thread *td)
+{
+	static const struct {
+		int		ns;
+		const char	*name;
+	} nss[] = {
+		{ EXTATTR_NAMESPACE_USER, EXTATTR_NAMESPACE_USER_STRING },
+		{ EXTATTR_NAMESPACE_SYSTEM, EXTATTR_NAMESPACE_SYSTEM_STRING },
+	};
+	struct uio auio;
+	struct iovec aiov;
+	char *list, *raw;
+	size_t len, size;
+	u_int i;
+	int error;
+	bool supported;
+
+	raw = malloc(EXTATTR_LIST_MAX, M_TEMP, M_WAITOK);
+	list = malloc(EXTATTR_LIST_MAX, M_TEMP, M_WAITOK);
+	len = 0;
+	error = 0;
+	supported = false;
+	vn_lock(vp, LK_SHARED | LK_RETRY);
+	for (i = 0; i < nitems(nss); i++) {
+		/* Linux leaves out the names that the caller cannot read. */
+		if (nss[i].ns == EXTATTR_NAMESPACE_SYSTEM &&
+		    priv_check(td, PRIV_VFS_EXTATTR_SYSTEM) != 0)
+			continue;
+#ifdef MAC
+		error = mac_vnode_check_listextattr(td->td_ucred, vp,
+		    nss[i].ns);
+		if (error != 0)
+			break;
+#endif
+		error = VOP_LISTEXTATTR(vp, nss[i].ns, NULL, &size,
+		    td->td_ucred, td);
+		if (error == EOPNOTSUPP) {
+			error = 0;
+			continue;
+		}
+		if (error != 0)
+			break;
+		supported = true;
+		if (size > EXTATTR_LIST_MAX) {
+			error = E2BIG;
+			break;
+		}
+		aiov.iov_base = raw;
+		aiov.iov_len = size;
+		auio.uio_iov = &aiov;
+		auio.uio_iovcnt = 1;
+		auio.uio_offset = 0;
+		auio.uio_resid = size;
+		auio.uio_rw = UIO_READ;
+		auio.uio_segflg = UIO_SYSSPACE;
+		auio.uio_td = td;
+		error = VOP_LISTEXTATTR(vp, nss[i].ns, &auio, NULL,
+		    td->td_ucred, td);
+		if (error != 0)
+			break;
+		error = extattr_list_append(list, &len, raw,
+		    size - auio.uio_resid, nss[i].name);
+		if (error != 0)
+			break;
+	}
+	VOP_UNLOCK(vp);
+
+	if (error == 0 && !supported)
+		error = EOPNOTSUPP;
+	if (error == 0 && nbytes != 0) {
+		if (len > nbytes)
+			error = ERANGE;
+		else
+			error = copyout(list, data, len);
+	}
+	if (error == 0)
+		td->td_retval[0] = len;
+	free(list, M_TEMP);
+	free(raw, M_TEMP);
+	return (error);
+}
+
+#ifndef _SYS_SYSPROTO_H_
+struct extattr_list_at_args {
+	int fd;
+	const char *path;
+	int flag;
+	void *data;
+	size_t nbytes;
+};
+#endif
+int
+sys_extattr_list_at(struct thread *td, struct extattr_list_at_args *uap)
+{
+	struct vnode *vp;
+	cap_rights_t rights;
+	int error;
+
+	AUDIT_ARG_FD(uap->fd);
+	error = extattr_at_lookup(td, uap->fd, uap->path, uap->flag,
+	    cap_rights_init_one(&rights, CAP_EXTATTR_LIST), &vp);
+	if (error != 0)
+		return (error);
+	error = extattr_list_at_vp(vp, uap->data, uap->nbytes, td);
+	vrele(vp);
 	return (error);
 }

@@ -155,6 +155,8 @@ static int vm_map_stack_locked(vm_map_t map, vm_offset_t addrbos,
     int cow);
 static void vm_map_wire_entry_failure(vm_map_t map, vm_map_entry_t entry,
     vm_offset_t failed_addr);
+static int vm_map_madvise_fork(vm_map_t map, vm_offset_t start,
+    vm_offset_t end, int behav);
 
 #define	CONTAINS_BITS(set, bits)	((~(set) & (bits)) == 0)
 
@@ -1770,10 +1772,12 @@ vm_map_insert1(vm_map_t map, vm_object_t object, vm_ooffset_t offset,
 		protoeflags |= MAP_ENTRY_GUARD;
 	if ((cow & MAP_CREATE_STACK_GAP) != 0)
 		protoeflags |= MAP_ENTRY_STACK_GAP;
-	if (cow & MAP_INHERIT_SHARE)
+	if (cow & MAP_INHERIT_SHARE) {
+		protoeflags |= MAP_ENTRY_SHARED;
 		inheritance = VM_INHERIT_SHARE;
-	else
+	} else {
 		inheritance = VM_INHERIT_DEFAULT;
+	}
 	if ((cow & MAP_SPLIT_BOUNDARY_MASK) != 0) {
 		/* This magically ignores index 0, for usual page size. */
 		bidx = (cow & MAP_SPLIT_BOUNDARY_MASK) >>
@@ -3227,6 +3231,10 @@ vm_map_madvise(
 		modify_map = false;
 		vm_map_lock_read(map);
 		break;
+	case MADV_DOFORK:
+	case MADV_KEEPONFORK:
+	case MADV_WIPEONFORK:
+		return (vm_map_madvise_fork(map, start, end, behav));
 	default:
 		return (EINVAL);
 	}
@@ -4470,6 +4478,85 @@ vm_map_entry_maps_file(vm_map_entry_t entry)
 }
 
 /*
+ * Return the inheritance that mmap(2) gave the entry.  A fork with
+ * VM_INHERIT_COPY makes a shared entry copy-on-write, and it is private
+ * from then on.
+ */
+static vm_inherit_t
+vm_map_entry_mmap_inheritance(vm_map_entry_t entry)
+{
+	if ((entry->eflags & (MAP_ENTRY_SHARED | MAP_ENTRY_COW)) ==
+	    MAP_ENTRY_SHARED)
+		return (VM_INHERIT_SHARE);
+	return (VM_INHERIT_COPY);
+}
+
+/*
+ * The fork advice of madvise(2).  MADV_WIPEONFORK takes only private
+ * anonymous memory.  MADV_KEEPONFORK undoes it, and MADV_DOFORK gives
+ * each entry the inheritance of mmap(2).  The range is checked before
+ * any entry changes.
+ */
+static int
+vm_map_madvise_fork(vm_map_t map, vm_offset_t start, vm_offset_t end,
+    int behav)
+{
+	vm_map_entry_t entry, lentry, prev_entry, start_entry;
+	vm_inherit_t inh;
+	int rv;
+
+	if (start == end)
+		return (0);
+	vm_map_lock(map);
+	VM_MAP_RANGE_CHECK(map, start, end);
+	rv = vm_map_lookup_clip_start(map, start, &start_entry, &prev_entry);
+	if (rv != KERN_SUCCESS)
+		goto unlock;
+	if (vm_map_lookup_entry(map, end - 1, &lentry)) {
+		rv = vm_map_clip_end(map, lentry, end);
+		if (rv != KERN_SUCCESS)
+			goto unlock;
+	}
+	for (entry = start_entry; entry->start < end;
+	    entry = vm_map_entry_succ(entry)) {
+		if ((entry->eflags & (MAP_ENTRY_GUARD |
+		    MAP_ENTRY_IS_SUB_MAP)) != 0)
+			continue;
+		inh = vm_map_entry_mmap_inheritance(entry);
+		if (behav == MADV_WIPEONFORK) {
+			if (inh == VM_INHERIT_SHARE ||
+			    vm_map_entry_maps_file(entry)) {
+				rv = KERN_INVALID_ARGUMENT;
+				goto unlock;
+			}
+		} else if (inh == VM_INHERIT_COPY &&
+		    (entry->eflags & MAP_ENTRY_SPLIT_BOUNDARY_MASK) != 0 &&
+		    (behav == MADV_DOFORK ||
+		    entry->inheritance == VM_INHERIT_ZERO)) {
+			rv = KERN_INVALID_ARGUMENT;
+			goto unlock;
+		}
+	}
+	for (entry = start_entry; entry->start < end; prev_entry = entry,
+	    entry = vm_map_entry_succ(entry)) {
+		if ((entry->eflags & (MAP_ENTRY_GUARD |
+		    MAP_ENTRY_IS_SUB_MAP)) != 0)
+			continue;
+		if (behav == MADV_WIPEONFORK)
+			entry->inheritance = VM_INHERIT_ZERO;
+		else if (behav == MADV_DOFORK ||
+		    entry->inheritance == VM_INHERIT_ZERO)
+			entry->inheritance =
+			    vm_map_entry_mmap_inheritance(entry);
+		vm_map_try_merge_entries(map, prev_entry, entry);
+	}
+	vm_map_try_merge_entries(map, prev_entry, entry);
+unlock:
+	vm_map_unlock(map);
+	return (vm_mmap_to_errno(rv));
+}
+
+/*
  * Return true if a clip of the entry at "addr" does not cut a large page.
  */
 static bool
@@ -4638,7 +4725,7 @@ vm_map_mremap_insert(vm_map_t map, vm_map_entry_t tmpl, vm_object_t object,
 		cow |= MAP_DISABLE_SYNCER;
 	if ((tmpl->eflags & MAP_ENTRY_NOCOREDUMP) != 0)
 		cow |= MAP_DISABLE_COREDUMP;
-	if (tmpl->inheritance == VM_INHERIT_SHARE)
+	if (vm_map_entry_mmap_inheritance(tmpl) == VM_INHERIT_SHARE)
 		cow |= MAP_INHERIT_SHARE;
 	if (object != NULL && (tmpl->eflags & MAP_ENTRY_COW) != 0)
 		cow |= MAP_COPY_ON_WRITE;
@@ -5613,7 +5700,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			new_entry->eflags = old_entry->eflags &
 			    ~(MAP_ENTRY_USER_WIRED | MAP_ENTRY_IN_TRANSITION |
 			    MAP_ENTRY_WRITECNT | MAP_ENTRY_VN_EXEC |
-			    MAP_ENTRY_SPLIT_BOUNDARY_MASK);
+			    MAP_ENTRY_SPLIT_BOUNDARY_MASK | MAP_ENTRY_SHARED);
 			new_entry->protection = old_entry->protection;
 			new_entry->max_protection = old_entry->max_protection;
 			new_entry->inheritance = VM_INHERIT_ZERO;

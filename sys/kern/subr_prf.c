@@ -112,6 +112,7 @@ extern	int cn_mute;
 
 static void  msglogchar(int c, int pri);
 static void  msglogstr(char *str, int pri, int filter_cr);
+static bool  prf_console_level(int pri);
 static void  prf_putbuf(char *bufr, int flags, int pri);
 static void  putchar(int ch, void *arg);
 static char *ksprintn(char *nbuf, uintmax_t num, int base, int *len, int upper);
@@ -147,6 +148,32 @@ SYSCTL_INT(_kern, OID_AUTO, log_console_add_linefeed, CTLFLAG_RWTUN,
 static int always_console_output;
 SYSCTL_INT(_kern, OID_AUTO, always_console_output, CTLFLAG_RWTUN,
     &always_console_output, 0, "Always output to console despite TIOCCONS");
+
+/*
+ * A message reaches the console only when its level is less than
+ * kern.console_loglevel.  printf(9) text has no level and counts as
+ * LOG_WARNING.  The message buffer gets each message.
+ */
+static int console_loglevel = LOG_DEBUG + 1;
+
+static int
+sysctl_kern_console_loglevel(SYSCTL_HANDLER_ARGS)
+{
+	int error, level;
+
+	level = console_loglevel;
+	error = sysctl_handle_int(oidp, &level, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (level < 1 || level > LOG_DEBUG + 1)
+		return (EINVAL);
+	console_loglevel = level;
+	return (0);
+}
+SYSCTL_PROC(_kern, OID_AUTO, console_loglevel,
+    CTLTYPE_INT | CTLFLAG_RWTUN | CTLFLAG_MPSAFE, NULL, 0,
+    sysctl_kern_console_loglevel, "I",
+    "Print messages with a lower level than this on the console");
 
 /*
  * Warn that a system table is full.
@@ -413,6 +440,20 @@ vprintf(const char *fmt, va_list ap)
 	return (retval);
 }
 
+/*
+ * After a panic, the console gets each message, whatever its level.
+ */
+static bool
+prf_console_level(int pri)
+{
+	int level;
+
+	if (KERNEL_PANICKED())
+		return (true);
+	level = pri == -1 ? LOG_WARNING : LOG_PRI(pri);
+	return (level < console_loglevel);
+}
+
 static void
 prf_putchar(int c, int flags, int pri)
 {
@@ -422,7 +463,7 @@ prf_putchar(int c, int flags, int pri)
 		msgbuftrigger = 1;
 	}
 
-	if ((flags & TOCONS) && !cn_mute) {
+	if ((flags & TOCONS) && !cn_mute && prf_console_level(pri)) {
 		if ((!KERNEL_PANICKED()) && (constty != NULL))
 			msgbuf_addchar(&consmsgbuf, c);
 
@@ -440,7 +481,7 @@ prf_putbuf(char *bufr, int flags, int pri)
 		msgbuftrigger = 1;
 	}
 
-	if ((flags & TOCONS) && !cn_mute) {
+	if ((flags & TOCONS) && !cn_mute && prf_console_level(pri)) {
 		if ((!KERNEL_PANICKED()) && (constty != NULL))
 			msgbuf_addstr(&consmsgbuf, -1,
 			    bufr, /*filter_cr*/ 0);

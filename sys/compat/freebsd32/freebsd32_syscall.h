@@ -528,4 +528,12 @@
 #define	FREEBSD32_SYS_mname	608
 #define	FREEBSD32_SYS_epoll_ctl	610
 #define	FREEBSD32_SYS_freebsd32_epoll_pwait2	611
-#define	FREEBSD32_SYS_MAXSYSCALL	612
+#define	FREEBSD32_SYS_extattr_get_at	612
+#define	FREEBSD32_SYS_extattr_set_at	613
+#define	FREEBSD32_SYS_extattr_list_at	614
+#define	FREEBSD32_SYS_ioprio_get	615
+#define	FREEBSD32_SYS_ioprio_set	616
+#define	FREEBSD32_SYS_sched_setattr	617
+#define	FREEBSD32_SYS_sched_getattr	618
+#define	FREEBSD32_SYS_pivot_root	619
+#define	FREEBSD32_SYS_MAXSYSCALL	620

@@ -59,6 +59,10 @@
 
 #define	EXTATTR_MAXNAMELEN	NAME_MAX
 
+/* Options of extattr_set_at(2). */
+#define	EXTATTR_CREATE		0x0001	/* fail if the attribute exists */
+#define	EXTATTR_REPLACE		0x0002	/* fail if it does not exist */
+
 #ifdef _KERNEL
 #include <sys/types.h>
 
@@ -81,18 +85,26 @@ int	extattr_delete_file(const char *_path, int _attrnamespace,
 	    const char *_attrname);
 int	extattr_delete_link(const char *_path, int _attrnamespace,
 	    const char *_attrname);
+ssize_t	extattr_get_at(int _fd, const char *_path, int _flag,
+	    int _attrnamespace, const char *_attrname, void *_data,
+	    size_t _nbytes);
 ssize_t	extattr_get_fd(int _fd, int _attrnamespace, const char *_attrname,
 	    void *_data, size_t _nbytes);
 ssize_t	extattr_get_file(const char *_path, int _attrnamespace,
 	    const char *_attrname, void *_data, size_t _nbytes);
 ssize_t	extattr_get_link(const char *_path, int _attrnamespace,
 	    const char *_attrname, void *_data, size_t _nbytes);
+ssize_t	extattr_list_at(int _fd, const char *_path, int _flag, void *_data,
+	    size_t _nbytes);
 ssize_t	extattr_list_fd(int _fd, int _attrnamespace, void *_data,
 	    size_t _nbytes);
 ssize_t	extattr_list_file(const char *_path, int _attrnamespace, void *_data,
 	    size_t _nbytes);
 ssize_t	extattr_list_link(const char *_path, int _attrnamespace, void *_data,
 	    size_t _nbytes);
+ssize_t	extattr_set_at(int _fd, const char *_path, int _flag,
+	    int _attrnamespace, const char *_attrname, const void *_data,
+	    size_t _nbytes, int _options);
 ssize_t	extattr_set_fd(int _fd, int _attrnamespace, const char *_attrname,
 	    const void *_data, size_t _nbytes);
 ssize_t	extattr_set_file(const char *_path, int _attrnamespace,

@@ -2208,6 +2208,18 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 		return (error);
 	}
 
+	/*
+	 * A frozen mount stays suspended until it is thawed.  A forced
+	 * unmount, as done at shutdown, thaws it.
+	 */
+	if ((mp->mnt_kern_flag & MNTK_FROZEN) != 0) {
+		if ((flags & MNT_FORCE) == 0) {
+			vfs_rel(mp);
+			return (EBUSY);
+		}
+		(void)vfs_thaw(mp);
+	}
+
 	if (recursive_forced_unmount && ((flags & MNT_FORCE) != 0))
 		flags |= MNT_RECURSE;
 
@@ -2297,7 +2309,20 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 
 	vfs_op_enter(mp);
 
-	vn_start_write(NULL, &mp, V_WAIT);
+	/*
+	 * A freeze can start after the check above.  Do not wait for its
+	 * thaw with the covered vnode locked: a thaw by path needs that
+	 * lock.
+	 */
+	if (vn_start_write(NULL, &mp, V_WAIT | V_NOWAITFROZEN) != 0) {
+		vfs_op_exit(mp);
+		if (coveredvp != NULL) {
+			VOP_UNLOCK(coveredvp);
+			vdrop(coveredvp);
+		}
+		vfs_rel(mp);
+		return (EBUSY);
+	}
 	MNT_ILOCK(mp);
 	if ((mp->mnt_kern_flag & MNTK_UNMOUNT) != 0 ||
 	    (mp->mnt_flag & MNT_UPDATE) != 0 ||
@@ -3220,4 +3245,172 @@ resume_all_fs(void)
 		vfs_unbusy(mp);
 	}
 	mtx_unlock(&mountlist_mtx);
+}
+
+/*
+ * pivot_root(2) runs one at a time, so that the root of a prison does not
+ * change between the checks and the change.
+ */
+static struct sx pivot_root_lock;
+SX_SYSINIT(pivot_root_lock, &pivot_root_lock, "pivot_root");
+
+static int
+pivot_root_lookup(const char *upath, struct vnode **vpp)
+{
+	struct nameidata nd;
+	int error;
+
+	NDINIT(&nd, LOOKUP, FOLLOW | AUDITVNODE1, UIO_USERSPACE, upath);
+	error = namei(&nd);
+	if (error != 0)
+		return (error);
+	NDFREE_PNBUF(&nd);
+	if (nd.ni_vp->v_type != VDIR) {
+		vrele(nd.ni_vp);
+		return (ENOTDIR);
+	}
+	*vpp = nd.ni_vp;
+	return (0);
+}
+
+/*
+ * Unmount the nullfs mount at "path" after a failed pivot_root(2).
+ */
+static void
+pivot_root_unmount(struct thread *td, const char *path)
+{
+	struct nameidata nd;
+	struct mount *mp;
+
+	NDINIT(&nd, LOOKUP, FOLLOW | LOCKLEAF, UIO_SYSSPACE, path);
+	if (namei(&nd) != 0)
+		return;
+	NDFREE_PNBUF(&nd);
+	mp = nd.ni_vp->v_mount;
+	if ((nd.ni_vp->v_vflag & VV_ROOT) == 0) {
+		vput(nd.ni_vp);
+		return;
+	}
+	vfs_ref(mp);
+	vput(nd.ni_vp);
+	(void)dounmount(mp, MNT_FORCE, td);
+}
+
+static int
+kern_pivot_root(struct thread *td, const char *unew, const char *uold)
+{
+	struct mntarg *ma;
+	struct prison *pr;
+	struct pwd *pwd;
+	struct vnode *nvp, *ovp, *rvp;
+	char *jpath, *nbuf, *nfree, *obuf, *ofree;
+	size_t nlen;
+	int error;
+
+	pr = td->td_ucred->cr_prison;
+	if (pr == &prison0)
+		return (EINVAL);
+	error = priv_check(td, PRIV_VFS_MOUNT);
+	if (error != 0)
+		return (error);
+
+	sx_xlock(&pivot_root_lock);
+	nvp = ovp = NULL;
+	nfree = ofree = jpath = NULL;
+	pwd = pwd_hold(td);
+	rvp = pwd->pwd_rdir;
+	mtx_lock(&pr->pr_mtx);
+	if (pr->pr_root != rvp)
+		error = EINVAL;
+	mtx_unlock(&pr->pr_mtx);
+	if (error != 0)
+		goto out;
+
+	error = pivot_root_lookup(unew, &nvp);
+	if (error != 0)
+		goto out;
+	if (nvp->v_mount == rvp->v_mount) {
+		error = EBUSY;
+		goto out;
+	}
+	if ((nvp->v_vflag & VV_ROOT) == 0) {
+		error = EINVAL;
+		goto out;
+	}
+	error = pivot_root_lookup(uold, &ovp);
+	if (error != 0)
+		goto out;
+	if (ovp->v_mount == rvp->v_mount) {
+		error = EBUSY;
+		goto out;
+	}
+
+	/* put_old must be under new_root, and not new_root itself. */
+	error = vn_fullpath(nvp, &nbuf, &nfree);
+	if (error != 0)
+		goto out;
+	error = vn_fullpath(ovp, &obuf, &ofree);
+	if (error != 0)
+		goto out;
+	nlen = strlen(nbuf);
+	if (strncmp(obuf, nbuf, nlen) != 0 || obuf[nlen] != '/' ||
+	    obuf[nlen + 1] == '\0') {
+		error = EINVAL;
+		goto out;
+	}
+
+	jpath = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
+
+	/* FreeBSD has no mount move: show the old root at put_old. */
+	ma = mount_arg(NULL, "fstype", "nullfs", -1);
+	ma = mount_arg(ma, "fspath", obuf, -1);
+	ma = mount_arg(ma, "target", "/", -1);
+	error = kernel_mount(ma, 0);
+	if (error != 0)
+		goto out;
+
+	sx_xlock(&allprison_lock);
+	if (pr->pr_root != rvp) {
+		sx_xunlock(&allprison_lock);
+		pivot_root_unmount(td, obuf);
+		error = EBUSY;
+		goto out;
+	}
+	if (strcmp(pr->pr_path, "/") == 0)
+		nlen = strlcpy(jpath, nbuf, MAXPATHLEN);
+	else
+		nlen = snprintf(jpath, MAXPATHLEN, "%s%s", pr->pr_path, nbuf);
+	if (nlen >= MAXPATHLEN) {
+		sx_xunlock(&allprison_lock);
+		pivot_root_unmount(td, obuf);
+		error = ENAMETOOLONG;
+		goto out;
+	}
+	pwd_pivot(pr, rvp, nvp);
+	prison_pivot(pr, nvp, jpath);
+	sx_xunlock(&allprison_lock);
+
+out:
+	sx_xunlock(&pivot_root_lock);
+	free(jpath, M_TEMP);
+	free(ofree, M_TEMP);
+	free(nfree, M_TEMP);
+	if (ovp != NULL)
+		vrele(ovp);
+	if (nvp != NULL)
+		vrele(nvp);
+	pwd_drop(pwd);
+	return (error);
+}
+
+#ifndef _SYS_SYSPROTO_H_
+struct pivot_root_args {
+	const char	*new_root;
+	const char	*put_old;
+};
+#endif
+int
+sys_pivot_root(struct thread *td, struct pivot_root_args *uap)
+{
+	return (kern_pivot_root(td, uap->new_root, uap->put_old));
 }

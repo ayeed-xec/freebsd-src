@@ -343,6 +343,7 @@ struct thread {
 	void		*td_sigblock_ptr; /* (k) uptr for fast sigblock. */
 	uint32_t	td_sigblock_val;  /* (k) fast sigblock value read at
 					     td_sigblock_ptr on kern entry */
+	u_short		td_ioprio;	/* (c) I/O priority, ioprio_set(2). */
 	void		*td_exterr_ptr;
 #define	td_endcopy td_pcb
 
