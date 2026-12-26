@@ -518,6 +518,16 @@ aprocfs_do_netunix(struct thread *td, struct sbuf *sb)
 	return (0);
 }
 
+static int
+aprocfs_unix_cmp(const void *a, const void *b)
+{
+	kvaddr_t x, y;
+
+	x = *(const kvaddr_t *)a;
+	y = *(const kvaddr_t *)b;
+	return (x < y ? -1 : x > y);
+}
+
 /*
  * The lines of one pcblist sysctl.  As on Linux, the count of references
  * is two and one for each socket connected to this one, and a socket with
@@ -529,8 +539,9 @@ aprocfs_unix_list(struct thread *td, const char *name, struct sbuf *sb)
 {
 	struct xunpcb *xp, *xu;
 	struct xunpgen *xug;
+	kvaddr_t *conns, *cp, *last;
 	char *buf, *end;
-	size_t len, plen;
+	size_t i, len, nconns, plen;
 	u_int refs, st;
 	int error;
 
@@ -557,16 +568,27 @@ aprocfs_unix_list(struct thread *td, const char *name, struct sbuf *sb)
 		return (error);
 	}
 
-	/* The records end with a second xunpgen. */
+	/* The records end with a second xunpgen.  Sort the peers to count. */
 	end = buf + len;
+	conns = malloc(len / sizeof(*xu) * sizeof(*conns), M_APROCFS,
+	    M_WAITOK);
+	nconns = 0;
+	for (xp = (struct xunpcb *)(buf + xug->xug_len);
+	    (char *)xp + sizeof(*xp) <= end && xp->xu_len == sizeof(*xp);
+	    xp++)
+		conns[nconns++] = xp->unp_conn;
+	qsort(conns, nconns, sizeof(*conns), aprocfs_unix_cmp);
 	for (xu = (struct xunpcb *)(buf + xug->xug_len);
 	    (char *)xu + sizeof(*xu) <= end && xu->xu_len == sizeof(*xu);
 	    xu++) {
 		refs = 2;
-		for (xp = (struct xunpcb *)(buf + xug->xug_len);
-		    (char *)xp + sizeof(*xp) <= end &&
-		    xp->xu_len == sizeof(*xp); xp++) {
-			if (xp->unp_conn == xu->xu_unpp)
+		cp = bsearch(&xu->xu_unpp, conns, nconns, sizeof(*conns),
+		    aprocfs_unix_cmp);
+		if (cp != NULL) {
+			last = conns + nconns;
+			while (cp > conns && cp[-1] == xu->xu_unpp)
+				cp--;
+			for (; cp < last && *cp == xu->xu_unpp; cp++)
 				refs++;
 		}
 		if (xu->xu_socket.so_type == SOCK_DGRAM)
@@ -592,6 +614,7 @@ aprocfs_unix_list(struct thread *td, const char *name, struct sbuf *sb)
 			    xu->xu_addr.sun_path);
 		sbuf_putc(sb, '\n');
 	}
+	free(conns, M_APROCFS);
 	free(buf, M_APROCFS);
 	return (0);
 }
@@ -778,6 +801,7 @@ aprocfs_do_fdinfo(struct thread *td, const struct aprocfs_key *key,
 {
 	struct stat st;
 	struct file *fp;
+	struct mount *mp;
 	struct proc *p;
 	int error, mntid;
 
@@ -796,9 +820,10 @@ aprocfs_do_fdinfo(struct thread *td, const struct aprocfs_key *key,
 		return (ENOENT);
 	error = fo_stat(fp, &st, td->td_ucred);
 	if (error == 0) {
-		mntid = fp->f_type == DTYPE_VNODE && fp->f_vnode != NULL &&
-		    fp->f_vnode->v_mount != NULL ?
-		    fp->f_vnode->v_mount->mnt_stat.f_fsid.val[0] : 0;
+		/* A forced unmount can clear v_mount. */
+		mp = fp->f_type == DTYPE_VNODE && fp->f_vnode != NULL ?
+		    atomic_load_ptr(&fp->f_vnode->v_mount) : NULL;
+		mntid = mp != NULL ? mp->mnt_stat.f_fsid.val[0] : 0;
 		sbuf_printf(sb, "pos:\t%jd\nflags:\t0%o\nmnt_id:\t%d\n"
 		    "ino:\t%ju\n", (intmax_t)foffset_get(fp),
 		    OFLAGS(fp->f_flag), mntid, (uintmax_t)st.st_ino);
@@ -819,7 +844,8 @@ aprocfs_do_fdinfo(struct thread *td, const struct aprocfs_key *key,
  * or with UF_RESOLVE_BENEATH keeps the node: the lookup must not give more
  * than the descriptor allows.  So does a directory: one with no path is
  * removed or outside the reader's root, and ".." from it could leave that
- * root.
+ * root.  So does a file that was opened outside the reader's jail: a new
+ * open could get write access that the jail does not have.
  *
  * The caller holds the process; it is not locked.
  */
@@ -854,7 +880,8 @@ aprocfs_fd_anon(struct thread *td, struct proc *p, int fd, bool *anonp,
 		if (*anonp && fp->f_type == DTYPE_VNODE &&
 		    fp->f_vnode != NULL && fp->f_vnode->v_type != VDIR &&
 		    (fflags & UF_RESOLVE_BENEATH) == 0 &&
-		    filecaps_full(&fcaps)) {
+		    filecaps_full(&fcaps) &&
+		    prison_check(td->td_ucred, fp->f_cred) == 0) {
 			vref(fp->f_vnode);
 			*vpp = fp->f_vnode;
 		}

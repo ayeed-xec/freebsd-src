@@ -95,7 +95,7 @@ struct aprocfs_pci {
 	uint8_t		ap_subclass;
 };
 
-/* A USB device, copied under usb_ref_lock. */
+/* The copy of a USB device. */
 struct aprocfs_usb {
 	struct usb_device_descriptor au_desc;
 	char		au_str[256];
@@ -421,6 +421,7 @@ aprocfs_usb_get(const struct aprocfs_key *key, struct aprocfs_usb *au)
 	devclass_t dc;
 	u_int idx;
 	int error;
+	uint8_t locked;
 
 	dc = devclass_find("usbus");
 	if (dc == NULL)
@@ -431,13 +432,23 @@ aprocfs_usb_get(const struct aprocfs_key *key, struct aprocfs_usb *au)
 	bus = devclass_get_softc(dc, key->ak_id >> 8);
 	udev = bus != NULL && bus->devices != NULL &&
 	    idx < bus->devices_max ? bus->devices[idx] : NULL;
-	if (udev != NULL && udev->state != USB_STATE_DETACHED) {
+	if (udev != NULL && udev->state != USB_STATE_DETACHED &&
+	    udev->refcount != USB_DEV_REF_MAX) {
+		/* The control lock covers the strings of the device. */
+		udev->refcount++;
+		mtx_unlock(&usb_ref_lock);
+		locked = usbd_ctrl_lock(udev);
 		au->au_desc = udev->ddesc;
 		au->au_bus = (key->ak_id >> 8) + 1;
 		au->au_addr = udev->address;
 		s = key->ak_type == ASYSFS_USBMANUFACTURER ?
 		    udev->manufacturer : udev->product;
 		strlcpy(au->au_str, s != NULL ? s : "", sizeof(au->au_str));
+		if (locked != 0)
+			usbd_ctrl_unlock(udev);
+		mtx_lock(&usb_ref_lock);
+		if (--udev->refcount == 0)
+			cv_broadcast(&udev->ref_cv);
 		error = 0;
 	}
 	mtx_unlock(&usb_ref_lock);

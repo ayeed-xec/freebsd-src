@@ -187,12 +187,15 @@ aprocfs_pagemap_entry(struct aprocfs_bin *ab, vm_map_entry_t entry,
 
 /*
  * One pagemap entry, from the first object of the chain that has the page,
- * resident or in swap.  A valid page of a managed object is present: the
+ * resident or in swap.  A valid page of anonymous memory is present: the
  * object maps it at this address whether or not the pmap holds a
  * translation for it now, as the pmap may drop one at any time.  A page
  * that is not present is in swap when its object holds a swap block for
- * it, also if the page is resident but not yet valid.  An unmanaged
- * object, such as a device, has no record of its mappings but the pmap.
+ * it, also if the page is resident but not yet valid.  A page of a file or
+ * a shared memory object shows only while this pmap maps it: its residency
+ * alone would tell what other processes read, as mincore(2) avoids too.  An
+ * unmanaged object, such as a device, has no record of its mappings but the
+ * pmap.
  */
 static uint64_t
 aprocfs_pagemap_page(struct aprocfs_bin *ab, vm_map_entry_t entry,
@@ -200,6 +203,7 @@ aprocfs_pagemap_page(struct aprocfs_bin *ab, vm_map_entry_t entry,
 {
 	vm_page_t m;
 	vm_object_t obj;
+	vm_paddr_t pa;
 	vm_pindex_t pindex;
 	uint64_t pme;
 
@@ -210,6 +214,10 @@ aprocfs_pagemap_page(struct aprocfs_bin *ab, vm_map_entry_t entry,
 	pindex = OFF_TO_IDX(entry->offset + (addr - entry->start));
 	for (; obj != NULL; obj = obj->backing_object) {
 		VM_OBJECT_ASSERT_LOCKED(obj);
+		if ((obj->flags & OBJ_ANON) == 0 &&
+		    (pmap_mincore(vmspace_pmap(ab->ab_vm), addr, &pa) &
+		    MINCORE_INCORE) == 0)
+			return (0);
 		m = vm_page_lookup(obj, pindex);
 		if (m != NULL && vm_page_any_valid(m)) {
 			pme = APROCFS_PM_PRESENT;

@@ -1674,6 +1674,44 @@ ATF_TC_BODY(readonly, tc)
 	ATF_CHECK(open(MNT "/new", O_WRONLY | O_CREAT, 0644) == -1);
 }
 
+APROCFS_TC(fd_follow_jail,
+    "fd/<n> of a file that the host opened is not followed in a jail");
+ATF_TC_BODY(fd_follow_jail, tc)
+{
+	char cwd[PATH_MAX], path[PATH_MAX + 32];
+	pid_t child;
+	int fd, jfd, jid, status;
+
+	mount_aprocfs();
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	fd = open(cwd, O_TMPFILE | O_RDWR, 0600);
+	ATF_REQUIRE_MSG(fd >= 0, "open: %s", strerror(errno));
+	jid = jail_setv(JAIL_CREATE, "path", "/", "persist", "true", NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		if (jail_attach(jid) != 0)
+			_exit(10);
+		snprintf(path, sizeof(path), "%s/" MNT "/self/fd/%d", cwd, fd);
+		if (open(path, O_RDWR) != -1 || errno != EOPNOTSUPP)
+			_exit(11);
+		jfd = open(cwd, O_TMPFILE | O_RDWR, 0600);
+		if (jfd == -1)
+			_exit(12);
+		snprintf(path, sizeof(path), "%s/" MNT "/self/fd/%d", cwd,
+		    jfd);
+		if (open(path, O_RDWR) == -1)
+			_exit(13);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));
+	(void)jail_remove(jid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	close(fd);
+}
+
 APROCFS_TC(jail, "A jailed reader sees only the processes of its jail");
 ATF_TC_BODY(jail, tc)
 {
@@ -2444,7 +2482,7 @@ ATF_TC_BODY(mappings_clip, tc)
 }
 
 APROCFS_TC(mappings_untouched,
-    "A resident file page that the process did not touch is present");
+    "A resident file page is present only after the process maps it");
 ATF_TC_BODY(mappings_untouched, tc)
 {
 	volatile char *p;
@@ -2462,9 +2500,15 @@ ATF_TC_BODY(mappings_untouched, tc)
 	ATF_REQUIRE(fd >= 0);
 	for (i = 0; i < 4; i++)
 		ATF_REQUIRE_EQ((ssize_t)pg, write(fd, buf, pg));
-	p = mmap(NULL, 4 * pg, PROT_READ, MAP_SHARED, fd, 0);
+	/* With PROT_NONE, mmap(2) does not enter the resident pages. */
+	p = mmap(NULL, 4 * pg, PROT_NONE, MAP_SHARED, fd, 0);
 	ATF_REQUIRE(p != MAP_FAILED);
+	ATF_REQUIRE_EQ(0, mprotect(__DEVOLATILE(char *, p), 4 * pg,
+	    PROT_READ));
+	for (i = 0; i < 4; i++)
+		ATF_CHECK_EQ(0, pagemap_entry(getpid(), p + i * pg));
 	for (i = 0; i < 4; i++) {
+		(void)p[i * pg];
 		pme = pagemap_entry(getpid(), p + i * pg);
 		ATF_CHECK((pme & (PM_PRESENT | PM_FILE)) ==
 		    (PM_PRESENT | PM_FILE));
@@ -2615,9 +2659,8 @@ ATF_TC_BODY(mappings_pressure, tc)
 
 	/*
 	 * With vm.mincore_mapped set to 0, mincore(2) reports the resident
-	 * pages of the file.  A page that is resident before and after
-	 * the reads of pagemap and kpagecount is present, with the two
-	 * mappings.
+	 * pages of the file.  A present page that is resident before and
+	 * after the reads of pagemap and kpagecount has the two mappings.
 	 */
 	len = sizeof(old);
 	ATF_REQUIRE_EQ(0, sysctlbyname("vm.mincore_mapped", &old, &len, NULL,
@@ -2643,18 +2686,13 @@ ATF_TC_BODY(mappings_pressure, tc)
 	ATF_REQUIRE_EQ(0, mincore(f, nfile * pg, vec2));
 	ATF_REQUIRE_EQ(0, sysctlbyname("vm.mincore_mapped", NULL, NULL,
 	    &old, sizeof(old)));
-	none = wrong = 0;
+	wrong = 0;
 	for (i = 0; i < nfile; i++) {
-		if ((vec1[i] & vec2[i] & MINCORE_INCORE) == 0)
-			continue;
-		if ((pm[i] & PM_PRESENT) == 0)
-			none++;
-		else if (cnt[i] != 2)
+		if ((vec1[i] & vec2[i] & MINCORE_INCORE) != 0 &&
+		    (pm[i] & PM_PRESENT) != 0 && cnt[i] != 2)
 			wrong++;
 	}
-	ATF_CHECK_MSG(none == 0, "%zu resident file pages are not present",
-	    none);
-	ATF_CHECK_MSG(wrong == 0, "%zu resident file pages do not count 2",
+	ATF_CHECK_MSG(wrong == 0, "%zu present file pages do not count 2",
 	    wrong);
 	helper_stop(&h);
 	close(pfd);
@@ -2853,6 +2891,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fd_follow_tmpfs);
 	ATF_TP_ADD_TC(tp, fd_follow_limited);
 	ATF_TP_ADD_TC(tp, fd_follow_other);
+	ATF_TP_ADD_TC(tp, fd_follow_jail);
 	ATF_TP_ADD_TC(tp, blksize);
 	ATF_TP_ADD_TC(tp, net_unix);
 	ATF_TP_ADD_TC(tp, net_dev);

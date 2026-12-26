@@ -93,6 +93,12 @@ struct aprocfs_rt {
 	int		rt_flags;
 };
 
+/* A link level address. */
+struct aprocfs_lladdr {
+	u_int		al_len;
+	uint8_t		al_addr[APROCFS_LLADDRMAX];
+};
+
 /* What the walk of the interfaces or the routes fills. */
 struct aprocfs_netctx {
 	void		*nc_buf;
@@ -110,6 +116,8 @@ static int	aprocfs_if_count(if_t ifp, void *arg);
 static int	aprocfs_if_stat(if_t ifp, void *arg);
 static void	aprocfs_inaddr(struct sbuf *sb, int family, const void *addr,
 		    u_int port);
+static u_int	aprocfs_lladdr_cb(void *arg, struct sockaddr_dl *sdl,
+		    u_int count);
 #ifdef INET
 static void	aprocfs_do_route(struct thread *td, struct sbuf *sb);
 static int	aprocfs_rt_count(struct rtentry *rt, void *arg);
@@ -557,6 +565,20 @@ aprocfs_do_route(struct thread *td, struct sbuf *sb)
 }
 #endif
 
+/* Copy the first link level address.  if_addr is not safe in a detach. */
+static u_int
+aprocfs_lladdr_cb(void *arg, struct sockaddr_dl *sdl, u_int count)
+{
+	struct aprocfs_lladdr *al;
+
+	if (count != 0)
+		return (0);
+	al = arg;
+	al->al_len = MIN(sdl->sdl_alen, sizeof(al->al_addr));
+	memcpy(al->al_addr, LLADDR(sdl), al->al_len);
+	return (1);
+}
+
 /*
  * address: the link level address in the form of Linux.  The loopback
  * interface has none on FreeBSD; Linux gives it six zero bytes.
@@ -566,29 +588,25 @@ aprocfs_do_netaddr(struct thread *td, const struct aprocfs_key *key,
     struct sbuf *sb)
 {
 	struct epoch_tracker et;
-	uint8_t addr[APROCFS_LLADDRMAX];
-	u_int i, len;
+	struct aprocfs_lladdr al;
+	u_int i;
 	if_t ifp;
 
-	len = 0;
+	memset(&al, 0, sizeof(al));
 	CURVNET_SET(TD_TO_VNET(td));
 	NET_EPOCH_ENTER(et);
 	ifp = ifnet_byindex(key->ak_id);
 	if (ifp != NULL) {
-		len = MIN(if_getaddrlen(ifp), sizeof(addr));
-		if (len > 0)
-			memcpy(addr, if_getlladdr(ifp), len);
-		else if (if_gettype(ifp) == IFT_LOOP) {
-			len = 6;
-			memset(addr, 0, len);
-		}
+		(void)if_foreach_lladdr(ifp, aprocfs_lladdr_cb, &al);
+		if (al.al_len == 0 && if_gettype(ifp) == IFT_LOOP)
+			al.al_len = 6;
 	}
 	NET_EPOCH_EXIT(et);
 	CURVNET_RESTORE();
 	if (ifp == NULL)
 		return (ENOENT);
-	for (i = 0; i < len; i++)
-		sbuf_printf(sb, i == 0 ? "%02x" : ":%02x", addr[i]);
+	for (i = 0; i < al.al_len; i++)
+		sbuf_printf(sb, i == 0 ? "%02x" : ":%02x", al.al_addr[i]);
 	sbuf_putc(sb, '\n');
 	return (0);
 }

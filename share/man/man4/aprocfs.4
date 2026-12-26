@@ -467,7 +467,8 @@ A descriptor with limited
 .Xr capsicum 4
 rights or with
 .Dv O_RESOLVE_BENEATH
-does not allow this lookup.
+does not allow this lookup, and neither does a file that a process outside
+the jail of the reader opened.
 .Pp
 Opening any other entry of the calling process duplicates the descriptor,
 as
@@ -513,10 +514,12 @@ A
 entry has these bits:
 .Bl -tag -width "0-54"
 .It 63
-The page is valid in memory, in the object that the mapping reaches at
-this address, whether or not the pmap holds a translation for it now.
-A page of an unmanaged object, such as a device, is present while the
-pmap maps it.
+The page is in memory.
+A page of anonymous memory is present whether or not the pmap holds a
+translation for it now.
+A page of a file, of a shared memory object or of a device is present only
+while the pmap of the process maps it, so the entry does not show what other
+processes read.
 .It 62
 The page has a copy in swap and bit 63 is clear.
 The page can also be in memory.
@@ -532,8 +535,6 @@ is 0.
 .El
 .Pp
 The other bits are 0.
-A page in memory that the process did not touch is present too, such as
-a page of a shared library that another process read.
 A page that is neither in memory nor in swap, an address in a guard area
 and an address with no mapping give 0.
 .Pp
