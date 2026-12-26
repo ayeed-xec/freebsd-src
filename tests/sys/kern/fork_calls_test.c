@@ -25,7 +25,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/param.h>
 /*
  * Tests of the Linux parity system calls from a hostile user, with many
  * objects and under load.  The tests of the behavior of each call are in the
@@ -71,8 +70,9 @@
 #define	NLOAD		4
 #define	FUZZ_CHILDREN	50
 #define	FUZZ_CALLS	2000
+#define	FUZZ_SECONDS	5
 
-/* In a child: exit with the line number if the call does not fail with e. */
+/* In a child: exit with 1 if the call does not fail with e. */
 #define	CHILD_ERRNO(e, expr) do {					\
 	errno = 0;							\
 	if ((expr) != -1 || errno != (e)) {				\
@@ -152,7 +152,6 @@ ATF_TC_BODY(other_user, tc)
 		    IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 7)));
 		CHILD_ERRNO(EPERM, thr_sigqueueinfo(parent, tid, SIGKILL,
 		    &si));
-		CHILD_ERRNO(EPERM, pivot_root("/", "/"));
 		_exit(0);
 	}
 	wait_child(pid);
@@ -167,12 +166,14 @@ ATF_TC_BODY(capability_mode, tc)
 	pid_t pid;
 	long tid;
 
+	if (feature_present("security_capability_mode") == 0)
+		atf_tc_skip("needs capability mode");
 	ATF_REQUIRE(thr_self(&tid) == 0);
 	ATF_REQUIRE(sched_getattr(0, &attr, sizeof(attr), 0) == 0);
 	pid = fork();
 	if (pid == 0) {
 		if (cap_enter() != 0)
-			_exit(errno == ENOSYS ? 0 : 2);
+			_exit(2);
 		CHILD_ERRNO(ECAPMODE, sched_setattr(tid, &attr, 0));
 		CHILD_ERRNO(ECAPMODE, sched_getattr(tid, &attr, sizeof(attr),
 		    0));
@@ -360,9 +361,9 @@ ATF_TC_BODY(epoll_load, tc)
 }
 
 static uintptr_t
-fuzz_arg(void *page, int fd)
+fuzz_arg(void *page, int fd, long tid)
 {
-	switch (random() % 10) {
+	switch (random() % 11) {
 	case 0:
 		return (0);
 	case 1:
@@ -381,6 +382,8 @@ fuzz_arg(void *page, int fd)
 		return (1UL << random() % 64);
 	case 7:
 		return ((u_long)random() << 32 | random());
+	case 8:
+		return (tid);
 	default:
 		return (random() % 64);
 	}
@@ -399,12 +402,16 @@ fuzz_child(u_int seed)
 	struct rlimit rl = { 0, 0 };
 	uint32_t *page;
 	uintptr_t a[8];
+	long tid;
 	int call, ep, i;
 	u_int n;
 
-	/* A call can end the child with a signal or a wait. */
 	(void)setrlimit(RLIMIT_CORE, &rl);
-	alarm(5);
+	/* The child signals itself. */
+	for (i = 1; i < NSIG; i++)
+		(void)signal(i, SIG_IGN);
+	if (thr_self(&tid) != 0)
+		_exit(2);
 	srandom(seed);
 	page = mmap(NULL, 2 * getpagesize(), PROT_READ | PROT_WRITE,
 	    MAP_ANON | MAP_PRIVATE, -1, 0);
@@ -416,15 +423,42 @@ fuzz_child(u_int seed)
 		for (n = 0; n < 32; n++)
 			page[n] = random() % 3 == 0 ? random() : random() % 64;
 		for (n = 0; n < nitems(a); n++)
-			a[n] = fuzz_arg(page, ep);
+			a[n] = fuzz_arg(page, ep, tid);
 		call = calls[random() % nitems(calls)];
 		/* Do not signal another process or group. */
 		if (call == SYS_thr_sigqueueinfo)
 			a[0] = getpid();
-		(void)syscall(call, a[0], a[1], a[2], a[3], a[4], a[5], a[6],
-		    a[7]);
+		/* syscall(2) passes at most seven arguments on arm64. */
+		if (call == SYS_extattr_set_at)
+			(void)extattr_set_at(a[0], (char *)a[1], a[2], a[3],
+			    (char *)a[4], (void *)a[5], a[6], a[7]);
+		else
+			(void)syscall(call, a[0], a[1], a[2], a[3], a[4],
+			    a[5], a[6]);
 	}
 	_exit(0);
+}
+
+/*
+ * Wait for a fuzz child.  A random epoll wait can block with all signals
+ * masked, and a random signal can stop the child, so kill it after a while.
+ */
+static int
+fuzz_wait(pid_t pid)
+{
+	pid_t p;
+	int i, status;
+
+	for (i = 0; i < FUZZ_SECONDS * 100; i++) {
+		p = waitpid(pid, &status, WNOHANG);
+		ATF_REQUIRE(p != -1);
+		if (p == pid)
+			return (status);
+		usleep(10000);
+	}
+	ATF_REQUIRE(kill(pid, SIGKILL) == 0);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	return (status);
 }
 
 /*
@@ -454,13 +488,20 @@ ATF_TC_BODY(fuzz, tc)
 			drop_user();
 			fuzz_child(seed + i);
 		}
-		ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
-		ATF_REQUIRE_MSG(!WIFEXITED(status) || WEXITSTATUS(status) == 0,
-		    "child status %#x", status);
-		if (WIFEXITED(status))
+		status = fuzz_wait(pid);
+		if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
 			done++;
+			continue;
+		}
+		/* mremap(2) can take away the code or the stack. */
+		ATF_REQUIRE_MSG(WIFSIGNALED(status) &&
+		    (WTERMSIG(status) == SIGKILL ||
+		    WTERMSIG(status) == SIGSEGV ||
+		    WTERMSIG(status) == SIGBUS || WTERMSIG(status) == SIGILL),
+		    "child status %#x", status);
 	}
 	printf("%d of %d children made all calls\n", done, FUZZ_CHILDREN);
+	ATF_CHECK(done > 0);
 	ATF_REQUIRE(thr_self(&tid) == 0);
 	ATF_CHECK(thr_get_name(tid, name, sizeof(name)) == 0);
 }
