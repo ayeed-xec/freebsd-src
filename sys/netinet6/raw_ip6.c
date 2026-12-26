@@ -153,6 +153,8 @@ struct rip6_inp_match_ctx {
 	int proto;
 };
 
+static int	rip6_attach_pcb(struct socket *, int);
+
 static bool
 rip6_inp_match(const struct inpcb *inp, void *v)
 {
@@ -229,6 +231,8 @@ rip6_input(struct mbuf **mp, int *offp, int proto)
 			 * Sockets bound to a specific FIB can only receive
 			 * packets from that FIB.
 			 */
+			continue;
+		if (!in_pcbbindif_match(inp, in_pcbbindif_id(ifp)))
 			continue;
 		if (inp->in6p_cksum != -1) {
 			RIP6STAT_INC(rip6s_isum);
@@ -589,6 +593,9 @@ rip6_ctloutput(struct socket *so, struct sockopt *sopt)
 		    sopt->sopt_level == SOL_SOCKET &&
 		    sopt->sopt_name == SO_SETFIB)
 			return (ip6_ctloutput(so, sopt));
+		if (sopt->sopt_level == SOL_SOCKET &&
+		    sopt->sopt_name == SO_BINDTODEVICE)
+			return (in_pcbbindif_ctl(inp, sopt));
 		return (EINVAL);
 	}
 
@@ -654,6 +661,17 @@ rip6_ctloutput(struct socket *so, struct sockopt *sopt)
 static int
 rip6_attach(struct socket *so, int proto, struct thread *td)
 {
+	int error;
+
+	error = priv_check(td, PRIV_NETINET_RAW);
+	if (error)
+		return (error);
+	return (rip6_attach_pcb(so, proto));
+}
+
+static int
+rip6_attach_pcb(struct socket *so, int proto)
+{
 	struct inpcb *inp;
 	struct icmp6_filter *filter;
 	int error;
@@ -661,9 +679,6 @@ rip6_attach(struct socket *so, int proto, struct thread *td)
 	inp = sotoinpcb(so);
 	KASSERT(inp == NULL, ("rip6_attach: inp != NULL"));
 
-	error = priv_check(td, PRIV_NETINET_RAW);
-	if (error)
-		return (error);
 	if (proto >= IPPROTO_MAX || proto < 0)
 		return (EPROTONOSUPPORT);
 	error = soreserve(so, rip_sendspace, rip_recvspace);
@@ -870,6 +885,91 @@ struct protosw rip6_protosw = {
 	.pr_disconnect =	rip6_disconnect,
 	.pr_peeraddr =		in6_getpeeraddr,
 	.pr_send =		rip6_send,
+	.pr_shutdown =		rip6_shutdown,
+	.pr_sockaddr =		in6_getsockaddr,
+	.pr_close =		rip6_close
+};
+
+/*
+ * The ICMPv6 datagram socket, SOCK_DGRAM with IPPROTO_ICMPV6: the IPv6 form
+ * of the ICMP datagram socket of raw_ip.c.  icmp6_rip6_input() gives it the
+ * echo replies with its identifier.
+ */
+static int
+icmp6_dgram_attach(struct socket *so, int proto, struct thread *td)
+{
+	int error;
+
+	error = icmp_dgram_attach_check(td);
+	if (error != 0)
+		return (error);
+	return (rip6_attach_pcb(so, IPPROTO_ICMPV6));
+}
+
+static int
+icmp6_dgram_bind(struct socket *so, struct sockaddr *nam, struct thread *td)
+{
+	struct sockaddr_in6 *addr = (struct sockaddr_in6 *)nam;
+	struct sockaddr_in6 sin6;
+	int error;
+
+	if (nam->sa_len != sizeof(sin6))
+		return (EINVAL);
+	sin6 = *addr;
+	sin6.sin6_port = 0;
+	error = rip6_bind(so, (struct sockaddr *)&sin6, td);
+	if (error == 0)
+		error = icmp_dgram_setid(sotoinpcb(so), addr->sin6_port);
+	return (error);
+}
+
+static int
+icmp6_dgram_send(struct socket *so, int flags, struct mbuf *m,
+    struct sockaddr *nam, struct mbuf *control, struct thread *td)
+{
+	struct icmp6_hdr *icmp6;
+	struct inpcb *inp;
+	int error;
+
+	inp = sotoinpcb(so);
+	error = 0;
+	if (m->m_pkthdr.len < (int)sizeof(*icmp6))
+		error = EINVAL;
+	if (error == 0 && m->m_len < (int)sizeof(*icmp6) &&
+	    (m = m_pullup(m, sizeof(*icmp6))) == NULL)
+		error = ENOBUFS;
+	if (error == 0) {
+		icmp6 = mtod(m, struct icmp6_hdr *);
+		if (icmp6->icmp6_type != ICMP6_ECHO_REQUEST ||
+		    icmp6->icmp6_code != 0)
+			error = EINVAL;
+	}
+	if (error == 0)
+		error = icmp_dgram_setid(inp, 0);
+	if (error != 0) {
+		m_freem(m);
+		m_freem(control);
+		return (error);
+	}
+	/* rip6_output() writes the checksum of ICMPv6. */
+	icmp6->icmp6_id = inp->inp_lport;
+	return (rip6_send(so, flags, m, nam, control, td));
+}
+
+struct protosw icmp6_dgram_protosw = {
+	.pr_type =		SOCK_DGRAM,
+	.pr_protocol =		IPPROTO_ICMPV6,
+	.pr_flags =		PR_ATOMIC | PR_ADDR,
+	.pr_ctloutput =		rip6_ctloutput,
+	.pr_abort =		rip6_abort,
+	.pr_attach =		icmp6_dgram_attach,
+	.pr_bind =		icmp6_dgram_bind,
+	.pr_connect =		rip6_connect,
+	.pr_control =		in6_control,
+	.pr_detach =		rip6_detach,
+	.pr_disconnect =	rip6_disconnect,
+	.pr_peeraddr =		in6_getpeeraddr,
+	.pr_send =		icmp6_dgram_send,
 	.pr_shutdown =		rip6_shutdown,
 	.pr_sockaddr =		in6_getsockaddr,
 	.pr_close =		rip6_close

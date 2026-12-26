@@ -34,4 +34,6 @@
  */
 void	ufs_gjournal_orphan(struct vnode *fvp);
 void	ufs_gjournal_close(struct vnode *vp);
+void	ufs_gjournal_named(struct vnode *vp);
+void	ufs_gjournal_tmpfile(struct vnode *vp);
 #endif /* !_UFS_UFS_GJOURNAL_H_ */

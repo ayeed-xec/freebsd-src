@@ -525,6 +525,7 @@
 #define	FREEBSD32_SYS_thr_get_name	605
 #define	FREEBSD32_SYS_mremap	606
 #define	FREEBSD32_SYS_rfork_ids	607
+#define	FREEBSD32_SYS_mname	608
 #define	FREEBSD32_SYS_epoll_ctl	610
 #define	FREEBSD32_SYS_freebsd32_epoll_pwait2	611
 #define	FREEBSD32_SYS_extattr_get_at	612
