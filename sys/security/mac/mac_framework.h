@@ -327,6 +327,14 @@ void	mac_posixsem_init(struct ksem *);
 int	mac_posixshm_check_create(struct ucred *cred, const char *path);
 int	mac_posixshm_check_mmap(struct ucred *cred, struct shmfd *shmfd,
 	    int prot, int flags);
+#ifdef MAC
+extern bool mac_posixshm_check_mprotect_fp_flag;
+#else
+#define mac_posixshm_check_mprotect_fp_flag false
+#endif
+#define mac_posixshm_check_mprotect_enabled() __predict_false(mac_posixshm_check_mprotect_fp_flag)
+int	mac_posixshm_check_mprotect(struct ucred *cred, struct shmfd *shmfd,
+	    int prot, int flags, bool changed);
 int	mac_posixshm_check_open(struct ucred *cred, struct shmfd *shmfd,
 	    accmode_t accmode);
 int	mac_posixshm_check_read(struct ucred *active_cred,
@@ -379,6 +387,17 @@ mac_priv_grant(struct ucred *cred, int priv)
 }
 
 int	mac_proc_check_debug(struct ucred *cred, struct proc *p);
+/* The memory of mac_proc_check_exec_anon(). */
+#define	MAC_EXECMEM_ANON		0x00000001
+#define	MAC_EXECMEM_HEAP		0x00000002
+#define	MAC_EXECMEM_STACK		0x00000004
+#ifdef MAC
+extern bool mac_proc_check_exec_anon_fp_flag;
+#else
+#define mac_proc_check_exec_anon_fp_flag false
+#endif
+#define mac_proc_check_exec_anon_enabled() __predict_false(mac_proc_check_exec_anon_fp_flag)
+int	mac_proc_check_exec_anon(struct ucred *cred, int type);
 int	mac_proc_check_sched(struct ucred *cred, struct proc *p);
 int	mac_proc_check_signal(struct ucred *cred, struct proc *p,
 	    int signum);
@@ -590,8 +609,14 @@ mac_vnode_check_open(struct ucred *cred, struct vnode *vp,
 	return (0);
 }
 
+#ifdef MAC
+extern bool mac_vnode_check_mprotect_fp_flag;
+#else
+#define mac_vnode_check_mprotect_fp_flag false
+#endif
+#define mac_vnode_check_mprotect_enabled() __predict_false(mac_vnode_check_mprotect_fp_flag)
 int	mac_vnode_check_mprotect(struct ucred *cred, struct vnode *vp,
-	    int prot);
+	    int prot, int flags, bool changed);
 
 #define mac_vnode_check_poll_enabled() __predict_false(mac_vnode_check_poll_fp_flag)
 #ifdef MAC

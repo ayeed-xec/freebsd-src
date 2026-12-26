@@ -1294,9 +1294,9 @@ sebsd_vnode_check_open(struct ucred *cred, struct vnode *vp,
 }
 
 /*
- * truncate(2), ftruncate(2), fspacectl(2) and writes with no open file.  The
- * open check covers the writes through a descriptor.  No hook sees a process
- * clear O_APPEND, so the append permission also lets it overwrite the file.
+ * truncate(2), ftruncate(2), fspacectl(2), writes with no open file and a
+ * descriptor that loses O_APPEND.  The open check covers the other writes
+ * through a descriptor.
  */
 static int
 sebsd_vnode_check_write(struct ucred *active_cred, struct ucred *file_cred,
@@ -1553,38 +1553,77 @@ sebsd_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
 	return (vcheck(cred, vp, vplabel, FP(SETATTR)));
 }
 
+/* The permissions on the mapped object; changed is false for mmap(2). */
+static uint32_t
+map_perms(int prot, int flags, bool changed)
+{
+	uint32_t perms;
+
+	perms = 0;
+	if ((flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0)
+		perms |= FP(WRITE);
+	if ((prot & PROT_EXEC) != 0)
+		perms |= changed ? FP(EXECUTE) | FP(EXECMOD) : FP(EXECUTE);
+	return (perms);
+}
+
+static int
+check_self(struct ucred *cred, uint32_t perms)
+{
+	uint32_t sid;
+
+	if (!subject(cred))
+		return (0);
+	sid = sebsd_cred_sid(cred);
+	return (check(sid, sid, SEBSD_KC_PROCESS, perms));
+}
+
+/* A private mapping that is writable and executable. */
+static int
+check_execmem(struct ucred *cred, int prot, int flags)
+{
+
+	if ((flags & MAP_SHARED) != 0 ||
+	    (prot & (PROT_WRITE | PROT_EXEC)) != (PROT_WRITE | PROT_EXEC))
+		return (0);
+	return (check_self(cred, SEBSD_KPERM(SEBSD_P_EXECMEM)));
+}
+
 static int
 sebsd_vnode_check_mmap(struct ucred *cred, struct vnode *vp,
     struct label *vplabel, int prot, int flags)
 {
-	uint32_t perms, sid;
 	int error;
 
-	if (!subject(cred))
-		return (0);
-	perms = FP(MAP) | FP(READ);
-	if ((flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0)
-		perms |= FP(WRITE);
-	if ((prot & PROT_EXEC) != 0)
-		perms |= FP(EXECUTE);
-	error = vcheck(cred, vp, vplabel, perms);
-	if (error == 0 && (prot & PROT_EXEC) != 0 &&
-	    (flags & MAP_SHARED) == 0 && (prot & PROT_WRITE) != 0) {
-		sid = sebsd_cred_sid(cred);
-		error = check(sid, sid, SEBSD_KC_PROCESS,
-		    SEBSD_KPERM(SEBSD_P_EXECMEM));
-	}
-	return (error);
+	error = vcheck(cred, vp, vplabel, FP(MAP) | FP(READ) |
+	    map_perms(prot, flags, false));
+	return (error != 0 ? error : check_execmem(cred, prot, flags));
 }
 
 static int
 sebsd_vnode_check_mprotect(struct ucred *cred, struct vnode *vp,
-    struct label *vplabel, int prot)
+    struct label *vplabel, int prot, int flags, bool changed)
 {
+	uint32_t perms;
+	int error;
 
-	if ((prot & PROT_EXEC) == 0)
+	if ((perms = map_perms(prot, flags, changed)) == 0)
 		return (0);
-	return (vcheck(cred, vp, vplabel, FP(EXECUTE)));
+	error = vcheck(cred, vp, vplabel, perms);
+	return (error != 0 ? error : check_execmem(cred, prot, flags));
+}
+
+static int
+sebsd_proc_check_exec_anon(struct ucred *cred, int type)
+{
+	uint32_t perms;
+
+	perms = SEBSD_KPERM(SEBSD_P_EXECMEM);
+	if (type == MAC_EXECMEM_HEAP)
+		perms |= SEBSD_KPERM(SEBSD_P_EXECHEAP);
+	else if (type == MAC_EXECMEM_STACK)
+		perms |= SEBSD_KPERM(SEBSD_P_EXECSTACK);
+	return (check_self(cred, perms));
 }
 
 static int
@@ -1990,14 +2029,24 @@ static int
 sebsd_posixshm_check_mmap(struct ucred *cred, struct shmfd *shmfd,
     struct label *shmlabel, int prot, int flags)
 {
-	uint32_t perms;
+	int error;
 
-	perms = FP(MAP) | FP(READ);
-	if ((flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0)
-		perms |= FP(WRITE);
-	if ((prot & PROT_EXEC) != 0)
-		perms |= FP(EXECUTE);
-	return (shmcheck(cred, shmlabel, perms));
+	error = shmcheck(cred, shmlabel, FP(MAP) | FP(READ) |
+	    map_perms(prot, flags, false));
+	return (error != 0 ? error : check_execmem(cred, prot, flags));
+}
+
+static int
+sebsd_posixshm_check_mprotect(struct ucred *cred, struct shmfd *shmfd,
+    struct label *shmlabel, int prot, int flags, bool changed)
+{
+	uint32_t perms;
+	int error;
+
+	if ((perms = map_perms(prot, flags, changed)) == 0)
+		return (0);
+	error = shmcheck(cred, shmlabel, perms);
+	return (error != 0 ? error : check_execmem(cred, prot, flags));
 }
 
 static int
@@ -2097,6 +2146,7 @@ static struct mac_policy_ops sebsd_ops = {
 
 	.mpo_posixshm_check_create = sebsd_posixshm_check_create,
 	.mpo_posixshm_check_mmap = sebsd_posixshm_check_mmap,
+	.mpo_posixshm_check_mprotect = sebsd_posixshm_check_mprotect,
 	.mpo_posixshm_check_open = sebsd_posixshm_check_open,
 	.mpo_posixshm_check_read = sebsd_posixshm_check_read,
 	.mpo_posixshm_check_setmode = sebsd_posixshm_check_setmode,
@@ -2109,6 +2159,7 @@ static struct mac_policy_ops sebsd_ops = {
 	.mpo_posixshm_init_label = sebsd_init_label,
 
 	.mpo_proc_check_debug = sebsd_proc_check_debug,
+	.mpo_proc_check_exec_anon = sebsd_proc_check_exec_anon,
 	.mpo_proc_check_sched = sebsd_proc_check_sched,
 	.mpo_proc_check_signal = sebsd_proc_check_signal,
 	.mpo_proc_init_label = sebsd_init_label,

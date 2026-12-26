@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 31, 2026
+.Dd December 26, 2026
 .Dt MAC_SEBSD 4
 .Os
 .Sh NAME
@@ -136,17 +136,68 @@ A mount keeps the label that the first loaded policy gives it.
 .Pp
 A process with the append permission on a file, but not the write permission,
 cannot truncate the file or make holes in it.
-It can remove
+It also needs the write permission to remove
 .Dv O_APPEND
 from its descriptor with
-.Xr fcntl 2 ,
-which the module does not check, and then overwrite the file.
+.Xr fcntl 2 .
 .Pp
-The module does not check
-.Xr mprotect 2 .
-A process that maps a file or a shared memory object can later add write
-access, if its descriptor was open for writing, or execute access to the
-mapping.
+.Xr mprotect 2
+checks the new access of each mapping that gains write or execute access:
+.Bl -bullet -compact
+.It
+.Dq write
+on the file or the shared memory object, for write access to a shared
+mapping;
+.It
+.Dq execute
+on the file or the shared memory object, for execute access;
+.It
+also
+.Dq execmod
+on it, for execute access to a private mapping that can have changed pages;
+.It
+.Dq process execmem ,
+for a private mapping that is writable and executable, and for execute
+access to other memory;
+.It
+also
+.Dq process execheap
+or
+.Dq process execstack
+if that memory is the heap or a stack.
+.El
+.Pp
+The module does not know the file of a mapping in these cases, and only
+.Dq process execmem
+applies to execute access:
+a private mapping that
+.Xr mlock 2
+wired before its first change and that then got write access, the copy that a
+child of
+.Xr fork 2
+gets of a wired and writable private mapping, and a
+.Xr tmpfs 4
+file with no name and no open descriptor.
+.Pp
+.Xr mmap 2
+also needs
+.Dq process execmem
+to map executable memory that is not a file or a shared memory object.
+.Pp
+The module does not check these ways to get executable or changed memory:
+the segments and the stack that
+.Xr execve 2
+makes, the stack that
+.Xr setrlimit 2
+makes larger, the heap of a 32-bit process that
+.Xr brk 2
+makes larger if the
+.Va kern.elf32.read_exec
+sysctl is set, and a write to the
+.Pa mem
+file of the process in
+.Xr procfs 4 .
+A policy limits the last one with the label of the file.
 .Pp
 The module keeps each context that labels an object for the life of the
 system.

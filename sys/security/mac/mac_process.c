@@ -384,6 +384,19 @@ mac_proc_check_debug(struct ucred *cred, struct proc *p)
 	return (error);
 }
 
+MAC_CHECK_PROBE_DEFINE2(proc_check_exec_anon, "struct ucred *", "int");
+
+int
+mac_proc_check_exec_anon(struct ucred *cred, int type)
+{
+	int error;
+
+	MAC_POLICY_CHECK_NOSLEEP(proc_check_exec_anon, cred, type);
+	MAC_CHECK_PROBE2(proc_check_exec_anon, error, cred, type);
+
+	return (error);
+}
+
 MAC_CHECK_PROBE_DEFINE2(proc_check_sched, "struct ucred *", "struct proc *");
 
 int

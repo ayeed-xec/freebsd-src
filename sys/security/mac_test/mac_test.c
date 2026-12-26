@@ -1458,6 +1458,18 @@ test_posixshm_check_mmap(struct ucred *cred, struct shmfd *shmfd,
 	return (0);
 }
 
+COUNTER_DECL(posixshm_check_mprotect);
+static int
+test_posixshm_check_mprotect(struct ucred *cred, struct shmfd *shmfd,
+    struct label *shmfdlabel, int prot, int flags, bool changed)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	LABEL_CHECK(shmfdlabel, MAGIC_POSIX_SHM);
+	COUNTER_INC(posixshm_check_mprotect);
+	return (0);
+}
+
 COUNTER_DECL(posixshm_check_open);
 static int
 test_posixshm_check_open(struct ucred *cred, struct shmfd *shmfd,
@@ -1599,6 +1611,17 @@ test_proc_check_debug(struct ucred *cred, struct proc *p)
 	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
 	LABEL_CHECK(p->p_ucred->cr_label, MAGIC_CRED);
 	COUNTER_INC(proc_check_debug);
+
+	return (0);
+}
+
+COUNTER_DECL(proc_check_exec_anon);
+static int
+test_proc_check_exec_anon(struct ucred *cred, int type)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	COUNTER_INC(proc_check_exec_anon);
 
 	return (0);
 }
@@ -2709,6 +2732,19 @@ test_vnode_check_mmap(struct ucred *cred, struct vnode *vp,
 	return (0);
 }
 
+COUNTER_DECL(vnode_check_mprotect);
+static int
+test_vnode_check_mprotect(struct ucred *cred, struct vnode *vp,
+    struct label *vplabel, int prot, int flags, bool changed)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	LABEL_CHECK(vplabel, MAGIC_VNODE);
+	COUNTER_INC(vnode_check_mprotect);
+
+	return (0);
+}
+
 COUNTER_DECL(vnode_check_open);
 static int
 test_vnode_check_open(struct ucred *cred, struct vnode *vp,
@@ -3248,6 +3284,7 @@ static struct mac_policy_ops test_ops =
 
 	.mpo_posixshm_check_create = test_posixshm_check_create,
 	.mpo_posixshm_check_mmap = test_posixshm_check_mmap,
+	.mpo_posixshm_check_mprotect = test_posixshm_check_mprotect,
 	.mpo_posixshm_check_open = test_posixshm_check_open,
 	.mpo_posixshm_check_read = test_posixshm_check_read,
 	.mpo_posixshm_check_setmode = test_posixshm_check_setmode,
@@ -3261,6 +3298,7 @@ static struct mac_policy_ops test_ops =
 	.mpo_posixshm_init_label = test_posixshm_init_label,
 
 	.mpo_proc_check_debug = test_proc_check_debug,
+	.mpo_proc_check_exec_anon = test_proc_check_exec_anon,
 	.mpo_proc_check_sched = test_proc_check_sched,
 	.mpo_proc_check_signal = test_proc_check_signal,
 	.mpo_proc_check_wait = test_proc_check_wait,
@@ -3351,6 +3389,7 @@ static struct mac_policy_ops test_ops =
 	.mpo_vnode_check_listextattr = test_vnode_check_listextattr,
 	.mpo_vnode_check_lookup = test_vnode_check_lookup,
 	.mpo_vnode_check_mmap = test_vnode_check_mmap,
+	.mpo_vnode_check_mprotect = test_vnode_check_mprotect,
 	.mpo_vnode_check_open = test_vnode_check_open,
 	.mpo_vnode_check_poll = test_vnode_check_poll,
 	.mpo_vnode_check_read = test_vnode_check_read,

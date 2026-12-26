@@ -142,10 +142,13 @@ FPFLAG(vnode_check_stat);
 FPFLAG(vnode_check_read);
 FPFLAG(vnode_check_write);
 FPFLAG(vnode_check_mmap);
+FPFLAG_RARE(vnode_check_mprotect);
 FPFLAG_RARE(vnode_check_poll);
 FPFLAG_RARE(vnode_check_rename_from);
 FPFLAG_RARE(vnode_check_access);
 FPFLAG_RARE(vnode_check_readlink);
+FPFLAG_RARE(posixshm_check_mprotect);
+FPFLAG_RARE(proc_check_exec_anon);
 FPFLAG_RARE(pipe_check_stat);
 FPFLAG_RARE(pipe_check_poll);
 FPFLAG_RARE(pipe_check_read);
@@ -441,12 +444,18 @@ struct mac_policy_fastpath_elem mac_policy_fastpath_array[] = {
 		.flag = &mac_vnode_check_write_fp_flag },
 	{ .offset = FPO(vnode_check_mmap),
 		.flag = &mac_vnode_check_mmap_fp_flag },
+	{ .offset = FPO(vnode_check_mprotect),
+		.flag = &mac_vnode_check_mprotect_fp_flag },
 	{ .offset = FPO(vnode_check_poll),
 		.flag = &mac_vnode_check_poll_fp_flag },
 	{ .offset = FPO(vnode_check_rename_from),
 		.flag = &mac_vnode_check_rename_from_fp_flag },
 	{ .offset = FPO(vnode_check_access),
 		.flag = &mac_vnode_check_access_fp_flag },
+	{ .offset = FPO(posixshm_check_mprotect),
+		.flag = &mac_posixshm_check_mprotect_fp_flag },
+	{ .offset = FPO(proc_check_exec_anon),
+		.flag = &mac_proc_check_exec_anon_fp_flag },
 	{ .offset = FPO(pipe_check_stat),
 		.flag = &mac_pipe_check_stat_fp_flag },
 	{ .offset = FPO(pipe_check_poll),

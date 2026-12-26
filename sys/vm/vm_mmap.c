@@ -832,6 +832,11 @@ kern_mprotect(struct thread *td, uintptr_t addr0, size_t size, int prot,
 	flags |= VM_MAP_PROTECT_SET_PROT;
 	if (max_prot != 0)
 		flags |= VM_MAP_PROTECT_SET_MAXPROT;
+	if ((prot & (PROT_WRITE | PROT_EXEC)) != 0 &&
+	    (mac_vnode_check_mprotect_enabled() ||
+	    mac_posixshm_check_mprotect_enabled() ||
+	    mac_proc_check_exec_anon_enabled()))
+		flags |= VM_MAP_PROTECT_MAC;
 	vm_error = vm_map_protect(&td->td_proc->p_vmspace->vm_map,
 	    addr, addr + size, prot, max_prot, flags);
 
@@ -1704,6 +1709,9 @@ vm_mmap_object(vm_map_t map, vm_offset_t *addr, vm_size_t size, vm_prot_t prot,
     vm_prot_t maxprot, int flags, vm_object_t object, vm_ooffset_t foff,
     boolean_t writecounted, struct thread *td)
 {
+#ifdef MAC
+	struct vnode *vp;
+#endif
 	vm_offset_t default_addr, max_addr;
 	int docow, error, findspace, rv;
 	bool curmap, fitit;
@@ -1753,6 +1761,23 @@ vm_mmap_object(vm_map_t map, vm_offset_t *addr, vm_size_t size, vm_prot_t prot,
 		docow = MAP_PREFAULT;
 	else
 		docow = MAP_PREFAULT_PARTIAL;
+
+#ifdef MAC
+	if ((prot & VM_PROT_EXECUTE) != 0 &&
+	    mac_proc_check_exec_anon_enabled() && (object == NULL ||
+	    (object->flags & OBJ_POSIXSHM) == 0)) {
+		vp = NULL;
+		if (object != NULL) {
+			VM_OBJECT_RLOCK(object);
+			vm_pager_getvp(object, &vp, NULL);
+			VM_OBJECT_RUNLOCK(object);
+		}
+		error = vp != NULL ? 0 :
+		    mac_proc_check_exec_anon(td->td_ucred, MAC_EXECMEM_ANON);
+		if (error != 0)
+			return (error);
+	}
+#endif
 
 	if ((flags & (MAP_ANON|MAP_SHARED)) == 0)
 		docow |= MAP_COPY_ON_WRITE;

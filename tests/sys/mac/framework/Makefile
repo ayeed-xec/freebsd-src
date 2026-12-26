@@ -34,13 +34,16 @@ MAN=
 
 ATF_TESTS_C+=	exec_lomac_test
 ATF_TESTS_C+=	exec_transition_test
+ATF_TESTS_C+=	mprotect_test
 ATF_TESTS_C+=	setproc_sugid_test
 ATF_TESTS_C+=	unix_peer_test
 
 PROGS+=		exec_lomac_helper
 
+LIBADD.mprotect_test+=	pthread
+
 # The mac_test(4) counters are global.
-.for t in exec_transition_test unix_peer_test
+.for t in exec_transition_test mprotect_test unix_peer_test
 TEST_METADATA.$t+=	required_kmods="mac_test"
 TEST_METADATA.$t+=	is_exclusive="true"
 .endfor

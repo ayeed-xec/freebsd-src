@@ -379,6 +379,9 @@ typedef int	(*mpo_posixshm_check_create_t)(struct ucred *cred,
 typedef int	(*mpo_posixshm_check_mmap_t)(struct ucred *cred,
 		    struct shmfd *shmfd, struct label *shmlabel, int prot,
 		    int flags);
+typedef int	(*mpo_posixshm_check_mprotect_t)(struct ucred *cred,
+		    struct shmfd *shmfd, struct label *shmlabel, int prot,
+		    int flags, bool changed);
 typedef int	(*mpo_posixshm_check_open_t)(struct ucred *cred,
 		    struct shmfd *shmfd, struct label *shmlabel,
 		    accmode_t accmode);
@@ -412,6 +415,12 @@ typedef int	(*mpo_priv_grant_t)(struct ucred *cred, int priv);
 
 typedef int	(*mpo_proc_check_debug_t)(struct ucred *cred,
 		    struct proc *p);
+/*
+ * Execute access to memory that has no file and no shared memory object
+ * with a label.  The type is MAC_EXECMEM_ANON for each mmap(2), and for
+ * mprotect(2) also MAC_EXECMEM_HEAP or MAC_EXECMEM_STACK (mac_framework.h).
+ */
+typedef int	(*mpo_proc_check_exec_anon_t)(struct ucred *cred, int type);
 typedef int	(*mpo_proc_check_sched_t)(struct ucred *cred,
 		    struct proc *p);
 typedef int	(*mpo_proc_check_signal_t)(struct ucred *cred,
@@ -628,8 +637,14 @@ typedef int	(*mpo_vnode_check_mmap_t)(struct ucred *cred,
 		    int flags);
 typedef void	(*mpo_vnode_check_mmap_downgrade_t)(struct ucred *cred,
 		    struct vnode *vp, struct label *vplabel, int *prot);
+/*
+ * mprotect(2) of a mapping that gains write or execute access.  The flags
+ * are MAP_SHARED or MAP_PRIVATE.  If changed is true, the mapping is private
+ * and can have pages that differ from the file.
+ */
 typedef int	(*mpo_vnode_check_mprotect_t)(struct ucred *cred,
-		    struct vnode *vp, struct label *vplabel, int prot);
+		    struct vnode *vp, struct label *vplabel, int prot,
+		    int flags, bool changed);
 typedef int	(*mpo_vnode_check_open_t)(struct ucred *cred,
 		    struct vnode *vp, struct label *vplabel,
 		    accmode_t accmode);
@@ -885,6 +900,7 @@ struct mac_policy_ops {
 
 	mpo_posixshm_check_create_t		mpo_posixshm_check_create;
 	mpo_posixshm_check_mmap_t		mpo_posixshm_check_mmap;
+	mpo_posixshm_check_mprotect_t		mpo_posixshm_check_mprotect;
 	mpo_posixshm_check_open_t		mpo_posixshm_check_open;
 	mpo_posixshm_check_read_t		mpo_posixshm_check_read;
 	mpo_posixshm_check_setmode_t		mpo_posixshm_check_setmode;
@@ -901,6 +917,7 @@ struct mac_policy_ops {
 	mpo_priv_grant_t			mpo_priv_grant;
 
 	mpo_proc_check_debug_t			mpo_proc_check_debug;
+	mpo_proc_check_exec_anon_t		mpo_proc_check_exec_anon;
 	mpo_proc_check_sched_t			mpo_proc_check_sched;
 	mpo_proc_check_signal_t			mpo_proc_check_signal;
 	mpo_proc_check_wait_t			mpo_proc_check_wait;

@@ -1176,6 +1176,8 @@ append_child(void *arg __unused)
 	if (open(MNT "/f", O_WRONLY | O_APPEND | O_TRUNC) >= 0 ||
 	    errno != EACCES)
 		return (5);
+	if (fcntl(fd, F_SETFL, 0) == 0 || errno != EACCES)
+		return (8);
 	if (fspacectl(fd, SPACECTL_DEALLOC, &sr, 0, NULL) == 0 ||
 	    errno != EACCES)
 		return (6);
@@ -1282,6 +1284,266 @@ ATF_TC_BODY(shm_write, tc)
 	snl_free(&ss);
 }
 ATF_TC_CLEANUP(shm_write, tc)
+{
+
+	(void)shm_unlink(SHM);
+	cleanup_mounts();
+}
+
+/*
+ * New access to a mapping, and the removal of O_APPEND.  The policy denies
+ * write on test_kill_target_t.  It has none of the other permissions, so one
+ * bit of the policy decides them.
+ */
+enum {
+	MP_SHARED_WRITE, MP_SHARED_EXEC, MP_PRIVATE_WRITE, MP_PRIVATE_EXEC,
+	MP_PRIVATE_WX, MP_CHANGED_EXEC, MP_WIRED_EXEC, MP_WIRED_CLEAN_EXEC,
+	MP_UNLINKED_EXEC, MP_SHM_WRITE,
+	MP_SHM_EXEC, MP_SHM_MMAP_WX, MP_ANON_EXEC, MP_ANON_MMAP, MP_ZERO_MMAP,
+	MP_HEAP_EXEC, MP_STACK_EXEC, MP_LESS, MP_APPEND_KEEP, MP_APPEND_CLEAR,
+	MP_NUM
+};
+
+/* The permissions that each step needs; NULL is none. */
+static const char *const mp_perms[MP_NUM] = {
+	[MP_SHARED_WRITE] =	" write ",
+	[MP_SHARED_EXEC] =	" execute ",
+	[MP_PRIVATE_EXEC] =	" execute ",
+	[MP_PRIVATE_WX] =	" execute execmem ",
+	[MP_CHANGED_EXEC] =	" execute execmod ",
+	[MP_WIRED_EXEC] =	" execute execmod ",
+	[MP_WIRED_CLEAN_EXEC] =	" execmem ",
+	[MP_UNLINKED_EXEC] =	" execmem ",
+	[MP_SHM_WRITE] =	" write ",
+	[MP_SHM_EXEC] =		" execute ",
+	[MP_SHM_MMAP_WX] =	" execute execmem ",
+	[MP_ANON_EXEC] =	" execmem ",
+	[MP_ANON_MMAP] =	" execmem ",
+	[MP_ZERO_MMAP] =	" execmem ",
+	[MP_HEAP_EXEC] =	" execmem execheap ",
+	[MP_STACK_EXEC] =	" execmem execstack ",
+	[MP_APPEND_CLEAR] =	" write ",
+};
+
+static const char *const mp_names[] = {
+	" write ", " execute ", " execmod ", " execmem ", " execheap ",
+	" execstack "
+};
+
+#define	RW	(PROT_READ | PROT_WRITE)
+#define	RX	(PROT_READ | PROT_EXEC)
+
+static int mp_fd;
+static size_t mp_len;
+static char *mp_mem;
+
+static int
+mp_map(int prot, int flags, int fd)
+{
+
+	mp_mem = mmap(NULL, mp_len, prot, flags, fd, 0);
+	return (mp_mem == MAP_FAILED ? 1 : 0);
+}
+
+/* The steps before the checked one, in permissive mode. */
+static int
+mp_setup(void *arg)
+{
+	static char bss[256 * 1024];
+	int op;
+
+	op = *(int *)arg;
+	mp_len = getpagesize();
+	if ((mp_fd = open(MNT "/f", O_RDWR | (op == MP_APPEND_KEEP ||
+	    op == MP_APPEND_CLEAR ? O_APPEND : 0))) < 0)
+		return (1);
+	switch (op) {
+	case MP_SHARED_WRITE:
+	case MP_SHARED_EXEC:
+		return (mp_map(PROT_READ, MAP_SHARED, mp_fd));
+	case MP_PRIVATE_WRITE:
+	case MP_PRIVATE_EXEC:
+	case MP_PRIVATE_WX:
+		return (mp_map(PROT_READ, MAP_PRIVATE, mp_fd));
+	case MP_LESS:
+		return (mp_map(RW, MAP_SHARED, mp_fd));
+	case MP_CHANGED_EXEC:
+	case MP_WIRED_EXEC:
+		if (mp_map(RW, MAP_PRIVATE, mp_fd) != 0)
+			return (1);
+		*mp_mem = 1;
+		if (op == MP_CHANGED_EXEC)
+			return (0);
+		/* A wired mapping stops to be copy-on-write here. */
+		return (mprotect(mp_mem, mp_len, PROT_READ) != 0 ||
+		    mlock(mp_mem, mp_len) != 0 ||
+		    mprotect(mp_mem, mp_len, RW) != 0);
+	case MP_WIRED_CLEAN_EXEC:
+		if (mp_map(PROT_READ, MAP_PRIVATE, mp_fd) != 0 ||
+		    mlock(mp_mem, mp_len) != 0 ||
+		    mprotect(mp_mem, mp_len, RW) != 0)
+			return (1);
+		*mp_mem = 1;
+		return (0);
+	case MP_UNLINKED_EXEC:
+		close(mp_fd);
+		if ((mp_fd = open(MNT "/u", O_RDONLY)) < 0 ||
+		    mp_map(PROT_READ, MAP_PRIVATE, mp_fd) != 0)
+			return (1);
+		return (unlink(MNT "/u") != 0 || close(mp_fd) != 0);
+	case MP_SHM_WRITE:
+	case MP_SHM_EXEC:
+	case MP_SHM_MMAP_WX:
+		if ((mp_fd = shm_open(SHM, O_RDWR, 0)) < 0)
+			return (1);
+		if (op == MP_SHM_MMAP_WX)
+			return (0);
+		if (mp_map(PROT_READ, MAP_SHARED, mp_fd) != 0)
+			return (1);
+		/* The mapping is the last user. */
+		return (close(mp_fd) != 0 || shm_unlink(SHM) != 0);
+	case MP_ANON_EXEC:
+		return (mp_map(RW, MAP_ANON, -1));
+	case MP_ZERO_MMAP:
+		return ((mp_fd = open("/dev/zero", O_RDWR)) < 0);
+	case MP_HEAP_EXEC:
+		mp_mem = (char *)roundup2((uintptr_t)bss, mp_len);
+		*mp_mem = 1;
+		return (0);
+	case MP_STACK_EXEC:
+		mp_len *= 16;
+		return (mp_map(RW, MAP_STACK, -1));
+	default:
+		return (0);
+	}
+}
+
+static int
+mp_run(void *arg)
+{
+	int error;
+
+	switch (*(int *)arg) {
+	case MP_SHARED_WRITE:
+	case MP_PRIVATE_WRITE:
+	case MP_SHM_WRITE:
+		error = mprotect(mp_mem, mp_len, RW);
+		break;
+	case MP_PRIVATE_WX:
+		error = mprotect(mp_mem, mp_len, RW | PROT_EXEC);
+		break;
+	case MP_LESS:
+		error = mprotect(mp_mem, mp_len, PROT_READ);
+		break;
+	case MP_SHM_MMAP_WX:
+	case MP_ZERO_MMAP:
+		error = mp_map(RW | PROT_EXEC, MAP_PRIVATE, mp_fd);
+		break;
+	case MP_ANON_MMAP:
+		error = mp_map(RX, MAP_ANON, -1);
+		break;
+	case MP_APPEND_KEEP:
+		error = fcntl(mp_fd, F_SETFL, O_APPEND | O_NONBLOCK);
+		break;
+	case MP_APPEND_CLEAR:
+		error = fcntl(mp_fd, F_SETFL, 0);
+		if ((error == 0) != ((fcntl(mp_fd, F_GETFL) & O_APPEND) == 0))
+			return (99);
+		break;
+	default:
+		error = mprotect(mp_mem, mp_len, RX);
+		break;
+	}
+	return (error == 0 ? 0 : errno);
+}
+
+static void
+mp_objects(void)
+{
+	int fd;
+
+	ATF_REQUIRE_EQ(0, system("truncate -s 64k " MNT "/u"));
+	(void)shm_unlink(SHM);
+	ATF_REQUIRE((fd = shm_open(SHM, O_RDWR | O_CREAT, 0600)) >= 0);
+	ATF_REQUIRE(ftruncate(fd, getpagesize()) == 0);
+	close(fd);
+}
+
+ATF_TC_WITH_CLEANUP(mapping_access);
+ATF_TC_HEAD(mapping_access, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(mapping_access, tc)
+{
+	char *recs[NREC];
+	struct snl_state ss;
+	size_t i;
+	pid_t pid;
+	uint16_t family;
+	int jid, n, op;
+	bool found, needed, write;
+
+	require_module();
+	load_policy(tc);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE_EQ(0, system("truncate -s 64k " MNT "/f"));
+	ATF_REQUIRE_EQ(0, set_label(MNT "/f", CTX("test_kill_target_t")));
+	jid = make_jail("1");
+	ATF_REQUIRE_MSG(jail_setv(JAIL_UPDATE, "name", "sebsd_test",
+	    "allow.mlock", "true", NULL) == jid, "%s", jail_errmsg);
+
+	for (op = 0; op < MP_NUM; op++) {
+		/*
+		 * Permissive mode writes a record of each permission.  The
+		 * load clears the grants of the setup.
+		 */
+		mp_objects();
+		pid = start_child(jid, CTX("test_valid_t"), mp_setup, mp_run,
+		    &op);
+		load_policy(tc);
+		ATF_REQUIRE(avc_join(&ss, &family));
+		ATF_CHECK_INTEQ_MSG(0, finish_child(pid), "permissive op %d",
+		    op);
+		n = avc_read(&ss, family, recs);
+		for (i = 0; i < nitems(mp_names); i++) {
+			needed = mp_perms[op] != NULL &&
+			    strstr(mp_perms[op], mp_names[i]) != NULL;
+			found = rec_count(recs, n, mp_names[i], "denied") > 0;
+			ATF_CHECK_MSG(found == needed, "op %d:%srecord: %d",
+			    op, mp_names[i], found);
+		}
+		snl_free(&ss);
+
+		/* The policy denies all. */
+		mp_objects();
+		ATF_CHECK_INTEQ_MSG(mp_perms[op] != NULL ? EACCES : 0,
+		    in_domain(jid, CTX("test_valid_t"), true, mp_setup, mp_run,
+		    &op), "enforcing op %d", op);
+
+		/* The policy denies only write. */
+		load_changed(tc, 0x4, 0, false);
+		mp_objects();
+		write = mp_perms[op] != NULL &&
+		    strstr(mp_perms[op], " write ") != NULL;
+		ATF_CHECK_INTEQ_MSG(write ? EACCES : 0,
+		    in_domain(jid, CTX("test_valid_t"), true, mp_setup, mp_run,
+		    &op), "enforcing op %d, allowed", op);
+	}
+	jail_remove(jid);
+
+	/* A process outside the jail. */
+	load_policy(tc);
+	set_enforce(1);
+	for (op = 0; op < MP_NUM; op++) {
+		mp_objects();
+		ATF_CHECK_INTEQ_MSG(0, mp_setup(&op), "op %d", op);
+		ATF_CHECK_INTEQ_MSG(0, mp_run(&op), "op %d", op);
+	}
+	set_enforce(0);
+}
+ATF_TC_CLEANUP(mapping_access, tc)
 {
 
 	(void)shm_unlink(SHM);
@@ -2339,8 +2601,6 @@ ATF_TC_CLEANUP(exec_policy_capmode, tc)
  * The file hooks in the AOSP domains.  Each object has the type
  * shell_test_data_file: shell may use it, except link, and untrusted_app
  * may not.  Both may read the attributes of the tmpfs file system.
- * mprotect(2) is not in the list: the VM does not call
- * mac_vnode_check_mprotect().
  */
 #define	TREE	MNT "/t"
 
@@ -2823,6 +3083,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, append);
 	ATF_TP_ADD_TC(tp, permissive_type);
 	ATF_TP_ADD_TC(tp, shm_write);
+	ATF_TP_ADD_TC(tp, mapping_access);
 	ATF_TP_ADD_TC(tp, reload_label);
 	ATF_TP_ADD_TC(tp, host_label);
 	ATF_TP_ADD_TC(tp, file_labels);

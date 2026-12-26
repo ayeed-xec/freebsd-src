@@ -101,7 +101,7 @@ static const char *const kp_process[] = {
 	"transition", "sigchld", "sigkill", "sigstop", "signull", "signal",
 	"ptrace", "setsched", "share", "setexec", "setfscreate", "noatsecure",
 	"siginh", "rlimitinh", "dyntransition", "setcurrent", "execmem",
-	"setsockcreate", NULL
+	"setsockcreate", "execheap", "execstack", NULL
 };
 static const char *const kp_process2[] = {
 	"nnp_transition", "nosuid_transition", NULL
@@ -109,7 +109,7 @@ static const char *const kp_process2[] = {
 #define	KP_FILE_COMMON							\
 	"ioctl", "read", "write", "create", "getattr", "setattr",	\
 	"relabelfrom", "relabelto", "append", "map", "unlink", "link",	\
-	"rename", "execute", "open", "audit_access"
+	"rename", "execute", "open", "audit_access", "execmod"
 static const char *const kp_file[] = {
 	KP_FILE_COMMON, "execute_no_trans", "entrypoint", NULL
 };
