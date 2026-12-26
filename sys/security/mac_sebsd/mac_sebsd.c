@@ -509,12 +509,19 @@ vtype_class(int type)
  * each vnode whose label the policy before did not accept.  mac(3) reads
  * a vnode label with no check hook, so the check-time labeling alone could
  * show such a vnode as unlabeled.
+ *
+ * A vnode of a loopback mount can share its lock with the vnode that the
+ * mount covers, which an unmount holds while it waits for the busy count.
+ * The walk therefore does not lock it.  With multilabel its label is the
+ * label of the lower vnode.
  */
 void
 sebsd_label_vnodes(void)
 {
 	struct mount *mp, *nmp;
 	struct vnode *vp, *mvp;
+	intptr_t v;
+	bool loopback;
 
 	mtx_lock(&mountlist_mtx);
 	for (mp = TAILQ_FIRST(&mountlist); mp != NULL; mp = nmp) {
@@ -522,11 +529,18 @@ sebsd_label_vnodes(void)
 			nmp = TAILQ_NEXT(mp, mnt_list);
 			continue;
 		}
-		(void)mount_value(mp);
+		v = mount_value(mp);
+		loopback = (mp->mnt_vfc->vfc_flags & VFCF_LOOPBACK) != 0;
 		MNT_VNODE_FOREACH_ALL(vp, mp, mvp) {
 			if (vp->v_type == VNON || vp->v_label == NULL ||
 			    (SID(vp->v_label) != 0 &&
 			    SID(vp->v_label) != SEBSD_SID_UNLABELED)) {
+				VI_UNLOCK(vp);
+				continue;
+			}
+			if (loopback) {
+				if ((mp->mnt_flag & MNT_MULTILABEL) == 0)
+					SID_SET(vp->v_label, VAL_SID(v));
 				VI_UNLOCK(vp);
 				continue;
 			}
@@ -1148,7 +1162,7 @@ sebsd_vnode_create_extattr(struct ucred *cred, struct mount *mp,
 	if (!sebsd_loaded())
 		return (0);
 	if (!subject(cred)) {
-		SID_SET(vplabel, SEBSD_SID_FILE);
+		SID_SET(vplabel, vnode_label(vp));
 		return (0);
 	}
 	if ((error = new_file_sid(cred, dvp, dvplabel, vp->v_type, cnp,
@@ -1279,8 +1293,9 @@ sebsd_vnode_check_open(struct ucred *cred, struct vnode *vp,
 }
 
 /*
- * truncate(2) and other writes with no open file.  The open check covers
- * the writes through a descriptor.
+ * truncate(2), ftruncate(2) and other writes with no open file.  The open
+ * check covers the writes through a descriptor.  No hook sees a process
+ * clear O_APPEND, so the append permission also lets it overwrite the file.
  */
 static int
 sebsd_vnode_check_write(struct ucred *active_cred, struct ucred *file_cred,
@@ -1961,10 +1976,11 @@ sebsd_posixshm_check_open(struct ucred *cred, struct shmfd *shmfd,
 {
 	uint32_t perms;
 
+	/* shm_open(2) passes the open flags, not an access mode. */
 	perms = FP(OPEN);
-	if ((accmode & VREAD) != 0)
+	if ((accmode & FREAD) != 0)
 		perms |= FP(READ);
-	if ((accmode & VWRITE) != 0)
+	if ((accmode & FWRITE) != 0)
 		perms |= FP(WRITE);
 	return (shmcheck(cred, shmlabel, perms));
 }

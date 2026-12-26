@@ -132,6 +132,15 @@ which the
 and
 .Dq genfscon
 rules of the policy give.
+A mount keeps the label that the first loaded policy gives it.
+.Pp
+A process with the append permission on a file, but not the write permission,
+cannot truncate the file.
+It can remove
+.Dv O_APPEND
+from its descriptor with
+.Xr fcntl 2 ,
+which the module does not check, and then overwrite the file.
 .Pp
 The module keeps each context that labels an object for the life of the
 system.

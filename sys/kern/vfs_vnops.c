@@ -1932,7 +1932,8 @@ retry:
 		goto out;
 	}
 #ifdef MAC
-	error = mac_vnode_check_write(active_cred, fp->f_cred, vp);
+	/* An open for append does not cover a truncation. */
+	error = mac_vnode_check_write(active_cred, NOCRED, vp);
 	if (error)
 		goto out;
 #endif

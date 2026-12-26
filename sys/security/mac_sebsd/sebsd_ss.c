@@ -518,11 +518,12 @@ sebsd_compute_av(const struct sebsd_policy *pol, const struct sebsd_context *s,
 	const struct sebsd_kmap *km;
 	uint32_t i, trans;
 
+	if (cls != 0)
+		te_allowed(pol, s->type, t->type, cls, avd, 0);
 	if (sebsd_eb_test(&pol->permissive, s->type))
 		avd->flags |= SEBSD_AVD_PERMISSIVE;
 	if (cls == 0)
 		return;
-	te_allowed(pol, s->type, t->type, cls, avd, 0);
 	c = &pol->cls[cls - 1];
 	for (i = 0; i < c->nconstraint; i++)
 		if ((avd->allowed & c->constraint[i].av) != 0 &&

@@ -130,6 +130,42 @@ load_policy(const atf_tc_t *tc)
 	free(buf);
 }
 
+/*
+ * Load the policy with other bits in its config word and with a map of
+ * permissive types.  The words follow the magic, the signature and the
+ * version; the two empty bit maps are the capabilities and the permissive
+ * types.
+ */
+static void
+load_changed(const atf_tc_t *tc, uint32_t config, uint64_t permissive)
+{
+	char path[PATH_MAX];
+	uint32_t *w;
+	size_t len, off;
+	char *buf, *new;
+
+	snprintf(path, sizeof(path), "%s/%s",
+	    atf_tc_get_config_var(tc, "srcdir"), POLICY);
+	buf = read_file(path, &len);
+	w = (uint32_t *)(void *)buf;
+	w[5] |= config;
+	ATF_REQUIRE(w[8] == 64 && w[10] == 0 && w[11] == 64 && w[13] == 0);
+	if (permissive != 0) {
+		w[12] = 64;
+		w[13] = 1;
+		off = 14 * sizeof(*w);
+		ATF_REQUIRE((new = calloc(1, len + 12)) != NULL);
+		memcpy(new, buf, off);
+		memcpy(new + off + 4, &permissive, sizeof(permissive));
+		memcpy(new + off + 12, buf + off, len - off);
+		free(buf);
+		buf = new;
+		len += 12;
+	}
+	ATF_REQUIRE_EQ(0, load(buf, len));
+	free(buf);
+}
+
 static void
 set_enforce(int v)
 {
@@ -1113,6 +1149,133 @@ ATF_TC_CLEANUP(truncate, tc)
 	cleanup_mounts();
 }
 
+/* The append permission does not let a subject make the file shorter. */
+static int
+append_child(void *arg __unused)
+{
+	struct stat sb;
+	int fd;
+
+	if (open(MNT "/f", O_WRONLY) >= 0 || errno != EACCES)
+		return (1);
+	if ((fd = open(MNT "/f", O_WRONLY | O_APPEND)) < 0)
+		return (2);
+	if (write(fd, "y", 1) != 1)
+		return (3);
+	if (ftruncate(fd, 0) == 0 || errno != EACCES)
+		return (4);
+	if (open(MNT "/f", O_WRONLY | O_APPEND | O_TRUNC) >= 0 ||
+	    errno != EACCES)
+		return (5);
+	if (fstat(fd, &sb) != 0 || sb.st_size != 3)
+		return (6);
+	return (0);
+}
+
+ATF_TC_WITH_CLEANUP(append);
+ATF_TC_HEAD(append, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(append, tc)
+{
+	int jid;
+
+	require_module();
+	/* The policy lacks append; this bit allows what the policy lacks. */
+	load_changed(tc, 0x4, 0);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE_EQ(0, system("echo x > " MNT "/f"));
+	ATF_REQUIRE_EQ(0, set_label(MNT "/f", CTX("test_kill_target_t")));
+	jid = make_jail("1");
+	ATF_CHECK_INTEQ(0, in_jail(jid, true, append_child, NULL));
+	jail_remove(jid);
+}
+ATF_TC_CLEANUP(append, tc)
+{
+
+	cleanup_mounts();
+}
+
+/* Enforcing mode does not refuse a subject in a permissive type. */
+static int
+permissive_child(void *arg __unused)
+{
+
+	return (truncate(MNT "/f", 0) == 0 ? 0 : 1);
+}
+
+ATF_TC_WITH_CLEANUP(permissive_type);
+ATF_TC_HEAD(permissive_type, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(permissive_type, tc)
+{
+	int jid;
+
+	require_module();
+	load_policy(tc);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE_EQ(0, system("echo x > " MNT "/f"));
+	ATF_REQUIRE_EQ(0, set_label(MNT "/f", CTX("test_kill_target_t")));
+	jid = make_jail("1");
+	ATF_CHECK_INTEQ(1, in_jail(jid, true, permissive_child, NULL));
+	/* Each of the 46 types of the policy; bit 0 is not a type. */
+	load_changed(tc, 0, ((1ULL << 46) - 1) << 1);
+	ATF_CHECK_INTEQ(0, in_jail(jid, true, permissive_child, NULL));
+	jail_remove(jid);
+}
+ATF_TC_CLEANUP(permissive_type, tc)
+{
+
+	cleanup_mounts();
+}
+
+#define	SHM	"/sebsd_test_shm"
+
+/* shm_open(2) for writing needs write, not only open. */
+static int
+shm_child(void *arg __unused)
+{
+
+	return (shm_open(SHM, O_RDWR, 0) >= 0 ? 0 : 1);
+}
+
+ATF_TC_WITH_CLEANUP(shm_write);
+ATF_TC_HEAD(shm_write, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(shm_write, tc)
+{
+	char *recs[NREC];
+	struct snl_state ss;
+	uint16_t family;
+	int jid, n;
+
+	require_module();
+	load_policy(tc);
+	ATF_REQUIRE(shm_open(SHM, O_RDWR | O_CREAT, 0600) >= 0);
+	jid = make_jail("1");
+	ATF_REQUIRE(avc_join(&ss, &family));
+	ATF_CHECK_INTEQ(0, in_domain(jid, CTX("test_valid_t"), false, NULL,
+	    shm_child, NULL));
+	jail_remove(jid);
+	n = avc_read(&ss, family, recs);
+	ATF_CHECK_INTEQ(1, rec_count(recs, n, " write ", "tclass=file"));
+	snl_free(&ss);
+}
+ATF_TC_CLEANUP(shm_write, tc)
+{
+
+	(void)shm_unlink(SHM);
+	cleanup_mounts();
+}
+
 /*
  * A file whose label the policy does not accept is unlabeled until a policy
  * that accepts it loads.
@@ -1193,7 +1356,7 @@ ATF_TC_HEAD(file_labels, tc)
 }
 ATF_TC_BODY(file_labels, tc)
 {
-	char buf[SEBSD_CONTEXT_MAX];
+	char buf[SEBSD_CONTEXT_MAX + 8];
 	ssize_t n;
 	int jid;
 
@@ -1201,6 +1364,13 @@ ATF_TC_BODY(file_labels, tc)
 	load_policy(tc);
 	mount_tmpfs("multilabel");
 	jid = make_jail("1");
+
+	/* The label of a file from the host does not change with its vnode. */
+	ATF_REQUIRE_EQ(0, system("echo x > " MNT "/h"));
+	strlcpy(buf, label_of(MNT "/h", -1), sizeof(buf));
+	ATF_REQUIRE(sysctlbyname("debug.try_reclaim_vnode", NULL, NULL,
+	    MNT "/h", sizeof(MNT "/h")) == 0);
+	ATF_CHECK_STREQ(buf, label_of(MNT "/h", -1));
 
 	/* A subject's new file takes the create rule; root has no attribute. */
 	ATF_REQUIRE_INTEQ(0, in_jail(jid, false, create_child, NULL));
@@ -2620,6 +2790,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, signal);
 	ATF_TP_ADD_TC(tp, mount_list);
 	ATF_TP_ADD_TC(tp, truncate);
+	ATF_TP_ADD_TC(tp, append);
+	ATF_TP_ADD_TC(tp, permissive_type);
+	ATF_TP_ADD_TC(tp, shm_write);
 	ATF_TP_ADD_TC(tp, reload_label);
 	ATF_TP_ADD_TC(tp, file_labels);
 	ATF_TP_ADD_TC(tp, exec_same_domain);
