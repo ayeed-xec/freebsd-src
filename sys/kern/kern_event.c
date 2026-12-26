@@ -3633,28 +3633,46 @@ kqueue_epoll_neighbors(struct kqueue *kq, bool up, struct kqueue ***kqsp)
  * Return the length of the longest chain of kqueues from kq, up or down,
  * that counts kq.  The walk stops past EPOLL_MAX_NESTS, so a loop of plain
  * kqueues cannot keep it going.  A walk down sets *foundp when it reaches
- * target.
+ * target.  A second visit of a kqueue at the same level or a lower one finds
+ * nothing new, so each kqueue is walked at most once for each level.
  */
 static int
 kqueue_epoll_depth(struct kqueue *kq, struct kqueue *target, bool up,
     int level, bool *foundp)
 {
 	struct kqueue **kqs;
-	int depth, i, n;
+	int depth, i, n, sub;
 
 	if (kq == target) {
 		*foundp = true;
 		return (level);
 	}
-	if (level > EPOLL_MAX_NESTS)
+	if (level > EPOLL_MAX_NESTS || kq->kq_epoll_level >= level)
 		return (level);
+	kq->kq_epoll_level = level;
 	n = kqueue_epoll_neighbors(kq, up, &kqs);
 	depth = level;
-	for (i = 0; i < n && !*foundp; i++)
-		depth = MAX(depth, kqueue_epoll_depth(kqs[i], target, up,
-		    level + 1, foundp));
+	for (i = 0; i < n && !*foundp; i++) {
+		/* MAX() evaluates its arguments twice. */
+		sub = kqueue_epoll_depth(kqs[i], target, up, level + 1, foundp);
+		depth = MAX(depth, sub);
+	}
 	free(kqs, M_TEMP);
 	return (depth);
+}
+
+/*
+ * Forget the visits of the last walk.  All kqueues that a walk can reach are
+ * on the list of the descriptor table.
+ */
+static void
+kqueue_epoll_unmark(struct filedesc *fdp)
+{
+	struct kqueue *kq;
+
+	FILEDESC_XLOCK_ASSERT(fdp);
+	TAILQ_FOREACH(kq, &fdp->fd_kqlist, kq_list)
+		kq->kq_epoll_level = 0;
 }
 
 /*
@@ -3675,7 +3693,9 @@ kqueue_epoll_check_nest(struct kqueue *kq, struct file *fp,
 	fdp = td->td_proc->p_fd;
 	found = false;
 	FILEDESC_XLOCK(fdp);
+	kqueue_epoll_unmark(fdp);
 	up = kqueue_epoll_depth(kq, NULL, true, 1, &found);
+	kqueue_epoll_unmark(fdp);
 	down = kqueue_epoll_depth(fp->f_data, kq, false, 1, &found);
 	FILEDESC_XUNLOCK(fdp);
 	if (found || up + down > EPOLL_MAX_NESTS)
@@ -3767,6 +3787,8 @@ kqueue_epoll_scan(struct kqueue *kq, int maxevents,
 	count = maxevents;
 	nev = 0;
 	error = 0;
+	/* The structure can have padding, and it is copied out as a whole. */
+	memset(eva, 0, sizeof(eva));
 
 	rsbt = 0;
 	if (tsp != NULL) {
