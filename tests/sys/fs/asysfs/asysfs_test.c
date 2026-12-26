@@ -377,7 +377,7 @@ ATF_TC_BODY(class_net_address, tc)
 		if (ifa->ifa_addr == NULL ||
 		    ifa->ifa_addr->sa_family != AF_LINK)
 			continue;
-		sdl = (struct sockaddr_dl *)ifa->ifa_addr;
+		sdl = (struct sockaddr_dl *)(void *)ifa->ifa_addr;
 		/* Linux gives the loopback interface six zero bytes. */
 		if (sdl->sdl_alen == 0 && sdl->sdl_type == IFT_LOOP)
 			strlcpy(want, "00:00:00:00:00:00", sizeof(want));
