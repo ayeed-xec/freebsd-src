@@ -159,7 +159,8 @@ struct xunpcb {
 	kvaddr_t	xu_firstref;		/* (s) */
 	kvaddr_t	xu_nextref;		/* (s) */
 	unp_gen_t	unp_gencnt;		/* (s) */
-	int64_t		xu_spare64[8];
+	ino_t		xu_ino;			/* fake inode number */
+	int64_t		xu_spare64[7];
 	int32_t		xu_spare32[8];
 	union {
 		struct	sockaddr_un xu_addr;	/* our bound address */
