@@ -37,7 +37,7 @@ ATF_TESTS_C+=	sebsd_test
 
 # A static program, so that a domain with no access to the libraries runs it.
 PROGS+=		sebsd_exec_helper
-LDFLAGS.sebsd_exec_helper+=	-static
+NO_SHARED.sebsd_exec_helper=
 
 # The compiled hooks test policy of Fuchsia Starnix; see LICENSE.
 ${PACKAGE}FILES+=	hooks_tests_policy
