@@ -94,6 +94,7 @@ static uint32_t rfkill_next_idx;
 /* The soft state of the last CHANGE_ALL of each type, for new switches. */
 static bool rfkill_type_soft[RFKILL_TYPE_MAX + 1];
 static struct cdev *rfkill_dev;
+static bool rfkill_gone;	/* the device goes away */
 
 static void
 rfkill_fill(const struct rfkill *rf, int op, struct rfkill_event *ev)
@@ -222,6 +223,7 @@ rfkill_dtor(void *arg)
 	LIST_REMOVE(rff, rff_link);
 	mtx_unlock(&rfkill_mtx);
 	seldrain(&rff->rff_sel);
+	knlist_clear(&rff->rff_sel.si_note, 0);
 	knlist_destroy(&rff->rff_sel.si_note);
 	free(rff, M_RFKILL);
 }
@@ -269,6 +271,10 @@ rfkill_read(struct cdev *dev, struct uio *uio, int ioflag)
 		return (EINVAL);
 	mtx_lock(&rfkill_mtx);
 	while (rff->rff_count == 0) {
+		if (rfkill_gone) {
+			mtx_unlock(&rfkill_mtx);
+			return (ENXIO);
+		}
 		if ((ioflag & O_NONBLOCK) != 0) {
 			mtx_unlock(&rfkill_mtx);
 			return (EAGAIN);
@@ -417,6 +423,19 @@ rfkill_kqfilter(struct cdev *dev, struct knote *kn)
 	return (0);
 }
 
+/* Wake the readers so that destroy_dev() does not wait for an event. */
+static void
+rfkill_purge(struct cdev *dev)
+{
+	struct rfkill_file *rff;
+
+	mtx_lock(&rfkill_mtx);
+	rfkill_gone = true;
+	LIST_FOREACH(rff, &rfkill_files, rff_link)
+		wakeup(rff);
+	mtx_unlock(&rfkill_mtx);
+}
+
 static struct cdevsw rfkill_cdevsw = {
 	.d_version = D_VERSION,
 	.d_name = "rfkill",
@@ -426,6 +445,7 @@ static struct cdevsw rfkill_cdevsw = {
 	.d_ioctl = rfkill_ioctl,
 	.d_poll = rfkill_poll,
 	.d_kqfilter = rfkill_kqfilter,
+	.d_purge = rfkill_purge,
 };
 
 static int

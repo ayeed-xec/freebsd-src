@@ -6754,6 +6754,7 @@ linuxkpi_ieee80211_iffree(struct ieee80211_hw *hw)
 	int ac;
 
 	lhw = HW_TO_LHW(hw);
+	taskqueue_drain(taskqueue_thread, &lhw->rfkill_task);
 	free(lhw->ic, M_LKPI80211);
 	lhw->ic = NULL;
 
@@ -6763,8 +6764,6 @@ linuxkpi_ieee80211_iffree(struct ieee80211_hw *hw)
 	LKPI_80211_LHW_RXQ_LOCK(lhw);
 	lhw->rxq_stopped = true;
 	LKPI_80211_LHW_RXQ_UNLOCK(lhw);
-
-	taskqueue_drain(taskqueue_thread, &lhw->rfkill_task);
 
 	/* Drain taskq, won't be restarted due to rxq_stopped being set. */
 	while (taskqueue_cancel(taskqueue_thread, &lhw->rxq_task, NULL) != 0)
@@ -6875,13 +6874,14 @@ linuxkpi_set_ieee80211_dev(struct ieee80211_hw *hw)
 /*
  * The hard radio switch of a driver goes to rfkill(4) through a task: a
  * driver can report it from an interrupt, and rfkill_set_hw_state() sleeps.
+ * The attach runs the task for a state that the driver reported before.
  */
 static void
 lkpi_80211_rfkill_task(void *arg, int pending __unused)
 {
 	struct lkpi_hw *lhw = arg;
 
-	if (lhw->ic != NULL && lhw->ic->ic_rfkill != NULL)
+	if (atomic_load_bool(&lhw->rfkill_attached))
 		rfkill_set_hw_state(lhw->ic->ic_rfkill,
 		    atomic_load_bool(&lhw->rfkill_hard));
 }
@@ -6893,7 +6893,8 @@ linuxkpi_wiphy_rfkill_set_hw_state(struct wiphy *wiphy, bool blocked)
 
 	lhw = wiphy_priv(wiphy);
 	atomic_store_bool(&lhw->rfkill_hard, blocked);
-	taskqueue_enqueue(taskqueue_thread, &lhw->rfkill_task);
+	if (atomic_load_bool(&lhw->rfkill_attached))
+		taskqueue_enqueue(taskqueue_thread, &lhw->rfkill_task);
 }
 
 struct ieee80211_hw *
@@ -7213,6 +7214,9 @@ linuxkpi_ieee80211_ifattach(struct ieee80211_hw *hw)
 		ieee80211_announce(ic);
 	}
 
+	atomic_store_bool(&lhw->rfkill_attached, true);
+	taskqueue_enqueue(taskqueue_thread, &lhw->rfkill_task);
+
 	return (0);
 err:
 	IMPROVE("TODO FIXME CLEANUP");
@@ -7227,6 +7231,8 @@ linuxkpi_ieee80211_ifdetach(struct ieee80211_hw *hw)
 
 	lhw = HW_TO_LHW(hw);
 	ic = lhw->ic;
+	atomic_store_bool(&lhw->rfkill_attached, false);
+	taskqueue_drain(taskqueue_thread, &lhw->rfkill_task);
 	ieee80211_ifdetach(ic);
 }
 

@@ -105,6 +105,10 @@ or of each switch for
 and keeps the state for the switches of that type that are registered
 later.
 A write needs the privilege to manage 802.11 interfaces.
+The root user of a jail with
+.Xr vnet 9
+has it, and the switches are those of the whole system: show the device in
+a jail only if the jail can block the radios of the host.
 .Pp
 The
 .Dv RFKILLIOCGNAME
@@ -134,6 +138,8 @@ an index without a switch, also for
 .Dv RFKILLIOCGNAME .
 .It Bq Er EPERM
 A write without the privilege.
+.It Bq Er ENXIO
+The driver is unloaded.
 .It Bq Er EAGAIN
 A read with
 .Dv O_NONBLOCK

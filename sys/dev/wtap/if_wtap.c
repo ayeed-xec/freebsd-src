@@ -32,11 +32,11 @@
  * THE POSSIBILITY OF SUCH DAMAGES.
  */
 #include "if_wtapvar.h"
+#include <sys/rfkill.h>
 #include <sys/uio.h>    /* uio struct */
 #include <net/if_var.h>
 
 #include "if_medium.h"
-#include <sys/rfkill.h>
 #include "wtap_hal/hal.h"
 
 /*

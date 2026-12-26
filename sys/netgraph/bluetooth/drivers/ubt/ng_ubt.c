@@ -822,9 +822,12 @@ ubt_rfkill_set_block(void *arg, bool blocked)
 
 	UBT_NG_LOCK(sc);
 	sc->sc_blocked = blocked;
-	if (blocked)
+	if (blocked) {
 		ubt_task_schedule(sc, UBT_FLAG_T_STOP_ALL);
-	else if (sc->sc_hook != NULL)
+		NG_BT_MBUFQ_DRAIN(&sc->sc_cmdq);
+		NG_BT_MBUFQ_DRAIN(&sc->sc_aclq);
+		NG_BT_MBUFQ_DRAIN(&sc->sc_scoq);
+	} else if (sc->sc_hook != NULL)
 		ubt_task_schedule(sc, UBT_FLAG_T_START_ALL);
 	UBT_NG_UNLOCK(sc);
 }
@@ -1956,10 +1959,6 @@ ng_ubt_rcvdata(hook_p hook, item_p item)
 		error = EINVAL;
 		goto done;
 	}
-	if (sc->sc_blocked) {
-		error = ENETDOWN;
-		goto done;
-	}
 
 	/* Deatch mbuf and get HCI frame type */
 	NGI_GET_M(item, m);
@@ -2013,7 +2012,11 @@ ng_ubt_rcvdata(hook_p hook, item_p item)
 	}
 
 	UBT_NG_LOCK(sc);
-	if (NG_BT_MBUFQ_FULL(q)) {
+	if (sc->sc_blocked) {
+		UBT_NG_UNLOCK(sc);
+		NG_FREE_M(m);
+		error = ENETDOWN;
+	} else if (NG_BT_MBUFQ_FULL(q)) {
 		NG_BT_MBUFQ_DROP(q);
 		UBT_NG_UNLOCK(sc);
 		

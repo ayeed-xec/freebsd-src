@@ -390,6 +390,7 @@ void
 ieee80211_ifdetach(struct ieee80211com *ic)
 {
 	struct ieee80211vap *vap;
+	struct rfkill *rf;
 
 	/*
 	 * We use this as an indicator that ifattach never had a chance to be
@@ -400,8 +401,11 @@ ieee80211_ifdetach(struct ieee80211com *ic)
 	if (ic->ic_tq == NULL)
 		return;
 
-	rfkill_unregister(ic->ic_rfkill);
+	IEEE80211_LOCK(ic);
+	rf = ic->ic_rfkill;
 	ic->ic_rfkill = NULL;
+	IEEE80211_UNLOCK(ic);
+	rfkill_unregister(rf);
 
 	mtx_lock(&ic_list_mtx);
 	LIST_REMOVE(ic, ic_next);

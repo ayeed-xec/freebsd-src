@@ -215,6 +215,14 @@ ATF_TC_BODY(soft_block, tc)
 	read_event(fd, RFKILL_OP_CHANGE, &ev);
 	ATF_CHECK_EQ(ev.soft, 0);
 	ATF_CHECK(vap_running());
+
+	/* A vap that goes down while it is blocked stays down. */
+	write_event(fd, ev.idx, RFKILL_TYPE_WLAN, RFKILL_OP_CHANGE, 1);
+	read_event(fd, RFKILL_OP_CHANGE, &ev);
+	ATF_REQUIRE(system("ifconfig " VAP_NAME " down") == 0);
+	write_event(fd, ev.idx, RFKILL_TYPE_WLAN, RFKILL_OP_CHANGE, 0);
+	read_event(fd, RFKILL_OP_CHANGE, &ev);
+	ATF_CHECK(!vap_running());
 }
 ATF_TC_CLEANUP(soft_block, tc)
 {

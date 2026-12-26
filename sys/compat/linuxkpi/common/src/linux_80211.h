@@ -269,6 +269,7 @@ struct lkpi_hw {	/* name it mac80211_sc? */
 	struct task		rxq_task;
 	struct task		rfkill_task;	/* rfkill(4) hard state */
 	bool			rfkill_hard;
+	bool			rfkill_attached;
 	struct mbufq		rxq;
 	struct mtx		rxq_mtx;
 
