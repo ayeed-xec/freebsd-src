@@ -241,6 +241,7 @@ SUBDIR=	\
 	${_mac_pimd} \
 	${_mac_portacl} \
 	${_mac_priority} \
+	${_mac_privsets} \
 	${_mac_seeotheruids} \
 	${_mac_stub} \
 	${_mac_test} \
@@ -350,6 +351,7 @@ SUBDIR=	\
 	${_rdrand_rng} \
 	${_rdseed_rng} \
 	re \
+	rfkill \
 	rl \
 	${_rockchip} \
 	rtsx \
@@ -619,6 +621,7 @@ _mac_partition=	mac_partition
 _mac_pimd=	mac_pimd
 _mac_portacl=	mac_portacl
 _mac_priority=	mac_priority
+_mac_privsets=	mac_privsets
 _mac_seeotheruids= mac_seeotheruids
 _mac_stub=	mac_stub
 _mac_test=	mac_test

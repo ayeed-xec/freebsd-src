@@ -3641,6 +3641,9 @@ ieee80211_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 			if (ic->ic_nrunning == 1)
 				wait = 1;
 			ieee80211_stop_locked(vap);
+		} else {
+			/* An unblock of the radio does not start it. */
+			vap->iv_flags_ext &= ~IEEE80211_FEXT_RESUME;
 		}
 		IEEE80211_UNLOCK(ic);
 		/* Wait for parent ioctl handler if it was queued */
