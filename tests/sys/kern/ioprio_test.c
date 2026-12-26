@@ -378,6 +378,7 @@ ATF_TC_BODY(bio_tag, tc)
 ATF_TC(idle_wait);
 ATF_TC_HEAD(idle_wait, tc)
 {
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.config", "disks");
 	atf_tc_set_md_var(tc, "timeout", "60");
