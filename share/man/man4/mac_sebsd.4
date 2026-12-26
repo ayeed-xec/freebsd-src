@@ -141,10 +141,12 @@ It can remove
 from its descriptor with
 .Xr fcntl 2 ,
 which the module does not check, and then overwrite the file.
-A process that has a shared memory object open for writing can also add
-write access to a read-only mapping of it with
-.Xr mprotect 2 ,
-which the module does not check.
+.Pp
+The module does not check
+.Xr mprotect 2 .
+A process that maps a file or a shared memory object can later add write
+access, if its descriptor was open for writing, or execute access to the
+mapping.
 .Pp
 The module keeps each context that labels an object for the life of the
 system.
