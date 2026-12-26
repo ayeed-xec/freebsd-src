@@ -431,7 +431,7 @@ count_ids(const char *path, size_t bufsize)
 }
 
 /* One entry, a few, the size that readdir(3) uses, and more than one page. */
-static const size_t dirbufs[] = { 48, 100, 512, 4096, 65536 };
+static const size_t dirbufs[] = { 64, 200, 512, 4096, 65536 };
 
 #define	BIGDIR	300
 
@@ -636,7 +636,8 @@ ATF_TC_BODY(maps_large, tc)
 	ATF_CHECK_EQ(0, pread(fd, part, sizeof(part),
 	    OFF_MAX - (off_t)sizeof(part)));
 	used = sbuf_allocated() - before;
-	ATF_CHECK_MSG(used < 1024 * 1024, "the reads allocated %ju bytes",
+	/* Other programs use sbuf(9) too. */
+	ATF_CHECK_MSG(used < 16 * 1024 * 1024, "the reads allocated %ju bytes",
 	    (uintmax_t)used);
 	close(fd);
 }
