@@ -207,6 +207,10 @@ vm_mmap_md_prot(vm_map_t map __unused, vm_offset_t start __unused,
 		return (0);
 	error = 0;
 	vm_map_lock_read(map);
+	if (!vm_map_check_boundary(map, start, end)) {
+		vm_map_unlock_read(map);
+		return (EINVAL);
+	}
 	if (!vm_map_lookup_entry(map, start, &entry))
 		entry = vm_map_entry_succ(entry);
 	for (; entry->start < end; entry = vm_map_entry_succ(entry)) {
