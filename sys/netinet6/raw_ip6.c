@@ -910,9 +910,14 @@ static int
 icmp6_dgram_bind(struct socket *so, struct sockaddr *nam, struct thread *td)
 {
 	struct sockaddr_in6 *addr = (struct sockaddr_in6 *)nam;
+	struct sockaddr_in6 sin6;
 	int error;
 
-	error = rip6_bind(so, nam, td);
+	if (nam->sa_len != sizeof(sin6))
+		return (EINVAL);
+	sin6 = *addr;
+	sin6.sin6_port = 0;
+	error = rip6_bind(so, (struct sockaddr *)&sin6, td);
 	if (error == 0)
 		error = icmp_dgram_setid(sotoinpcb(so), addr->sin6_port);
 	return (error);
