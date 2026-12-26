@@ -158,7 +158,8 @@ gjournal_check(const char *filesys)
 			idesc.id_number = ino;
 			(void)ckinode(dp, &idesc);
 			for (i = 0; i < UFS_NXADDR; i++) {
-				if (dp->dp2.di_extb[i] == 0)
+				if (fs->fs_magic != FS_UFS2_MAGIC ||
+				    dp->dp2.di_extb[i] == 0)
 					continue;
 				idesc.id_blkno = dp->dp2.di_extb[i];
 				idesc.id_numfrags = numfrags(fs,
@@ -180,7 +181,7 @@ gjournal_check(const char *filesys)
 			cgp->cg_unrefs--;
 			fs->fs_unrefs--;
 			/* Zero-fill the inode. */
-			dp->dp2 = zino.dp2;
+			clearinode(dp);
 			/* Write the inode back. */
 			inodirty(&ip);
 			irelse(&ip);
