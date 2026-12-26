@@ -1280,7 +1280,7 @@ do_unlock_umtx32(struct thread *td, uint32_t *m, uint32_t id)
  */
 static int
 do_wait(struct thread *td, void *addr, u_long id,
-    struct _umtx_time *timeout, int compat32, int is_private)
+    struct _umtx_time *timeout, int compat32, int is_private, int futex)
 {
 	struct umtx_abs_timeout timo;
 	struct umtx_q *uq;
@@ -1315,6 +1315,8 @@ do_wait(struct thread *td, void *addr, u_long id,
 		if (tmp == id)
 			error = umtxq_sleep(uq, "uwait", timeout == NULL ?
 			    NULL : &timo);
+		else if (futex)
+			error = EWOULDBLOCK;
 		if ((uq->uq_flags & UQF_UMTXQ) == 0)
 			error = 0;
 		else
@@ -1324,9 +1326,17 @@ do_wait(struct thread *td, void *addr, u_long id,
 	}
 	umtxq_unlock(&uq->uq_key);
 	umtx_key_release(&uq->uq_key);
-	if (error == ERESTART)
+	/* A futex wait without a timeout can restart. */
+	if (error == ERESTART && (!futex || timeout != NULL))
 		error = EINTR;
 	return (error);
+}
+
+int
+kern_umtx_futex_wait(struct thread *td, void *uaddr, uint32_t val,
+    struct _umtx_time *timeout, int is_private)
+{
+	return (do_wait(td, uaddr, val, timeout, 1, is_private, 1));
 }
 
 /*
@@ -1343,6 +1353,28 @@ kern_umtx_wake(struct thread *td, void *uaddr, int n_wake, int is_private)
 		return (ret);
 	umtxq_lock(&key);
 	umtxq_signal(&key, n_wake);
+	umtxq_unlock(&key);
+	umtx_key_release(&key);
+	return (0);
+}
+
+int
+kern_umtx_futex_wake(struct thread *td, void *uaddr, int n_wake, int is_private)
+{
+	struct umtx_key key;
+	int ret;
+
+	if (n_wake < 0)
+		return (EINVAL);
+	if (n_wake == 0) {
+		td->td_retval[0] = 0;
+		return (0);
+	}
+	if ((ret = umtx_key_get(uaddr, TYPE_SIMPLE_WAIT,
+	    is_private ? THREAD_SHARE : AUTO_SHARE, &key)) != 0)
+		return (ret);
+	umtxq_lock(&key);
+	td->td_retval[0] = umtxq_signal(&key, n_wake);
 	umtxq_unlock(&key);
 	umtx_key_release(&key);
 	return (0);
@@ -3949,7 +3981,7 @@ __umtx_op_wait(struct thread *td, struct _umtx_op_args *uap,
 			return (error);
 		tm_p = &timeout;
 	}
-	return (do_wait(td, uap->obj, uap->val, tm_p, ops->compat32, 0));
+	return (do_wait(td, uap->obj, uap->val, tm_p, ops->compat32, 0, 0));
 }
 
 static int
@@ -3968,7 +4000,7 @@ __umtx_op_wait_uint(struct thread *td, struct _umtx_op_args *uap,
 			return (error);
 		tm_p = &timeout;
 	}
-	return (do_wait(td, uap->obj, uap->val, tm_p, 1, 0));
+	return (do_wait(td, uap->obj, uap->val, tm_p, 1, 0, 0));
 }
 
 static int
@@ -3987,7 +4019,7 @@ __umtx_op_wait_uint_private(struct thread *td, struct _umtx_op_args *uap,
 			return (error);
 		tm_p = &timeout;
 	}
-	return (do_wait(td, uap->obj, uap->val, tm_p, 1, 1));
+	return (do_wait(td, uap->obj, uap->val, tm_p, 1, 1, 0));
 }
 
 static int

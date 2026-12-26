@@ -179,6 +179,35 @@ SRCS.subr_physmem_test+= subr_physmem_test.c subr_physmem.c
 CFLAGS.subr_unit.c+=	-Wno-missing-prototypes
 SRCS.subr_unit_test+=	subr_unit.c
 
+.if ${MACHINE_ARCH} == "aarch64"
+ATF_TESTS_C+=	android_svc_test
+TEST_METADATA.android_svc_test+=	timeout="600"
+
+FILESGROUPS+=	android_svc_helpers
+android_svc_helpersMODE=	0555
+android_svc_helpersDIR=	${TESTSDIR}
+android_svc_helpers+=	android_svc_helper_marked
+android_svc_helpers+=	android_svc_helper_plain
+
+ANDROID_SVC_CFLAGS=	-O2 -Wall -Werror -ffreestanding \
+	-fno-stack-protector -fno-builtin -fno-pie -nostdlib -static \
+	-Wl,-e,_start
+
+android_svc_helper_marked: ${.CURDIR}/android_svc_helper.c \
+    ${.CURDIR}/android_svc_helper.S ${.CURDIR}/android_svc_note.S \
+    ${.CURDIR}/android_svc_helper.h
+	${CC} ${ANDROID_SVC_CFLAGS} -DANDROID_SVC_NATIVE_1=1 -o ${.TARGET} \
+	    ${.CURDIR}/android_svc_helper.c ${.CURDIR}/android_svc_helper.S \
+	    ${.CURDIR}/android_svc_note.S
+
+android_svc_helper_plain: ${.CURDIR}/android_svc_helper.c \
+    ${.CURDIR}/android_svc_helper.S ${.CURDIR}/android_svc_helper.h
+	${CC} ${ANDROID_SVC_CFLAGS} -o ${.TARGET} \
+	    ${.CURDIR}/android_svc_helper.c ${.CURDIR}/android_svc_helper.S
+
+CLEANFILES+=	android_svc_helper_marked android_svc_helper_plain
+.endif
+
 WARNS?=	3
 
 TESTS_SUBDIRS+=	acct

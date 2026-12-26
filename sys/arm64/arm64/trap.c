@@ -30,6 +30,8 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/asan.h>
+#include <sys/elf_common.h>
+#include <sys/exec.h>
 #include <sys/kernel.h>
 #include <sys/ktr.h>
 #include <sys/lock.h>
@@ -55,6 +57,8 @@
 #include <machine/pcb.h>
 #include <machine/pcpu.h>
 #include <machine/undefined.h>
+
+#include "android_sysent.h"
 
 #ifdef KDTRACE_HOOKS
 #include <sys/dtrace_bsd.h>
@@ -132,28 +136,56 @@ call_trapsignal(struct thread *td, int sig, int code, void *addr, int trapno)
 	trapsignal(td, &ksi);
 }
 
+static bool
+svc_uses_android_table(struct thread *td)
+{
+	struct proc *p;
+	uintptr_t pc, sigcode;
+
+	p = td->td_proc;
+	if ((td->td_frame->tf_esr & ESR_ELx_ISS_MASK) != 0)
+		return (false);
+	pc = (uintptr_t)td->td_frame->tf_elr;
+	if (pc >= sizeof(uint32_t))
+		pc -= sizeof(uint32_t);
+	if (p->p_sysent->sv_szsigcode != NULL) {
+		sigcode = (uintptr_t)PROC_SIGCODE(p);
+		if (pc >= sigcode && pc - sigcode <
+		    (uintptr_t)*p->p_sysent->sv_szsigcode)
+			return (false);
+	}
+	return (true);
+}
+
 int
 cpu_fetch_syscall_args(struct thread *td)
 {
 	struct proc *p;
 	syscallarg_t *ap, *dst_ap;
 	struct syscall_args *sa;
+	bool android;
 
 	p = td->td_proc;
 	sa = &td->td_sa;
 	ap = td->td_frame->tf_x;
 	dst_ap = &sa->args[0];
+	android = __predict_false((p->p_fctl0 &
+	    NT_FREEBSD_FCTL_ANDROID_SVC) != 0) &&
+	    svc_uses_android_table(td);
 
 	sa->code = td->td_frame->tf_x[8];
 	sa->original_code = sa->code;
 
-	if (__predict_false(sa->code == SYS_syscall || sa->code == SYS___syscall)) {
+	if (!android && __predict_false(sa->code == SYS_syscall ||
+	    sa->code == SYS___syscall)) {
 		sa->code = *ap++;
 	} else {
 		*dst_ap++ = *ap++;
 	}
 
-	if (__predict_false(sa->code >= p->p_sysent->sv_size))
+	if (__predict_false(android))
+		sa->callp = android_sysent_lookup(sa->code);
+	else if (__predict_false(sa->code >= p->p_sysent->sv_size))
 		sa->callp = &nosys_sysent;
 	else
 		sa->callp = &p->p_sysent->sv_table[sa->code];
@@ -196,8 +228,11 @@ test_bs_fault(void *addr)
 static bool
 svc_handler(struct thread *td, struct trapframe *frame)
 {
+	u_int imm;
 
-	if ((frame->tf_esr & ESR_ELx_ISS_MASK) == 0) {
+	imm = frame->tf_esr & ESR_ELx_ISS_MASK;
+	if (__predict_true(imm == 0) || (imm == 1 &&
+	    (td->td_proc->p_fctl0 & NT_FREEBSD_FCTL_ANDROID_SVC) != 0)) {
 		syscallenter(td);
 		syscallret(td);
 		/* Skip userret as syscallret already called it */
