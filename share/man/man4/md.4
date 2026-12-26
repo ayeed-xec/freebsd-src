@@ -5,7 +5,7 @@
 .\" this stuff is worth it, you can buy me a beer in return.   Poul-Henning Kamp
 .\" ----------------------------------------------------------------------------
 .\"
-.Dd July 16, 2025
+.Dd October 31, 2026
 .Dt MD 4
 .Os
 .Sh NAME
@@ -65,6 +65,12 @@ the first preloaded image found will become the root file system.
 A regular file is used as backing store.
 This allows for mounting ISO images without the tedious
 detour over actual physical media.
+The disk can start at a sector aligned offset into the file,
+so that one partition of a disk image can be used without copying it;
+see the
+.Fl O
+option of
+.Xr mdconfig 8 .
 .It Cm swap
 Backing store is allocated from buffer memory.
 Pages get pushed out to the swap when the system is under memory

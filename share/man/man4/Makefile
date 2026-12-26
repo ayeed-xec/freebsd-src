@@ -357,6 +357,7 @@ MAN=	aac.4 \
 	mqueuefs.4 \
 	mrsas.4 \
 	msdosfs.4 \
+	msgbuf.4 \
 	msk.4 \
 	mtio.4 \
 	mtkswitch.4 \
@@ -510,6 +511,7 @@ MAN=	aac.4 \
 	rl.4 \
 	rndtest.4 \
 	route.4 \
+	rtc.4 \
 	rtnetlink.4 \
 	rtsx.4 \
 	rtw88.4 \

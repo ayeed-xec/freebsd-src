@@ -1,0 +1,198 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 31, 2026
+.Dt RTC 4
+.Os
+.Sh NAME
+.Nm rtc
+.Nd real-time clock device
+.Sh SYNOPSIS
+.In sys/rtcio.h
+.Sh DESCRIPTION
+The kernel makes a character device
+.Pa /dev/rtc Ns Ar N
+for each time-of-day clock that a driver registers, where
+.Ar N
+is the lowest unit number that no other clock uses.
+.Pa /dev/rtc
+is an alias of
+.Pa /dev/rtc0 .
+The devices are owned by root and group wheel, with mode 0600.
+.Pp
+The kernel reads a clock to set the system time at boot and writes the
+system time to the clocks when the time is set, as described in
+.Xr settimeofday 2 .
+The device gives access to one clock, with no effect on the system time.
+.Pp
+The device gives the time that the clock keeps.
+When
+.Va machdep.wall_cmos_clock
+is set, the clocks keep local time, and the kernel adds
+.Va machdep.adjkerntz
+to the time of a clock to get UTC.
+The device does not apply this offset.
+.Pp
+The ioctls use these structures:
+.Bd -literal -offset indent
+struct rtc_time {
+	int	tm_sec;
+	int	tm_min;
+	int	tm_hour;
+	int	tm_mday;
+	int	tm_mon;
+	int	tm_year;
+	int	tm_wday;
+	int	tm_yday;
+	int	tm_isdst;
+};
+
+struct rtc_wkalrm {
+	unsigned char	enabled;
+	unsigned char	pending;
+	struct rtc_time	time;
+};
+.Ed
+.Pp
+The members of
+.Vt struct rtc_time
+have the meaning and range of the members of the same name in
+.Vt struct tm ,
+see
+.Xr ctime 3 .
+A clock does not keep
+.Va tm_wday ,
+.Va tm_yday
+and
+.Va tm_isdst .
+A read computes
+.Va tm_wday
+and
+.Va tm_yday
+and sets
+.Va tm_isdst
+to 0.
+A set ignores the three members.
+.Pp
+The device has the following ioctls:
+.Bl -tag -width indent
+.It Dv RTCIOCRDTIME Pq Vt "struct rtc_time"
+Read the time of the clock.
+.It Dv RTCIOCSETTIME Pq Vt "struct rtc_time"
+Set the time of the clock.
+The system time does not change.
+.It Dv RTCIOCWKALMRD Pq Vt "struct rtc_wkalrm"
+Read the wake alarm.
+.Va enabled
+is 1 when the alarm is set,
+and
+.Va pending
+is 1 when the alarm has fired and not yet been cleared.
+A disabled alarm can have a time that is not valid; then
+.Va tm_wday
+and
+.Va tm_yday
+are \-1.
+.It Dv RTCIOCWKALMSET Pq Vt "struct rtc_wkalrm"
+Set the wake alarm to
+.Va time
+when
+.Va enabled
+is not 0, or disable it when
+.Va enabled
+is 0.
+The kernel ignores
+.Va time
+and
+.Va pending
+when it disables the alarm.
+.El
+.Pp
+Only the
+.Xr efirtc 4
+driver has the wake alarm, through the UEFI runtime services
+.Fn GetWakeupTime
+and
+.Fn SetWakeupTime .
+.Sh FILES
+.Bl -tag -width "/dev/rtcN" -compact
+.It Pa /dev/rtc
+alias of
+.Pa /dev/rtc0
+.It Pa /dev/rtc Ns Ar N
+clock
+.Ar N
+.El
+.Sh ERRORS
+The ioctls fail if:
+.Bl -tag -width Er
+.It Bq Er EPERM
+The calling thread does not have the
+.Dv PRIV_SETTIMEOFDAY
+privilege for
+.Dv RTCIOCSETTIME
+or
+.Dv RTCIOCWKALMSET .
+A process in a jail has this privilege only when the jail has
+.Va allow.settime .
+.It Bq Er EPERM
+.Dv RTCIOCSETTIME
+was called when
+.Va machdep.disable_rtc_set
+is set.
+.It Bq Er EINVAL
+The time given to
+.Dv RTCIOCSETTIME ,
+or to
+.Dv RTCIOCWKALMSET
+with
+.Va enabled
+set, is not valid, or is before 1970 or after 9999.
+.It Bq Er EINVAL
+The clock holds a time that is not valid.
+.It Bq Er EOPNOTSUPP
+The driver of the clock does not have a wake alarm, or the firmware does
+not support it.
+.It Bq Er EOPNOTSUPP
+The driver of the clock cannot write a given time, only the system time.
+.It Bq Er ENOTTY
+The ioctl is not known.
+.El
+.Pp
+A driver can also return its own errors.
+.Sh SEE ALSO
+.Xr settimeofday 2 ,
+.Xr ctime 3 ,
+.Xr efidev 4
+.Sh HISTORY
+The
+.Nm
+device first appeared in
+.Fx 15.1 .
+.Sh BUGS
+A
+.Xr read 2
+of the device does not report alarm interrupts.

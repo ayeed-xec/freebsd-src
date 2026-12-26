@@ -184,7 +184,8 @@ ffs_susp_suspend(struct mount *mp)
 
 	if (!ffs_own_mount(mp))
 		return (EINVAL);
-	if (ffs_susp_suspended(mp))
+	if (ffs_susp_suspended(mp) ||
+	    (mp->mnt_kern_flag & MNTK_FROZEN) != 0)
 		return (EBUSY);
 
 	ump = VFSTOUFS(mp);

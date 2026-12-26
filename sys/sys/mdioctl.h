@@ -45,7 +45,7 @@ enum md_types {MD_MALLOC, MD_PRELOAD, MD_VNODE, MD_SWAP, MD_NULL};
  * Ioctl definitions for memory disk pseudo-device.
  */
 
-#define MDNPAD		96
+#define MDNPAD		94
 struct md_ioctl {
 	unsigned	md_version;	/* Structure layout version */
 	unsigned	md_unit;	/* unit number */
@@ -58,6 +58,7 @@ struct md_ioctl {
 	int		md_fwheads;	/* firmware heads */
 	int		md_fwsectors;	/* firmware sectors */
 	char		*md_label;	/* label of the device */
+	off_t		md_offset;	/* offset into file (vnode only) */
 	int		md_pad[MDNPAD];	/* padding */
 };
 
@@ -87,5 +88,6 @@ struct md_ioctl {
 #define MD_VERIFY	0x80	/* Open file with O_VERIFY (vnode only) */
 #define	MD_CACHE	0x100	/* Cache vnode data */
 #define	MD_MUSTDEALLOC	0x200	/* BIO_DELETE only if dealloc is available */
+#define	MD_OFFSET	0x400	/* Use md_offset (vnode only) */
 
 #endif	/* _SYS_MDIOCTL_H_*/

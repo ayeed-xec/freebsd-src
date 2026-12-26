@@ -1,0 +1,160 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd October 31, 2026
+.Dt PIVOT_ROOT 2
+.Os
+.Sh NAME
+.Nm pivot_root
+.Nd change the root directory of a jail
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In unistd.h
+.Ft int
+.Fn pivot_root "const char *new_root" "const char *put_old"
+.Sh DESCRIPTION
+The
+.Fn pivot_root
+system call makes the file system mounted at
+.Fa new_root
+the root of the jail of the calling process.
+The old root of the jail stays reachable at
+.Fa put_old ,
+which must be a directory under
+.Fa new_root .
+.Pp
+The call mounts the old root on
+.Fa put_old
+with
+.Xr nullfs 4 .
+Then each process of the jail whose root, current, or jail directory is the
+old root gets
+.Fa new_root
+in its place, and the jail gets
+.Fa new_root
+as its root and the host path of
+.Fa new_root
+as its path.
+Processes with directories elsewhere and child jails do not change.
+The jail can later unmount
+.Fa put_old
+with
+.Xr unmount 2 .
+.Pp
+The caller must have the privilege to mount file systems.
+In a jail, this needs the
+.Va allow.mount
+and
+.Va allow.mount.nullfs
+parameters of
+.Xr jail 8 ,
+and the
+.Xr nullfs 4
+module must be loaded.
+.Sh RETURN VALUES
+.Rv -std pivot_root
+.Sh ERRORS
+The
+.Fn pivot_root
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EPERM
+The caller does not have the privilege to mount file systems.
+.It Bq Er EINVAL
+The caller is not in a jail.
+.It Bq Er EINVAL
+The root directory of the caller is not the root of its jail, for example
+after
+.Xr chroot 2 .
+.It Bq Er EINVAL
+The
+.Fa new_root
+argument is not the root of a mounted file system.
+.It Bq Er EINVAL
+The
+.Fa put_old
+argument is not under
+.Fa new_root ,
+or is
+.Fa new_root .
+.It Bq Er EBUSY
+The
+.Fa new_root
+or
+.Fa put_old
+argument is on the file system of the current root.
+.It Bq Er EBUSY
+The root of the jail changed during the call.
+.It Bq Er ENOTDIR
+The
+.Fa new_root
+or
+.Fa put_old
+argument is not a directory.
+.It Bq Er ENAMETOOLONG
+The new host path of the jail is longer than
+.Dv MAXPATHLEN .
+.It Bq Er ENOENT , EACCES , ELOOP , EFAULT
+The lookup of
+.Fa new_root
+or
+.Fa put_old
+failed.
+.El
+.Pp
+The call can also fail with the errors of
+.Xr nmount 2
+for the
+.Xr nullfs 4
+mount; then nothing changed.
+.Sh SEE ALSO
+.Xr chroot 2 ,
+.Xr jail 2 ,
+.Xr nmount 2 ,
+.Xr reboot 2 ,
+.Xr unmount 2 ,
+.Xr nullfs 4 ,
+.Xr jail 8
+.Sh STANDARDS
+The
+.Fn pivot_root
+system call is compatible with the Linux system call of the same name in a
+jail.
+Linux also changes the root of the host and moves the whole mount tree of
+the old root to
+.Fa put_old ;
+here the host root changes only with
+.Xr reboot 2
+.Dv RB_REROOT ,
+and
+.Fa put_old
+shows only the file system of the old root.
+.Sh HISTORY
+The
+.Fn pivot_root
+system call first appeared in the android-native fork of
+.Fx 15.1 .

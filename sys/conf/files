@@ -3845,6 +3845,7 @@ kern/kern_fork.c		standard
 kern/kern_hhook.c		standard
 kern/kern_idle.c		standard
 kern/kern_intr.c		standard
+kern/kern_ioprio.c		standard
 kern/kern_jail.c		standard
 kern/kern_jaildesc.c		standard
 kern/kern_jailmeta.c		standard
@@ -3954,6 +3955,7 @@ kern/subr_module.c		standard
 kern/subr_msan.c		optional kmsan \
 	compile-with "${NOSAN_C:N-fstack-protector*}"
 kern/subr_msgbuf.c		standard
+kern/subr_msgbufdev.c		standard
 kern/subr_param.c		standard
 kern/subr_pcpu.c		standard
 kern/subr_pctrie.c		standard
