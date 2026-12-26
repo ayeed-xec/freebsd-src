@@ -37,6 +37,7 @@
 #include <sys/time.h>
 #include <sys/thr.h>
 #include <sys/syscall.h>
+#include <stdint.h>
 #include <time.h>
 
 /* Android arm64 numbers, as used by the kernel table. */
