@@ -192,7 +192,7 @@ udp_received()
 atf_test_case onlink cleanup
 onlink_head()
 {
-	atf_set descr "A bound socket reaches a neighbor that has no route there"
+	atf_set descr "A bound socket reaches a neighbor without a route"
 	atf_set require.user root
 }
 onlink_body()
