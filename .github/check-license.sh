@@ -35,12 +35,16 @@
 # - No added line has a GPL marker.  A changed or renamed file keeps the
 #   license that it has, so only its added lines are read.
 #
+# A path with another character than A-Z a-z 0-9 . _ / + @ = , - and a new
+# submodule are findings, because the checks cannot read them.
+#
 # Exit 0 without a finding, 1 with one, 2 for an error.
 
 set -eu
+export LC_ALL=C
 
 # The brackets keep the patterns from matching this file.
-gpl='GPL-[0-9]|GPLv[0-9]|GNU ([A-Za-z]+ )?Gen[e]ral Public License'
+gpl='GPL[- ]?v?[0-9]|GNU ([A-Za-z]+ )?Gen[e]ral Public License'
 gpl="$gpl|SPDX-License-Identifier:.*GP[L]|MODULE_LICENS[E]|EXPORT_SYMBOL_GP[L]"
 permissive='SPDX-License-Identifier: \(?(BSD-[23]-Clause|MIT|ISC|Apache-2\.0)'
 permissive="$permissive|Redistribution and use in source and binary forms"
@@ -69,16 +73,15 @@ fail()
 is_source()
 {
 	case ${1##*/} in
-	*.[chSsyl]|*.cc|*.cpp|*.hh|*.hpp|*.inc|*.awk|*.d|*.lua|*.m|*.mk|\
-	*.pl|*.py|*.rs|*.sh|*.[1-9]|*.cmake|Makefile*|CMakeLists.txt|\
+	*.[chCHSsyl]|*.cc|*.cpp|*.cxx|*.c++|*.hh|*.hpp|*.hxx|*.h++|*.inc|\
+	*.inl|*.sx|*.asm|*.awk|*.d|*.java|*.kt|*.lua|*.m|*.mk|*.pl|*.py|\
+	*.rs|*.sh|*.[1-9]|*.cmake|Makefile*|CMakeLists.txt|\
 	SYSCALLS.*.TXT)
 		return 0 ;;
 	esac
 	return 1
 }
 
-# The base decides what is imported from the files that it already lists; the
-# head adds the patterns of its own files.
 : > "$tmp/patterns"
 if git cat-file -e "$head:$imported" 2>/dev/null; then
 	git show "$head:$imported" | sed -e 's/#.*//' -e 's/[[:space:]]*$//' \
@@ -95,13 +98,25 @@ is_imported()
 	return 1
 }
 
-git -c core.quotePath=off diff --no-ext-diff --find-renames --name-only \
-    --diff-filter=A "$base" "$head" > "$tmp/new"
+git diff --no-ext-diff --find-renames --name-only --diff-filter=d \
+    "$base" "$head" > "$tmp/paths"
+if grep '[^A-Za-z0-9._/+@=,-]' "$tmp/paths" > "$tmp/found"; then
+	fail "paths with a character that is not allowed:"
+	cat "$tmp/found"
+fi
+git diff --no-ext-diff --find-renames --raw "$base" "$head" |
+    grep '^:[0-7]* 160000' > "$tmp/found" && fail "submodules are not allowed"
+
+git diff --no-ext-diff --find-renames --name-only --diff-filter=AT \
+    "$base" "$head" > "$tmp/new"
 new=0
-while read -r f; do
+while IFS= read -r f; do
 	new=$((new + 1))
-	is_source "$f" || continue
-	git show "$head:$f" > "$tmp/file"
+	git cat-file blob "$head:$f" > "$tmp/file" 2>/dev/null || {
+		fail "$f: cannot read the file"
+		continue
+	}
+	is_source "$f" || head -n 1 "$tmp/file" | grep -q '^#!' || continue
 	if is_imported "$f"; then
 		# A file of preprocessor lines only has no notice.
 		if ! head -n 40 "$tmp/file" | grep -qE "$permissive" &&
@@ -119,8 +134,10 @@ while read -r f; do
 done < "$tmp/new"
 
 # "file:line: text" for each added line.
-git -c core.quotePath=off diff --no-ext-diff --no-color --find-renames \
-    --unified=0 --src-prefix=a/ --dst-prefix=b/ "$base" "$head" > "$tmp/diff"
+# A PR can call a file binary in .gitattributes or with a NUL byte.
+git diff --no-ext-diff --no-textconv --no-color --text --find-renames \
+    --unified=0 --src-prefix=a/ --dst-prefix=b/ "$base" "$head" |
+    tr -d '\000' > "$tmp/diff"
 awk '/^diff --git / { header = 1; next }
 	header && /^\+\+\+ / { file = substr($0, 7); next }
 	/^@@ / {
@@ -131,7 +148,7 @@ awk '/^diff --git / { header = 1; next }
 	}
 	!header && /^\+/ { print file ":" line++ ": " substr($0, 2) }
 ' "$tmp/diff" > "$tmp/lines"
-if grep -aE "^[^:]*:[0-9]+: .*($gpl)" "$tmp/lines" > "$tmp/found"; then
+if grep -aiE "$gpl" "$tmp/lines" > "$tmp/found"; then
 	fail "GPL markers in added lines:"
 	cut -c 1-200 "$tmp/found"
 fi
