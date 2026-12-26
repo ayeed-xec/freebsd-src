@@ -1343,8 +1343,8 @@ int	freebsd11_freebsd32_fstatat(struct thread *, struct freebsd11_freebsd32_fsta
 #define	FREEBSD32_SYS_AUE_freebsd32_timerfd_settime	AUE_TIMERFD
 #define	FREEBSD32_SYS_AUE_freebsd32_setcred	AUE_SETCRED
 #define	FREEBSD32_SYS_AUE_freebsd32_pdwait	AUE_PDWAIT
-#define	FREEBSD32_SYS_AUE_freebsd32_thr_sigqueueinfo	AUE_NULL
-#define	FREEBSD32_SYS_AUE_freebsd32_epoll_pwait2	AUE_NULL
+#define	FREEBSD32_SYS_AUE_freebsd32_thr_sigqueueinfo	AUE_THR_KILL2
+#define	FREEBSD32_SYS_AUE_freebsd32_epoll_pwait2	AUE_KEVENT
 
 #undef PAD_
 #undef PADL_

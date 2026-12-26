@@ -43,6 +43,8 @@
 #include <sys/sysproto.h>
 #include <sys/ucred.h>
 
+#include <security/audit/audit.h>
+
 /* A rank larger than the rank of each value. */
 #define	IOPRIO_RANK_NONE	(4 * IOPRIO_NR_LEVELS)
 
@@ -236,6 +238,9 @@ ioprio_set(struct thread *td, int which, int who, int ioprio)
 {
 	int class, error;
 
+	AUDIT_ARG_CMD(which);
+	AUDIT_ARG_UID(who);
+	AUDIT_ARG_VALUE(ioprio);
 	class = IOPRIO_PRIO_CLASS(ioprio);
 	if (ioprio < 0 || class > IOPRIO_CLASS_IDLE ||
 	    (class != IOPRIO_CLASS_NONE &&

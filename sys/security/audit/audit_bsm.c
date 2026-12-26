@@ -756,6 +756,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 	case AUE_GETFSSTAT:
 	case AUE_GETRESUID:
 	case AUE_GETRESGID:
+	case AUE_KEVENT:
 	case AUE_KQUEUE:
 	case AUE_MODLOAD:
 	case AUE_MODUNLOAD:
@@ -1148,6 +1149,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 
 	case AUE_KILL:
 	case AUE_KILLPG:
+	case AUE_THR_KILL2:
 		if (ARG_IS_VALID(kar, ARG_SIGNUM)) {
 			tok = au_to_arg32(2, "signal", ar->ar_arg_signum);
 			kau_write(rec, tok);
@@ -1176,6 +1178,12 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		UPATH1_VNODE1_TOKENS;
 		ATFD2_TOKENS(3);
 		UPATH2_TOKENS;
+		break;
+
+	case AUE_PIVOT_ROOT:
+		UPATH1_VNODE1_TOKENS;
+		UPATH2_TOKENS;
+		VNODE2_TOKENS;
 		break;
 
 	case AUE_LOADSHFILE:
@@ -1572,6 +1580,10 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		break;
 
 	case AUE_SETLOGINCLASS:
+		break;
+
+	case AUE_SCHED_SETSCHEDULER:
+		PROCESS_PID_TOKENS(1);
 		break;
 
 	case AUE_SETPRIORITY:
