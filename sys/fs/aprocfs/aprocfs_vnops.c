@@ -113,6 +113,12 @@ struct aprocfs_dirctx {
 	int		 dc_max;
 };
 
+/* A read of a text node. */
+struct aprocfs_readctx {
+	struct uio	*rc_uio;
+	off_t		 rc_skip;	/* bytes before the offset */
+};
+
 static vop_access_t	aprocfs_access;
 static vop_getattr_t	aprocfs_getattr;
 static vop_inactive_t	aprocfs_inactive;
@@ -596,15 +602,37 @@ aprocfs_open(struct vop_open_args *ap)
 	return (0);
 }
 
+/*
+ * Give the text of a node to the reader, without the part before the offset
+ * of the read.
+ */
+static int
+aprocfs_read_drain(void *arg, const char *data, int len)
+{
+	struct aprocfs_readctx *rc;
+	int error;
+
+	rc = arg;
+	if (rc->rc_skip > 0) {
+		len = MIN(len, rc->rc_skip);
+		rc->rc_skip -= len;
+		return (len);
+	}
+	if (rc->rc_uio->uio_resid == 0)
+		return (-ENOBUFS);
+	len = MIN(len, rc->rc_uio->uio_resid);
+	error = uiomove(__DECONST(char *, data), len, rc->rc_uio);
+	return (error != 0 ? -error : len);
+}
+
 static int
 aprocfs_read(struct vop_read_args *ap)
 {
 	struct aprocfs_key key;
+	struct aprocfs_readctx rc;
 	struct vnode *vp;
 	struct uio *uio;
 	struct sbuf *sb;
-	off_t limit;
-	ssize_t len;
 	int error, locked;
 
 	vp = ap->a_vp;
@@ -618,20 +646,21 @@ aprocfs_read(struct vop_read_args *ap)
 	if (uio->uio_resid == 0)
 		return (0);
 	key = VTOAPN(vp)->an_key;
-	limit = uio->uio_offset + uio->uio_resid;
+	rc.rc_uio = uio;
+	rc.rc_skip = uio->uio_offset;
 
 	locked = VOP_ISLOCKED(vp);
 	vhold(vp);
 	VOP_UNLOCK(vp);
-	sb = sbuf_new_auto();
-	error = aprocfs_fill(curthread, &key, sb, limit);
-	if (sbuf_finish(sb) != 0 && error == 0)
-		error = ENOMEM;
-	if (error == 0 && uio->uio_offset < sbuf_len(sb)) {
-		len = MIN(sbuf_len(sb) - uio->uio_offset, uio->uio_resid);
-		error = uiomove(sbuf_data(sb) + uio->uio_offset, (int)len,
-		    uio);
-	}
+	sb = sbuf_new(NULL, NULL, PAGE_SIZE, SBUF_FIXEDLEN);
+	sbuf_set_drain(sb, aprocfs_read_drain, &rc);
+	error = aprocfs_fill(curthread, &key, sb);
+	if (error == 0)
+		error = sbuf_finish(sb);
+	else if (sbuf_error(sb) != 0)
+		error = sbuf_error(sb);
+	if (uio->uio_resid == 0)
+		error = 0;	/* The reader has all that it asked for. */
 	sbuf_delete(sb);
 	vn_lock(vp, locked | LK_RETRY);
 	vdrop(vp);
@@ -813,7 +842,8 @@ aprocfs_readdir(struct vop_readdir_args *ap)
 	dc.dc_first = uio->uio_offset / APROCFS_DIRENTSZ;
 	dc.dc_count = 0;
 	dc.dc_max = MIN(uio->uio_resid / APROCFS_DIRENTSZ, APROCFS_DIRMAX);
-	dc.dc_sb = sbuf_new(NULL, NULL, dc.dc_max * APROCFS_DIRENTSZ,
+	/* One byte more for the NUL that ends an sbuf. */
+	dc.dc_sb = sbuf_new(NULL, NULL, dc.dc_max * APROCFS_DIRENTSZ + 1,
 	    SBUF_FIXEDLEN);
 
 	locked = VOP_ISLOCKED(vp);

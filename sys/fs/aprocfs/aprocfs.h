@@ -82,7 +82,7 @@ extern struct vop_vector aprocfs_vnodeops;
 int	aprocfs_fd_anon(struct thread *td, struct proc *p, int fd,
 	    bool *anonp);
 int	aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
-	    struct sbuf *sb, off_t limit);
+	    struct sbuf *sb);
 int	aprocfs_getproc(struct thread *td, const struct aprocfs_key *key,
 	    int flags, struct proc **pp);
 int	aprocfs_link(struct thread *td, const struct aprocfs_key *key,

@@ -31,6 +31,6 @@ TESTSDIR=	${TESTSBASE}/sys/fs/aprocfs
 
 ATF_TESTS_C+=	aprocfs_test
 
-LIBADD+=	jail pthread util
+LIBADD+=	jail memstat pthread util
 
 .include <bsd.test.mk>
