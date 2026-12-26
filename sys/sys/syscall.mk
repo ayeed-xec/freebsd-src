@@ -449,6 +449,7 @@ MIASM =  \
 	thr_get_name.o \
 	mremap.o \
 	rfork_ids.o \
+	mname.o \
 	epoll_ctl.o \
 	epoll_pwait2.o \
 	extattr_get_at.o \
