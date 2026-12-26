@@ -90,7 +90,7 @@ echo4(int s, uint16_t *idp)
 	struct sockaddr_in sin;
 	struct icmp icp, *rp;
 	struct pollfd pfd;
-	char buf[128];
+	char buf[128] __aligned(_Alignof(struct icmp));
 	ssize_t n;
 
 	memset(&icp, 0, sizeof(icp));
