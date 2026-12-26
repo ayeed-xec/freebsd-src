@@ -26,7 +26,7 @@
  */
 
 #ifndef _ARM64_ANDROID_SYSENT_H_
-#define _ARM64_ANDROID_SYSENT_H_
+#define	_ARM64_ANDROID_SYSENT_H_
 
 struct sysent *android_sysent_lookup(u_int);
 bool android_sysent_contains(const struct sysent *);

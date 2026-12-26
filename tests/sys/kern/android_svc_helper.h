@@ -26,7 +26,7 @@
  */
 
 #ifndef _ANDROID_SVC_HELPER_H_
-#define _ANDROID_SVC_HELPER_H_
+#define	_ANDROID_SVC_HELPER_H_
 
 long native_syscall(long, long, long, long, long, long, long, long *);
 long android_syscall(long, long, long, long, long, long, long, long *);
