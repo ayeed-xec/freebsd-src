@@ -270,6 +270,7 @@ MAN+=	abort2.2 \
 	mlock.2 \
 	mlockall.2 \
 	mmap.2 \
+	mname.2 \
 	modfind.2 \
 	modnext.2 \
 	modstat.2 \
