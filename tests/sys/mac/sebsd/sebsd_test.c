@@ -131,18 +131,21 @@ load_policy(const atf_tc_t *tc)
 }
 
 /*
- * Load the policy with other bits in its config word and with a map of
- * permissive types.  The words follow the magic, the signature and the
+ * Load the policy with other bits in its config word, with a map of
+ * permissive types, and with another fs_use rule for tmpfs.  The words follow the magic, the signature and the
  * version; the two empty bit maps are the capabilities and the permissive
  * types.
  */
 static void
-load_changed(const atf_tc_t *tc, uint32_t config, uint64_t permissive)
+load_changed(const atf_tc_t *tc, uint32_t config, uint64_t permissive,
+    bool fs_use_trans)
 {
+	/* The rule: fs_use_xattr (1), the length of the name, the name. */
+	static const char rule[] = "\1\0\0\0\5\0\0\0tmpfs";
 	char path[PATH_MAX];
 	uint32_t *w;
 	size_t len, off;
-	char *buf, *new;
+	char *buf, *new, *p;
 
 	snprintf(path, sizeof(path), "%s/%s",
 	    atf_tc_get_config_var(tc, "srcdir"), POLICY);
@@ -150,6 +153,11 @@ load_changed(const atf_tc_t *tc, uint32_t config, uint64_t permissive)
 	w = (uint32_t *)(void *)buf;
 	w[5] |= config;
 	ATF_REQUIRE(w[8] == 64 && w[10] == 0 && w[11] == 64 && w[13] == 0);
+	if (fs_use_trans) {
+		ATF_REQUIRE((p = memmem(buf, len, rule,
+		    sizeof(rule) - 1)) != NULL);
+		*p = 2;
+	}
 	if (permissive != 0) {
 		w[12] = 64;
 		w[13] = 1;
@@ -1149,10 +1157,11 @@ ATF_TC_CLEANUP(truncate, tc)
 	cleanup_mounts();
 }
 
-/* The append permission does not let a subject make the file shorter. */
+/* The append permission does not let a subject remove data of the file. */
 static int
 append_child(void *arg __unused)
 {
+	struct spacectl_range sr = { .r_offset = 0, .r_len = 1 };
 	struct stat sb;
 	int fd;
 
@@ -1167,8 +1176,11 @@ append_child(void *arg __unused)
 	if (open(MNT "/f", O_WRONLY | O_APPEND | O_TRUNC) >= 0 ||
 	    errno != EACCES)
 		return (5);
-	if (fstat(fd, &sb) != 0 || sb.st_size != 3)
+	if (fspacectl(fd, SPACECTL_DEALLOC, &sr, 0, NULL) == 0 ||
+	    errno != EACCES)
 		return (6);
+	if (fstat(fd, &sb) != 0 || sb.st_size != 3)
+		return (7);
 	return (0);
 }
 
@@ -1184,7 +1196,7 @@ ATF_TC_BODY(append, tc)
 
 	require_module();
 	/* The policy lacks append; this bit allows what the policy lacks. */
-	load_changed(tc, 0x4, 0);
+	load_changed(tc, 0x4, 0, false);
 	mount_tmpfs("multilabel");
 	ATF_REQUIRE_EQ(0, system("echo x > " MNT "/f"));
 	ATF_REQUIRE_EQ(0, set_label(MNT "/f", CTX("test_kill_target_t")));
@@ -1224,7 +1236,7 @@ ATF_TC_BODY(permissive_type, tc)
 	jid = make_jail("1");
 	ATF_CHECK_INTEQ(1, in_jail(jid, true, permissive_child, NULL));
 	/* Each of the 46 types of the policy; bit 0 is not a type. */
-	load_changed(tc, 0, ((1ULL << 46) - 1) << 1);
+	load_changed(tc, 0, ((1ULL << 46) - 1) << 1, false);
 	ATF_CHECK_INTEQ(0, in_jail(jid, true, permissive_child, NULL));
 	jail_remove(jid);
 }
@@ -1348,6 +1360,31 @@ relabel_child(void *arg __unused)
 	return (0);
 }
 
+/* The label of a file from the host does not change with its vnode. */
+ATF_TC_WITH_CLEANUP(host_label);
+ATF_TC_HEAD(host_label, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(host_label, tc)
+{
+
+	require_module();
+	load_changed(tc, 0, 0, true);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE_EQ(0, system("echo x > " MNT "/f"));
+	ATF_CHECK_STREQ("sebsd/" CTX("tmpfs_t"), label_of(MNT "/f", -1));
+	ATF_REQUIRE(sysctlbyname("debug.try_reclaim_vnode", NULL, NULL,
+	    MNT "/f", sizeof(MNT "/f")) == 0);
+	ATF_CHECK_STREQ("sebsd/" CTX("tmpfs_t"), label_of(MNT "/f", -1));
+}
+ATF_TC_CLEANUP(host_label, tc)
+{
+
+	cleanup_mounts();
+}
+
 ATF_TC_WITH_CLEANUP(file_labels);
 ATF_TC_HEAD(file_labels, tc)
 {
@@ -1356,7 +1393,7 @@ ATF_TC_HEAD(file_labels, tc)
 }
 ATF_TC_BODY(file_labels, tc)
 {
-	char buf[SEBSD_CONTEXT_MAX + 8];
+	char buf[SEBSD_CONTEXT_MAX];
 	ssize_t n;
 	int jid;
 
@@ -1364,13 +1401,6 @@ ATF_TC_BODY(file_labels, tc)
 	load_policy(tc);
 	mount_tmpfs("multilabel");
 	jid = make_jail("1");
-
-	/* The label of a file from the host does not change with its vnode. */
-	ATF_REQUIRE_EQ(0, system("echo x > " MNT "/h"));
-	strlcpy(buf, label_of(MNT "/h", -1), sizeof(buf));
-	ATF_REQUIRE(sysctlbyname("debug.try_reclaim_vnode", NULL, NULL,
-	    MNT "/h", sizeof(MNT "/h")) == 0);
-	ATF_CHECK_STREQ(buf, label_of(MNT "/h", -1));
 
 	/* A subject's new file takes the create rule; root has no attribute. */
 	ATF_REQUIRE_INTEQ(0, in_jail(jid, false, create_child, NULL));
@@ -2794,6 +2824,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, permissive_type);
 	ATF_TP_ADD_TC(tp, shm_write);
 	ATF_TP_ADD_TC(tp, reload_label);
+	ATF_TP_ADD_TC(tp, host_label);
 	ATF_TP_ADD_TC(tp, file_labels);
 	ATF_TP_ADD_TC(tp, exec_same_domain);
 	ATF_TP_ADD_TC(tp, exec_transition);

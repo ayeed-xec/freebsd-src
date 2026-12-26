@@ -41,6 +41,7 @@
 #include <sys/domain.h>
 #include <sys/eventhandler.h>
 #include <sys/extattr.h>
+#include <sys/fcntl.h>
 #include <sys/filedesc.h>
 #include <sys/filio.h>
 #include <sys/imgact.h>
@@ -1293,8 +1294,8 @@ sebsd_vnode_check_open(struct ucred *cred, struct vnode *vp,
 }
 
 /*
- * truncate(2), ftruncate(2) and other writes with no open file.  The open
- * check covers the writes through a descriptor.  No hook sees a process
+ * truncate(2), ftruncate(2), fspacectl(2) and writes with no open file.  The
+ * open check covers the writes through a descriptor.  No hook sees a process
  * clear O_APPEND, so the append permission also lets it overwrite the file.
  */
 static int
