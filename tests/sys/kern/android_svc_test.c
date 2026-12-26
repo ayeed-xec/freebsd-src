@@ -1,8 +1,7 @@
-/*-
- * SPDX-License-Identifier: BSD-2-Clause
+/*
+ * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
  *
- * Copyright (c) 2026 Ayeed Shaikh <ayeedxec@gmail.com>
- * All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -13,23 +12,32 @@
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
- * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
- * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
- * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
- * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
- * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
- * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
+#include <sys/ioctl.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
+
+#include <bsm/audit.h>
+#include <bsm/audit_kevents.h>
+#include <security/audit/audit_ioctl.h>
+
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -187,6 +195,47 @@ ATF_TC_BODY(native_error, tc)
 	ATF_CHECK(found);
 }
 
+/* The audit record must have the event of the Android call. */
+ATF_TC(audit_event);
+ATF_TC_HEAD(audit_event, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.files", "/dev/auditpipe");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(audit_event, tc)
+{
+	/* A header token: the type, the size, the version and the event. */
+	unsigned char rec[MAX_AUDIT_RECORD_SIZE];
+	au_evclass_map_t map;
+	au_mask_t mask;
+	struct pollfd pfd;
+	u_int event;
+	int fd, mode;
+
+	/* The class "cl" of audit_class(5), as auditd(8) sets it. */
+	map.ec_number = AUE_CLOSE;
+	map.ec_class = 0x40;
+	ATF_REQUIRE_MSG(auditon(A_SETCLASS, &map, sizeof(map)) == 0,
+	    "auditon: %s", strerror(errno));
+	ATF_REQUIRE((fd = open("/dev/auditpipe", O_RDONLY)) != -1);
+	mode = AUDITPIPE_PRESELECT_MODE_LOCAL;
+	ATF_REQUIRE(ioctl(fd, AUDITPIPE_SET_PRESELECT_MODE, &mode) == 0);
+	mask.am_success = 0;
+	mask.am_failure = map.ec_class;
+	ATF_REQUIRE(ioctl(fd, AUDITPIPE_SET_PRESELECT_FLAGS, &mask) == 0);
+	ATF_REQUIRE(ioctl(fd, AUDITPIPE_SET_PRESELECT_NAFLAGS, &mask) == 0);
+
+	expect_helper_ok(tc, "android_svc_helper_marked", "bad_close");
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	do {
+		ATF_REQUIRE_MSG(poll(&pfd, 1, 5000) == 1, "no audit record");
+		ATF_REQUIRE(read(fd, rec, sizeof(rec)) >= 8);
+		event = rec[6] << 8 | rec[7];
+	} while (event != AUE_CLOSE);
+}
+
 ATF_TC_WITHOUT_HEAD(mixed);
 ATF_TC_BODY(mixed, tc)
 {
@@ -286,7 +335,6 @@ ATF_TC_BODY(bench, tc)
 	long i;
 	int r;
 	double n_med, a_med, mg_med, pg_med;
-	FILE *f;
 
 	for (i = 0; i < 5; i++) {
 		r = run_helper(tc, "android_svc_helper_marked",
@@ -317,16 +365,6 @@ ATF_TC_BODY(bench, tc)
 	mg_med = per_call_median(mg_el, mg_cnt);
 	pg_med = per_call_median(pg_el, pg_cnt);
 
-	f = fopen("/tmp/android_svc_bench.txt", "w");
-	if (f != NULL) {
-		fprintf(f, "marked native_getpid %.3f ns/call\n", n_med);
-		fprintf(f, "marked android_getpid %.3f ns/call\n", a_med);
-		fprintf(f, "marked native_getppid %.3f ns/call\n", mg_med);
-		fprintf(f, "plain native_getppid %.3f ns/call\n", pg_med);
-		fprintf(f, "android_getpid / native_getpid %.3f\n",
-		    a_med / n_med);
-		fclose(f);
-	}
 	printf("marked native_getpid %.3f ns/call\n", n_med);
 	printf("marked android_getpid %.3f ns/call\n", a_med);
 	printf("marked native_getppid %.3f ns/call\n", mg_med);
@@ -344,6 +382,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, futex);
 	ATF_TP_ADD_TC(tp, signal);
 	ATF_TP_ADD_TC(tp, native_error);
+	ATF_TP_ADD_TC(tp, audit_event);
 	ATF_TP_ADD_TC(tp, mixed);
 	ATF_TP_ADD_TC(tp, exec_flag);
 	ATF_TP_ADD_TC(tp, plain);

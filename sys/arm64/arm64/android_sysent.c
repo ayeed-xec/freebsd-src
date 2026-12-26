@@ -1,8 +1,7 @@
-/*-
- * SPDX-License-Identifier: BSD-2-Clause
+/*
+ * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
  *
- * Copyright (c) 2026 Ayeed Shaikh <ayeedxec@gmail.com>
- * All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -44,6 +43,7 @@
 #include <bsm/audit_kevents.h>
 #include <compat/linux/linux_errno.h>
 #include <compat/linux/linux_errno.inc>
+#include <security/audit/audit.h>
 
 #include "android_sysent.h"
 
@@ -55,7 +55,6 @@
  */
 #define	ANDROID_AT_FDCWD		-100
 
-#define	ANDROID_O_RDONLY		000000000
 #define	ANDROID_O_WRONLY		000000001
 #define	ANDROID_O_RDWR			000000002
 #define	ANDROID_O_ACCMODE		000000003
@@ -65,13 +64,11 @@
 #define	ANDROID_O_TRUNC			000001000
 #define	ANDROID_O_APPEND		000002000
 #define	ANDROID_O_NONBLOCK		000004000
-#define	ANDROID_O_NDELAY		ANDROID_O_NONBLOCK
 #define	ANDROID_O_SYNC			000010000
 #define	ANDROID_O_ASYNC			000020000
 #define	ANDROID_O_DIRECTORY		000040000
 #define	ANDROID_O_NOFOLLOW		000100000
 #define	ANDROID_O_DIRECT		000200000
-#define	ANDROID_O_LARGEFILE		000400000
 #define	ANDROID_O_CLOEXEC		002000000
 #define	ANDROID_O_PATH			010000000
 #define	ANDROID_SYS_openat		56
@@ -215,8 +212,6 @@ android_openflags(int l_flags)
 	default:
 		bsd_flags |= O_RDONLY;
 	}
-	if (l_flags & ANDROID_O_NDELAY)
-		bsd_flags |= O_NONBLOCK;
 	if (l_flags & ANDROID_O_APPEND)
 		bsd_flags |= O_APPEND;
 	if (l_flags & ANDROID_O_SYNC)
@@ -258,10 +253,9 @@ android_openat(struct thread *td, void *uap)
 	if (dirfd == ANDROID_AT_FDCWD)
 		dirfd = AT_FDCWD;
 	path = (const char *)(uintptr_t)uarg->path;
-	do {
-		error = kern_openat(td, dirfd, path, UIO_USERSPACE, bsd_flags,
-		    (int)uarg->mode);
-	} while (error == ERELOOKUP);
+	AUDIT_ARG_FD(dirfd);
+	error = kern_openat(td, dirfd, path, UIO_USERSPACE, bsd_flags,
+	    (int)uarg->mode);
 	if (error == EMLINK)
 		error = ELOOP;
 	return (error);
@@ -293,6 +287,8 @@ android_futex(struct thread *td, void *uap)
 			if (ts.tv_sec < 0 || ts.tv_nsec < 0 ||
 			    ts.tv_nsec >= 1000000000)
 				return (EINVAL);
+			/* A larger value overflows the end time. */
+			ts.tv_sec = MIN(ts.tv_sec, INT32_MAX);
 			ut._timeout = ts;
 			ut._flags = 0;
 			ut._clockid = CLOCK_MONOTONIC;

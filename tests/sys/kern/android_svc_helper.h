@@ -1,8 +1,7 @@
-/*-
- * SPDX-License-Identifier: BSD-2-Clause
+/*
+ * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
  *
- * Copyright (c) 2026 Ayeed Shaikh <ayeedxec@gmail.com>
- * All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions

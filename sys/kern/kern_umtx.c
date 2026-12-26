@@ -1317,10 +1317,9 @@ do_wait(struct thread *td, void *addr, u_long id,
 			    NULL : &timo);
 		else if (futex)
 			error = EWOULDBLOCK;
-		if ((uq->uq_flags & UQF_UMTXQ) == 0) {
-			if (!futex || error != EWOULDBLOCK)
-				error = 0;
-		} else
+		if ((uq->uq_flags & UQF_UMTXQ) == 0)
+			error = 0;
+		else
 			umtxq_remove(uq);
 	} else if ((uq->uq_flags & UQF_UMTXQ) != 0) {
 		umtxq_remove(uq);

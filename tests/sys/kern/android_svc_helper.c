@@ -1,8 +1,7 @@
-/*-
- * SPDX-License-Identifier: BSD-2-Clause
+/*
+ * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
  *
- * Copyright (c) 2026 Ayeed Shaikh <ayeedxec@gmail.com>
- * All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -13,16 +12,17 @@
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
- * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
- * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
- * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
- * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
- * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
- * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
  */
 
 /*
@@ -620,7 +620,8 @@ mode_syscalls(void)
 	fd = (int)r.v;
 	r = a6(ANDROID_SYS_write, fd, (long)"abc", 3, 0, 0, 0);
 	check_android("android_write_file", r, 3);
-	check_android("android_close_file", a6(ANDROID_SYS_close, fd, 0, 0, 0, 0, 0), 0);
+	check_android("android_close_file",
+	    a6(ANDROID_SYS_close, fd, 0, 0, 0, 0, 0), 0);
 
 	r = a6(ANDROID_SYS_openat, -100, (long)path, ANDROID_O_RDONLY, 0, 0, 0);
 	if (r.c != 0 || r.v < 0) {
@@ -768,19 +769,24 @@ mode_futex(void)
 	fut_done = 0;
 
 	check_android("futex_wait_mismatch",
-	    a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAIT, 1, 0, 0, 0),
+	    a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAIT, 1, 0,
+	    0, 0),
 	    -A_EAGAIN);
 	check_android("futex_wake_no_waiters",
-	    a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAKE, 1, 0, 0, 0),
+	    a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAKE, 1, 0,
+	    0, 0),
 	    0);
 	check_android("futex_wake_zero",
-	    a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAKE, 0, 0, 0, 0),
+	    a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAKE, 0, 0,
+	    0, 0),
 	    0);
 	check_android("futex_wake_negative",
-	    a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAKE, -1, 0, 0, 0),
+	    a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAKE, -1, 0,
+	    0, 0),
 	    -A_EINVAL);
 	check_android("futex_unaligned",
-	    a6(ANDROID_SYS_futex, (long)&fut_word + 1, ANDROID_FUTEX_WAKE, 1, 0, 0, 0),
+	    a6(ANDROID_SYS_futex, (long)&fut_word + 1, ANDROID_FUTEX_WAKE, 1,
+	    0, 0, 0),
 	    -A_EINVAL);
 	check_android("futex_bad_op",
 	    a6(ANDROID_SYS_futex, (long)&fut_word, 99, 0, 0, 0, 0), -A_ENOSYS);
@@ -794,18 +800,18 @@ mode_futex(void)
 	t0 = now_ns();
 	check_android("futex_wait_timeout",
 	    a6(ANDROID_SYS_futex, (long)&fut_word,
-	    ANDROID_FUTEX_WAIT | ANDROID_FUTEX_PRIVATE_FLAG, 0, (long)&ts, 0, 0),
-	    -A_ETIMEDOUT);
+	    ANDROID_FUTEX_WAIT | ANDROID_FUTEX_PRIVATE_FLAG, 0, (long)&ts,
+	    0, 0), -A_ETIMEDOUT);
 	t1 = now_ns();
-	if (t0 < 0 || t1 < t0)
+	if (t0 < 0 || t1 - t0 < ts.tv_nsec)
 		fail1("futex_timeout_clock", t1, t0);
 
 	ts.tv_sec = 0;
 	ts.tv_nsec = -1;
 	check_android("futex_bad_timespec",
 	    a6(ANDROID_SYS_futex, (long)&fut_word,
-	    ANDROID_FUTEX_WAIT | ANDROID_FUTEX_PRIVATE_FLAG, 0, (long)&ts, 0, 0),
-	    -A_EINVAL);
+	    ANDROID_FUTEX_WAIT | ANDROID_FUTEX_PRIVATE_FLAG, 0, (long)&ts,
+	    0, 0), -A_EINVAL);
 
 	/* Private wait and wake. */
 	fut_word = 0;
@@ -837,12 +843,14 @@ mode_futex(void)
 	fut_done = 0;
 	fut_errors = 0;
 	if (spawn_thread(futex_waiter,
-	    (void *)(long)ANDROID_FUTEX_WAIT, fut_stackb, sizeof(fut_stackb)) != 0) {
+	    (void *)(long)ANDROID_FUTEX_WAIT, fut_stackb,
+	    sizeof(fut_stackb)) != 0) {
 		fail1("futex_spawn_shared", 1, 0);
 		return;
 	}
 	n_sleep_ms(100);
-	r = a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAKE, 1, 0, 0, 0);
+	r = a6(ANDROID_SYS_futex, (long)&fut_word, ANDROID_FUTEX_WAKE, 1, 0,
+	    0, 0);
 	check_android("futex_wake_shared", r, 1);
 	wait_flag(&fut_done, 2000);
 	if (fut_done == 0)
@@ -943,7 +951,8 @@ mode_signal(void)
 	    sig_stack[2], futex_call, -A_EINTR);
 	check_interrupt("futex_restarted", SA_RESTART, kill_then_complete, -1,
 	    sig_stack[3], futex_call, 0);
-	ts.tv_sec = 10;
+	/* The end time of this timeout does not fit in a timespec. */
+	ts.tv_sec = INT64_MAX;
 	ts.tv_nsec = 0;
 	futex_call[4] = (long)&ts;
 	check_interrupt("futex_timed_interrupted", SA_RESTART, kill_after_ms,
@@ -991,11 +1000,13 @@ mixed_worker(void *arg)
 		v = (uint32_t)(iters ^ ((uint32_t)idx << 24) ^
 		    (uint32_t)p.v);
 		out = v;
-		r = a6(ANDROID_SYS_write, mix_pipes[idx][1], (long)&out, 4, 0, 0, 0);
+		r = a6(ANDROID_SYS_write, mix_pipes[idx][1], (long)&out, 4, 0,
+		    0, 0);
 		if (r.c != 0 || r.v != 4)
 			errors++;
 		in = 0;
-		r = a6(ANDROID_SYS_read, mix_pipes[idx][0], (long)&in, 4, 0, 0, 0);
+		r = a6(ANDROID_SYS_read, mix_pipes[idx][0], (long)&in, 4, 0,
+		    0, 0);
 		if (r.c != 0 || r.v != 4 || in != v)
 			errors++;
 		r = n6(SYS_write, mix_pipes[idx][1], (long)&out, 4, 0, 0, 0);
@@ -1071,7 +1082,8 @@ bench_one(int which, long n)
 		break;
 	case 1:
 		for (i = 0; i < n; i++)
-			r = android_syscall(ANDROID_SYS_getpid, 0, 0, 0, 0, 0, 0, &c);
+			r = android_syscall(ANDROID_SYS_getpid, 0, 0, 0, 0, 0,
+			    0, &c);
 		break;
 	default:
 		for (i = 0; i < n; i++)

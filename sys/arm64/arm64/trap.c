@@ -30,13 +30,13 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/asan.h>
+#include <sys/elf_common.h>
+#include <sys/exec.h>
 #include <sys/kernel.h>
 #include <sys/ktr.h>
 #include <sys/lock.h>
 #include <sys/msan.h>
 #include <sys/mutex.h>
-#include <sys/elf_common.h>
-#include <sys/exec.h>
 #include <sys/proc.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
@@ -231,22 +231,17 @@ svc_handler(struct thread *td, struct trapframe *frame)
 	u_int imm;
 
 	imm = frame->tf_esr & ESR_ELx_ISS_MASK;
-	if (__predict_true(imm == 0)) {
-		syscallenter(td);
-		syscallret(td);
-		/* Skip userret as syscallret already called it */
-		return (true);
-	}
-	if (__predict_false(imm == 1 &&
+	if (__predict_true(imm == 0) || (imm == 1 &&
 	    (td->td_proc->p_fctl0 & NT_FREEBSD_FCTL_ANDROID_SVC) != 0)) {
 		syscallenter(td);
 		syscallret(td);
 		/* Skip userret as syscallret already called it */
 		return (true);
+	} else {
+		call_trapsignal(td, SIGILL, ILL_ILLOPN, (void *)frame->tf_elr,
+		    ESR_ELx_EXCEPTION(frame->tf_esr));
+		return (false);
 	}
-	call_trapsignal(td, SIGILL, ILL_ILLOPN, (void *)frame->tf_elr,
-	    ESR_ELx_EXCEPTION(frame->tf_esr));
-	return (false);
 }
 
 static void
