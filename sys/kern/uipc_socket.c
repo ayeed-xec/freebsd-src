@@ -3890,8 +3890,9 @@ sosetopt(struct socket *so, struct sockopt *sopt)
 			break;
 
 		case SO_BINDTODEVICE:
-			if (so->so_proto->pr_domain->dom_family != AF_INET &&
-			    so->so_proto->pr_domain->dom_family != AF_INET6) {
+			if ((so->so_proto->pr_domain->dom_family != AF_INET &&
+			    so->so_proto->pr_domain->dom_family != AF_INET6) ||
+			    so->so_proto->pr_protocol == IPPROTO_SCTP) {
 				error = ENOPROTOOPT;
 				goto bad;
 			}
@@ -4284,8 +4285,9 @@ integer:
 			goto integer;
 
 		case SO_BINDTODEVICE:
-			if (so->so_proto->pr_domain->dom_family != AF_INET &&
-			    so->so_proto->pr_domain->dom_family != AF_INET6) {
+			if ((so->so_proto->pr_domain->dom_family != AF_INET &&
+			    so->so_proto->pr_domain->dom_family != AF_INET6) ||
+			    so->so_proto->pr_protocol == IPPROTO_SCTP) {
 				error = ENOPROTOOPT;
 				break;
 			}

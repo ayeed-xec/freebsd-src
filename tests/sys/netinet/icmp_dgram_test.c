@@ -144,7 +144,7 @@ ATF_TC_BODY(echo_as_user, tc)
 		len = sizeof(sin);
 		if (getsockname(s, (struct sockaddr *)&sin, &len) != 0)
 			_exit(3);
-		_exit(id != 0 ? 0 : 4);
+		_exit(id != 0 && sin.sin_port == id ? 0 : 4);
 	}
 	wait_child(pid);
 }
@@ -228,6 +228,18 @@ ATF_TC_BODY(rules, tc)
 	    (struct sockaddr *)&sin, sizeof(sin)) == -1);
 	ATF_CHECK_ERRNO(EINVAL, sendto(s, &icp, 4, 0,
 	    (struct sockaddr *)&sin, sizeof(sin)) == -1);
+
+	/* A broadcast needs SO_BROADCAST. */
+	icp.icmp_type = ICMP_ECHO;
+	sin.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	ATF_CHECK(sendto(s, &icp, ICMP_MINLEN, 0, (struct sockaddr *)&sin,
+	    sizeof(sin)) == -1);
+	ATF_CHECK_MSG(errno == EACCES || errno == EHOSTUNREACH, "%s",
+	    strerror(errno));
+	close(s);
+	s = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+	ATF_REQUIRE(s >= 0);
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
 	/* bind(2) gives the identifier, and a second socket cannot have it. */
 	sin.sin_port = htons(4321);

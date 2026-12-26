@@ -156,6 +156,13 @@ broadcast_body()
 	atf_check jexec h $H send ${Y}a 255.255.255.255 6666 broadcast
 	wait
 	atf_check -o inline:"ready\nfrom 203.0.113.1\n" cat bp
+
+	# A DHCP client has no address yet.
+	jexec h ifconfig ${Y}a inet 203.0.113.1 delete
+	start p bn recv - 6667 1 3
+	atf_check jexec h $H send ${Y}a 255.255.255.255 6667 broadcast
+	wait
+	atf_check -o inline:"ready\nfrom 0.0.0.0\n" cat bn
 }
 broadcast_cleanup()
 {
@@ -229,6 +236,23 @@ onlink_cleanup()
 	vnet_cleanup
 }
 
+atf_test_case reuse cleanup
+reuse_head()
+{
+	atf_set descr "A new interface does not get the sockets of an old one"
+	atf_set require.user root
+}
+reuse_body()
+{
+	setup
+	atf_check jexec h ifconfig lo7 create inet 192.0.2.1/32 up
+	atf_check jexec h $H reuse lo7 198.51.100.2
+}
+reuse_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_test_case tcp_listen cleanup
 tcp_listen_head()
 {
@@ -258,5 +282,6 @@ atf_init_test_cases()
 	atf_add_test_case broadcast
 	atf_add_test_case output6
 	atf_add_test_case onlink
+	atf_add_test_case reuse
 	atf_add_test_case tcp_listen
 }

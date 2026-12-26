@@ -761,7 +761,9 @@ ovpn_new_peer(struct ifnet *ifp, const nvlist_t *nvl)
 	}
 
 	/* Make sure this is really a UDP socket. */
-	if (so->so_type != SOCK_DGRAM || so->so_proto->pr_type != SOCK_DGRAM) {
+	if (so->so_type != SOCK_DGRAM ||
+	    so->so_proto->pr_type != SOCK_DGRAM ||
+	    so->so_proto->pr_protocol != IPPROTO_UDP) {
 		ret = EPROTOTYPE;
 		goto error_locked;
 	}

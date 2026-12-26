@@ -284,7 +284,8 @@ udp6_multi_input(struct mbuf *m, int off, int proto,
 		 * before, we should probably recheck now that the
 		 * inpcb lock is (supposed to be) held.
 		 */
-		if (!in_pcbbindif_match(inp, if_getindex(m->m_pkthdr.rcvif)))
+		if (!in_pcbbindif_match(inp,
+		    in_pcbbindif_id(m->m_pkthdr.rcvif)))
 			continue;
 		/*
 		 * Handle socket delivery policy for any-source

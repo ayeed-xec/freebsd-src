@@ -273,7 +273,8 @@ ip_output_send(struct inpcb *inp, struct ifnet *ifp, struct mbuf *m,
 		m->m_pkthdr.csum_flags |= CSUM_SND_TAG;
 	}
 
-	if (inp != NULL && inp->inp_bindif == ifp->if_index &&
+	if (inp != NULL && inp->inp_bindif != 0 &&
+	    inp->inp_bindif == in_pcbbindif_id(ifp) &&
 	    gw->sa_family == AF_INET &&
 	    (m->m_flags & (M_BCAST | M_MCAST)) == 0)
 		arp_onlink(ifp, gw);
@@ -481,7 +482,7 @@ again:
 		 * it: by the route if the route is on that interface, else
 		 * to the destination as an on-link address.
 		 */
-		ifp = ifnet_byindex(inp->inp_bindif);
+		ifp = in_pcbbindif_ifp(inp->inp_bindif);
 		if (ifp == NULL) {
 			error = ENXIO;
 			goto bad;

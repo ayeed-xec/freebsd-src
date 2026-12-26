@@ -1940,7 +1940,8 @@ icmp6_rip6_input(struct mbuf **mp, int off)
 		if (ICMP6_FILTER_WILLBLOCK(icmp6->icmp6_type,
 		    inp->in6p_icmp6filt))
 			continue;
-		if (!in_pcbbindif_match(inp, m->m_pkthdr.rcvif->if_index))
+		if (!in_pcbbindif_match(inp,
+		    in_pcbbindif_id(m->m_pkthdr.rcvif)))
 			continue;
 		/* An ICMPv6 datagram socket gets its echo replies only. */
 		if (inp->inp_socket->so_type == SOCK_DGRAM &&

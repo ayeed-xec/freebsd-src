@@ -363,7 +363,7 @@ rip_input(struct mbuf **mp, int *offp, int proto)
 			 * packets from that FIB.
 			 */
 			continue;
-		if (!in_pcbbindif_match(inp, if_getindex(ifp)))
+		if (!in_pcbbindif_match(inp, in_pcbbindif_id(ifp)))
 			continue;
 		appended += rip_append(inp, ctx.ip, m, &ripsrc);
 	}
@@ -384,7 +384,7 @@ rip_input(struct mbuf **mp, int *offp, int proto)
 			continue;
 		if (V_rip_bind_all_fibs == 0 && fib != inp->inp_inc.inc_fibnum)
 			continue;
-		if (!in_pcbbindif_match(inp, if_getindex(ifp)))
+		if (!in_pcbbindif_match(inp, in_pcbbindif_id(ifp)))
 			continue;
 
 		/*
@@ -486,8 +486,10 @@ rip_send(struct socket *so, int pruflags, struct mbuf *m, struct sockaddr *nam,
 		dst = &((struct sockaddr_in *)nam)->sin_addr.s_addr;
 	}
 
-	flags = ((so->so_options & SO_DONTROUTE) ? IP_ROUTETOIF : 0) |
-	    IP_ALLOWBROADCAST;
+	flags = (so->so_options & SO_DONTROUTE) ? IP_ROUTETOIF : 0;
+	if (so->so_type != SOCK_DGRAM ||
+	    (so->so_options & SO_BROADCAST) != 0)
+		flags |= IP_ALLOWBROADCAST;
 
 	/*
 	 * If the user handed us a complete IP packet, use it.  Otherwise,
@@ -1148,6 +1150,7 @@ struct protosw rip_protosw = {
 	.pr_sosetlabel =	in_pcbsosetlabel,
 	.pr_close =		rip_close
 };
+#endif /* INET */
 
 /*
  * The ICMP datagram socket, SOCK_DGRAM with IPPROTO_ICMP (the "ping socket"
@@ -1164,6 +1167,7 @@ VNET_DEFINE_STATIC(gid_t, ping_group_max) = 0;
 static struct sx icmp_dgram_id_lock;
 SX_SYSINIT(icmp_dgram_id_lock, &icmp_dgram_id_lock, "icmp dgram ids");
 
+#ifdef INET
 static int
 sysctl_ping_group_range(SYSCTL_HANDLER_ARGS)
 {
@@ -1186,6 +1190,7 @@ SYSCTL_PROC(_net_inet_icmp, OID_AUTO, ping_group_range,
     CTLFLAG_VNET | CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     sysctl_ping_group_range, "A",
     "Groups that can open an ICMP datagram socket (min max)");
+#endif
 
 /*
  * An ICMP datagram socket needs a group in the range, or the privilege of
@@ -1241,6 +1246,7 @@ icmp_dgram_setid(struct inpcb *inp, uint16_t id)
 	int error;
 
 	error = 0;
+	cand = 0;
 	sx_xlock(&icmp_dgram_id_lock);
 	if (inp->inp_lport != 0) {
 		if (id != 0 && id != inp->inp_lport)
@@ -1249,22 +1255,27 @@ icmp_dgram_setid(struct inpcb *inp, uint16_t id)
 		if (icmp_dgram_id_used(id))
 			error = EADDRINUSE;
 		else
-			inp->inp_lport = id;
+			cand = id;
 	} else {
+		error = EADDRINUSE;
 		cand = arc4random();
-		for (i = 0; i < UINT16_MAX; i++, cand++) {
-			if (cand != 0 && !icmp_dgram_id_used(htons(cand))) {
-				inp->inp_lport = htons(cand);
+		for (i = 0; i <= UINT16_MAX; i++, cand++) {
+			if (cand != 0 && !icmp_dgram_id_used(cand)) {
+				error = 0;
 				break;
 			}
 		}
-		if (inp->inp_lport == 0)
-			error = EADDRINUSE;
+	}
+	if (error == 0 && inp->inp_lport == 0) {
+		INP_WLOCK(inp);
+		inp->inp_lport = cand;
+		INP_WUNLOCK(inp);
 	}
 	sx_xunlock(&icmp_dgram_id_lock);
 	return (error);
 }
 
+#ifdef INET
 static int
 icmp_dgram_attach(struct socket *so, int proto, struct thread *td)
 {

@@ -714,7 +714,7 @@ static int
 selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
     struct ip6_moptions *mopts, struct route_in6 *ro,
     struct ifnet **retifp, struct nhop_object **retnh, int norouteok,
-    u_int fibnum, uint32_t flowid, u_int bindif)
+    u_int fibnum, uint32_t flowid, uint32_t bindif)
 {
 	int error = 0;
 	struct ifnet *ifp = NULL;
@@ -743,7 +743,7 @@ selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
 	    mopts->im6o_multicast_ifp != NULL)) {
 		struct nhop_object *bnh;
 
-		ifp = ifnet_byindex(bindif);
+		ifp = in_pcbbindif_ifp(bindif);
 		if (ifp == NULL) {
 			*retifp = NULL;
 			*retnh = NULL;
@@ -813,7 +813,7 @@ selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
 static int
 in6_selectif(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
     struct ip6_moptions *mopts, struct ifnet **retifp,
-    struct ifnet *oifp, u_int fibnum, u_int bindif)
+    struct ifnet *oifp, u_int fibnum, uint32_t bindif)
 {
 	int error;
 	struct route_in6 sro;
@@ -830,8 +830,8 @@ in6_selectif(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
 
 	if (nh != NULL)
 		nh_flags = nh->nh_flags;
-	if (nh != NULL && nh == sro.ro_nh)
-		NH_FREE(nh);
+	if (sro.ro_nh != NULL)
+		NH_FREE(sro.ro_nh);
 
 	if (error != 0) {
 		/* Help ND. See oifp comment in in6_selectsrc(). */
@@ -873,7 +873,7 @@ int
 in6_selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
     struct ip6_moptions *mopts, struct route_in6 *ro,
     struct ifnet **retifp, struct nhop_object **retnh, u_int fibnum,
-    uint32_t flowid, u_int bindif)
+    uint32_t flowid, uint32_t bindif)
 {
 	MPASS(retifp != NULL);
 	MPASS(retnh != NULL);

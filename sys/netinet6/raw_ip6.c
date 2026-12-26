@@ -232,7 +232,7 @@ rip6_input(struct mbuf **mp, int *offp, int proto)
 			 * packets from that FIB.
 			 */
 			continue;
-		if (!in_pcbbindif_match(inp, ifp->if_index))
+		if (!in_pcbbindif_match(inp, in_pcbbindif_id(ifp)))
 			continue;
 		if (inp->in6p_cksum != -1) {
 			RIP6STAT_INC(rip6s_isum);

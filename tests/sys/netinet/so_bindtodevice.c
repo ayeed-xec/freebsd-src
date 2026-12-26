@@ -37,6 +37,8 @@
  *		send one UDP datagram
  *	so_bindtodevice send6 IFNAME ADDR PORT
  *		send one UDP datagram over IPv6
+ *	so_bindtodevice reuse IFNAME ADDR
+ *		make the interface again and check that the binding is gone
  *	so_bindtodevice ping IFNAME ADDR
  *		send one ICMP echo request on a raw socket
  *	so_bindtodevice listen IFNAME PORT TIMEOUT
@@ -239,6 +241,36 @@ do_send6(const char *ifname, const char *addr, int port)
 }
 
 static int
+do_reuse(const char *ifname, const char *addr)
+{
+	struct sockaddr_in sin;
+	char buf[128];
+	socklen_t len;
+	u_int idx;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		err(1, "socket");
+	bind_dev(s, ifname);
+	idx = if_nametoindex(ifname);
+	snprintf(buf, sizeof(buf), "ifconfig %s destroy && "
+	    "ifconfig %s create inet 192.0.2.1/32 up", ifname, ifname);
+	if (system(buf) != 0)
+		errx(1, "cannot make %s again", ifname);
+	if (if_nametoindex(ifname) != idx)
+		warnx("the index of %s changed", ifname);
+	sin_init(&sin, addr, 5555);
+	check_errno(sendto(s, "x", 1, 0, (struct sockaddr *)&sin,
+	    sizeof(sin)), ENXIO, "send");
+	len = sizeof(buf);
+	if (getsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, buf, &len) != 0 ||
+	    buf[0] != '\0')
+		errx(1, "the socket is bound to the new interface");
+	return (0);
+}
+
+static int
 do_ping(const char *ifname, const char *addr)
 {
 	struct sockaddr_in sin;
@@ -304,10 +336,13 @@ main(int argc, char **argv)
 		return (do_send(argv[2], argv[3], atoi(argv[4]), argc == 6));
 	if (argc == 5 && strcmp(argv[1], "send6") == 0)
 		return (do_send6(argv[2], argv[3], atoi(argv[4])));
+	if (argc == 4 && strcmp(argv[1], "reuse") == 0)
+		return (do_reuse(argv[2], argv[3]));
 	if (argc == 4 && strcmp(argv[1], "ping") == 0)
 		return (do_ping(argv[2], argv[3]));
 	if (argc == 5 && strcmp(argv[1], "listen") == 0)
 		return (do_listen(argv[2], atoi(argv[3]), atoi(argv[4])));
 	errx(1,
-	    "usage: so_bindtodevice options|recv|send|send6|ping|listen ...");
+	    "usage: so_bindtodevice "
+	    "options|recv|send|send6|reuse|ping|listen ...");
 }

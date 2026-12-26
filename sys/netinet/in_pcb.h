@@ -193,7 +193,7 @@ struct inpcb {
 	smr_seq_t inp_smr;		/* (i) sequence number at disconnect */
 	struct m_snd_tag *inp_snd_tag;	/* (i) send tag for outgoing mbufs */
 	uint32_t inp_flowtype;		/* (x) M_HASHTYPE value */
-	u_int	inp_bindif;		/* (i) SO_BINDTODEVICE ifindex */
+	uint32_t inp_bindif;		/* (i) SO_BINDTODEVICE interface */
 
 	/* Local and foreign ports, local and foreign addr. */
 	struct	in_conninfo inp_inc;	/* (i,h) list for PCB's local port */
@@ -687,6 +687,9 @@ int	in_pcbbind(struct inpcb *, struct sockaddr_in *, int, struct ucred *);
 int	in_pcbbind_setup(struct inpcb *, struct sockaddr_in *, in_addr_t *,
 	    u_short *, int, struct ucred *);
 int	in_pcbbindif_ctl(struct inpcb *, struct sockopt *);
+uint32_t in_pcbbindif_id(struct ifnet *);
+struct ifnet *
+	in_pcbbindif_ifp(uint32_t);
 int	in_pcbconnect(struct inpcb *, struct sockaddr_in *, struct ucred *);
 void	in_pcbdisconnect(struct inpcb *);
 void	in_pcbdrop(struct inpcb *);
@@ -705,12 +708,13 @@ void	in_pcbref(struct inpcb *);
 
 /*
  * A socket bound to an interface (SO_BINDTODEVICE) takes only the packets of
- * that interface.  An index of 0 is no filter.
+ * that interface.  A bindif of 0 is no filter.
  */
 static inline bool
-in_pcbbindif_match(const struct inpcb *inp, u_int ifidx)
+in_pcbbindif_match(const struct inpcb *inp, uint32_t bindif)
 {
-	return (inp->inp_bindif == 0 || ifidx == 0 || inp->inp_bindif == ifidx);
+	return (inp->inp_bindif == 0 || bindif == 0 ||
+	    inp->inp_bindif == bindif);
 }
 
 bool	in_pcbrele(struct inpcb *, inp_lookup_t);

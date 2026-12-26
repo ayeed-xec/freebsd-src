@@ -365,7 +365,8 @@ ip6_output_send(struct inpcb *inp, struct ifnet *ifp, struct ifnet *origifp,
 		m->m_pkthdr.csum_flags |= CSUM_SND_TAG;
 	}
 
-	if (inp != NULL && inp->inp_bindif == ifp->if_index &&
+	if (inp != NULL && inp->inp_bindif != 0 &&
+	    inp->inp_bindif == in_pcbbindif_id(ifp) &&
 	    dst->sin6_family == AF_INET6 &&
 	    !IN6_IS_ADDR_MULTICAST(&dst->sin6_addr))
 		nd6_onlink(ifp, dst);
@@ -677,7 +678,7 @@ again:
 			RO_INVALIDATE_CACHE(ro);
 		/* The route of a bound socket must be on its interface. */
 		if (ro->ro_nh != NULL && inp != NULL && inp->inp_bindif != 0 &&
-		    ro->ro_nh->nh_aifp->if_index != inp->inp_bindif)
+		    in_pcbbindif_id(ro->ro_nh->nh_aifp) != inp->inp_bindif)
 			RO_INVALIDATE_CACHE(ro);
 
 		if (ro->ro_nh != NULL && fwd_tag == NULL &&
@@ -769,8 +770,8 @@ again:
 			nh = fib6_lookup(fibnum, &kdst, scopeid, NHR_NONE,
 			    m->m_pkthdr.flowid);
 			if (nh == NULL ||
-			    nh->nh_aifp->if_index != inp->inp_bindif) {
-				ifp = ifnet_byindex(inp->inp_bindif);
+			    in_pcbbindif_id(nh->nh_aifp) != inp->inp_bindif) {
+				ifp = in_pcbbindif_ifp(inp->inp_bindif);
 				if (ifp == NULL) {
 					error = ENXIO;
 					goto bad;

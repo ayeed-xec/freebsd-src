@@ -188,9 +188,9 @@ void kmod_ipstat_dec(int statnum);
 
 struct ip;
 struct inpcb;
-struct thread;
 struct route;
 struct sockopt;
+struct thread;
 struct inpcbinfo;
 
 VNET_DECLARE(int, ip_defttl);			/* default IP ttl */

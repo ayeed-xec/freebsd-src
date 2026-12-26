@@ -980,7 +980,7 @@ out:
 static bool
 in6_pcblookup_exact_match(const struct inpcb *inp, const struct in6_addr *faddr,
     u_short fport, const struct in6_addr *laddr, u_short lport,
-    u_int ifidx)
+    uint32_t bindif)
 {
 	/* XXX inp locking */
 	if ((inp->inp_vflag & INP_IPV6) == 0)
@@ -988,7 +988,7 @@ in6_pcblookup_exact_match(const struct inpcb *inp, const struct in6_addr *faddr,
 	if (IN6_ARE_ADDR_EQUAL(&inp->in6p_faddr, faddr) &&
 	    IN6_ARE_ADDR_EQUAL(&inp->in6p_laddr, laddr) &&
 	    inp->inp_fport == fport && inp->inp_lport == lport &&
-	    in_pcbbindif_match(inp, ifidx))
+	    in_pcbbindif_match(inp, bindif))
 		return (true);
 	return (false);
 }
@@ -996,7 +996,7 @@ in6_pcblookup_exact_match(const struct inpcb *inp, const struct in6_addr *faddr,
 static struct inpcb *
 in6_pcblookup_hash_exact(struct inpcbinfo *pcbinfo,
     const struct in6_addr *faddr, u_short fport,
-    const struct in6_addr *laddr, u_short lport, u_int ifidx)
+    const struct in6_addr *laddr, u_short lport, uint32_t bindif)
 {
 	struct inpcbhead *head;
 	struct inpcb *inp;
@@ -1010,7 +1010,7 @@ in6_pcblookup_hash_exact(struct inpcbinfo *pcbinfo,
 	    pcbinfo->ipi_hashmask)];
 	CK_LIST_FOREACH(inp, head, inp_hash_exact) {
 		if (in6_pcblookup_exact_match(inp, faddr, fport, laddr, lport,
-		    ifidx))
+		    bindif))
 			return (inp);
 	}
 	return (NULL);
@@ -1024,7 +1024,7 @@ typedef enum {
 
 static inp_lookup_match_t
 in6_pcblookup_wild_match(const struct inpcb *inp, const struct in6_addr *laddr,
-    u_short lport, int fib, u_int ifidx)
+    u_short lport, int fib, uint32_t bindif)
 {
 	/* XXX inp locking */
 	if ((inp->inp_vflag & INP_IPV6) == 0)
@@ -1034,7 +1034,7 @@ in6_pcblookup_wild_match(const struct inpcb *inp, const struct in6_addr *laddr,
 		return (INPLOOKUP_MATCH_NONE);
 	if (fib != RT_ALL_FIBS && inp->inp_inc.inc_fibnum != fib)
 		return (INPLOOKUP_MATCH_NONE);
-	if (!in_pcbbindif_match(inp, ifidx))
+	if (!in_pcbbindif_match(inp, bindif))
 		return (INPLOOKUP_MATCH_NONE);
 	if (IN6_IS_ADDR_UNSPECIFIED(&inp->in6p_laddr))
 		return (INPLOOKUP_MATCH_WILD);
@@ -1048,7 +1048,7 @@ in6_pcblookup_wild_match(const struct inpcb *inp, const struct in6_addr *laddr,
 static struct inpcb *
 in6_pcblookup_hash_wild_smr(struct inpcbinfo *pcbinfo,
     const struct in6_addr *laddr, u_short lport, int fib,
-    const inp_lookup_t lockflags, u_int ifidx)
+    const inp_lookup_t lockflags, uint32_t bindif)
 {
 	struct inpcbhead *head;
 	struct inpcb *inp;
@@ -1062,13 +1062,13 @@ in6_pcblookup_hash_wild_smr(struct inpcbinfo *pcbinfo,
 		inp_lookup_match_t match;
 
 		match = in6_pcblookup_wild_match(inp, laddr, lport, fib,
-		    ifidx);
+		    bindif);
 		if (match == INPLOOKUP_MATCH_NONE)
 			continue;
 
 		if (__predict_true(inp_smr_lock(inp, lockflags))) {
 			match = in6_pcblookup_wild_match(inp, laddr, lport,
-			    fib, ifidx);
+			    fib, bindif);
 			if (match != INPLOOKUP_MATCH_NONE &&
 			    prison_check_ip6_locked(inp->inp_cred->cr_prison,
 			    laddr) == 0)
@@ -1087,7 +1087,7 @@ in6_pcblookup_hash_wild_smr(struct inpcbinfo *pcbinfo,
 
 static struct inpcb *
 in6_pcblookup_hash_wild_locked(struct inpcbinfo *pcbinfo,
-    const struct in6_addr *laddr, u_short lport, int fib, u_int ifidx)
+    const struct in6_addr *laddr, u_short lport, int fib, uint32_t bindif)
 {
 	struct inpcbhead *head;
 	struct inpcb *inp, *jail_wild, *local_exact, *local_wild;
@@ -1109,7 +1109,7 @@ in6_pcblookup_hash_wild_locked(struct inpcbinfo *pcbinfo,
 		bool injail;
 
 		match = in6_pcblookup_wild_match(inp, laddr, lport, fib,
-		    ifidx);
+		    bindif);
 		if (match == INPLOOKUP_MATCH_NONE)
 			continue;
 
@@ -1149,7 +1149,7 @@ static struct inpcb *
 in6_pcblookup_hash_locked_if(struct inpcbinfo *pcbinfo,
     const struct in6_addr *faddr, u_int fport_arg,
     const struct in6_addr *laddr, u_int lport_arg,
-    int lookupflags, uint8_t numa_domain, int fib, u_int ifidx)
+    int lookupflags, uint8_t numa_domain, int fib, uint32_t bindif)
 {
 	struct inpcb *inp;
 	u_short fport = fport_arg, lport = lport_arg;
@@ -1163,7 +1163,7 @@ in6_pcblookup_hash_locked_if(struct inpcbinfo *pcbinfo,
 	INP_HASH_LOCK_ASSERT(pcbinfo);
 
 	inp = in6_pcblookup_hash_exact(pcbinfo, faddr, fport, laddr, lport,
-	    ifidx);
+	    bindif);
 	if (inp != NULL)
 		return (inp);
 
@@ -1172,7 +1172,7 @@ in6_pcblookup_hash_locked_if(struct inpcbinfo *pcbinfo,
 		    lport, numa_domain, fib);
 		if (inp == NULL) {
 			inp = in6_pcblookup_hash_wild_locked(pcbinfo,
-			    laddr, lport, fib, ifidx);
+			    laddr, lport, fib, bindif);
 		}
 	}
 	return (inp);
@@ -1191,7 +1191,7 @@ in6_pcblookup_hash_locked(struct inpcbinfo *pcbinfo,
 static struct inpcb *
 in6_pcblookup_hash(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
     u_int fport, const struct in6_addr *laddr, u_int lport, int lookupflags,
-    uint8_t numa_domain, int fib, u_int ifidx)
+    uint8_t numa_domain, int fib, uint32_t bindif)
 {
 	struct inpcb *inp;
 	const inp_lookup_t lockflags = lookupflags & INPLOOKUP_LOCKMASK;
@@ -1201,7 +1201,7 @@ in6_pcblookup_hash(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 
 	INP_HASH_WLOCK(pcbinfo);
 	inp = in6_pcblookup_hash_locked_if(pcbinfo, faddr, fport, laddr, lport,
-	    lookupflags & ~INPLOOKUP_LOCKMASK, numa_domain, fib, ifidx);
+	    lookupflags & ~INPLOOKUP_LOCKMASK, numa_domain, fib, bindif);
 	if (inp != NULL && !inp_trylock(inp, lockflags)) {
 		in_pcbref(inp);
 		INP_HASH_WUNLOCK(pcbinfo);
@@ -1218,7 +1218,7 @@ in6_pcblookup_hash(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 static struct inpcb *
 in6_pcblookup_hash_smr(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
     u_int fport_arg, const struct in6_addr *laddr, u_int lport_arg,
-    int lookupflags, uint8_t numa_domain, int fib, u_int ifidx)
+    int lookupflags, uint8_t numa_domain, int fib, uint32_t bindif)
 {
 	struct inpcb *inp;
 	const inp_lookup_t lockflags = lookupflags & INPLOOKUP_LOCKMASK;
@@ -1231,11 +1231,11 @@ in6_pcblookup_hash_smr(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 
 	smr_enter(pcbinfo->ipi_smr);
 	inp = in6_pcblookup_hash_exact(pcbinfo, faddr, fport, laddr, lport,
-	    ifidx);
+	    bindif);
 	if (inp != NULL) {
 		if (__predict_true(inp_smr_lock(inp, lockflags))) {
 			if (__predict_true(in6_pcblookup_exact_match(inp,
-			    faddr, fport, laddr, lport, ifidx)))
+			    faddr, fport, laddr, lport, bindif)))
 				return (inp);
 			inp_unlock(inp, lockflags);
 		}
@@ -1244,7 +1244,7 @@ in6_pcblookup_hash_smr(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 		 * out from under us.  Fall back to a precise search.
 		 */
 		return (in6_pcblookup_hash(pcbinfo, faddr, fport, laddr, lport,
-		    lookupflags, numa_domain, fib, ifidx));
+		    lookupflags, numa_domain, fib, bindif));
 	}
 
 	if ((lookupflags & INPLOOKUP_WILDCARD) != 0) {
@@ -1253,7 +1253,7 @@ in6_pcblookup_hash_smr(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 		if (inp != NULL) {
 			if (__predict_true(inp_smr_lock(inp, lockflags))) {
 				if (__predict_true(in6_pcblookup_wild_match(inp,
-				    laddr, lport, fib, ifidx) !=
+				    laddr, lport, fib, bindif) !=
 				    INPLOOKUP_MATCH_NONE))
 					return (inp);
 				inp_unlock(inp, lockflags);
@@ -1261,11 +1261,11 @@ in6_pcblookup_hash_smr(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 			inp = INP_LOOKUP_AGAIN;
 		} else {
 			inp = in6_pcblookup_hash_wild_smr(pcbinfo, laddr, lport,
-			    fib, lockflags, ifidx);
+			    fib, lockflags, bindif);
 		}
 		if (inp == INP_LOOKUP_AGAIN) {
 			return (in6_pcblookup_hash(pcbinfo, faddr, fport, laddr,
-			    lport, lookupflags, numa_domain, fib, ifidx));
+			    lport, lookupflags, numa_domain, fib, bindif));
 		}
 	}
 
@@ -1288,7 +1288,7 @@ in6_pcblookup(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 
 	fib = (lookupflags & INPLOOKUP_FIB) ? if_getfib(ifp) : RT_ALL_FIBS;
 	return (in6_pcblookup_hash_smr(pcbinfo, faddr, fport, laddr, lport,
-	    lookupflags, M_NODOM, fib, ifp != NULL ? if_getindex(ifp) : 0));
+	    lookupflags, M_NODOM, fib, in_pcbbindif_id(ifp)));
 }
 
 struct inpcb *
@@ -1302,7 +1302,7 @@ in6_pcblookup_mbuf(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 	fib = (lookupflags & INPLOOKUP_FIB) ? M_GETFIB(m) : RT_ALL_FIBS;
 	return (in6_pcblookup_hash_smr(pcbinfo, faddr, fport, laddr, lport,
 	    lookupflags, m->m_pkthdr.numa_domain, fib,
-	    ifp != NULL ? if_getindex(ifp) : 0));
+	    in_pcbbindif_id(ifp)));
 }
 
 void
