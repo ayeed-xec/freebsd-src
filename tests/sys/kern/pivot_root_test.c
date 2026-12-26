@@ -322,11 +322,144 @@ ATF_TC_CLEANUP(no_mount, tc)
 	cleanup("pivot_root_nomount");
 }
 
+/*
+ * Start NRACE processes that enter the jail while another process calls
+ * pivot_root(2): by jail_attach(2) after different delays, or by fork(2) in a
+ * loop from a process of the jail.  After the call each of them must have the
+ * new root.
+ */
+#define	NRACE	8
+#define	NFORK	64
+
+static void
+check_root(int fd)
+{
+	char c;
+
+	/* The test closes the other end after the call. */
+	(void)read(fd, &c, 1);
+	_exit(access("/newmark", F_OK) == 0 ? 0 : 3);
+}
+
+/* Fork children until the new root is there, and check all of them. */
+static void
+fork_children(int fd)
+{
+	int error, i, n, status;
+	pid_t pid;
+
+	error = 0;
+	for (n = 0; n < NFORK; n++) {
+		pid = fork();
+		if (pid == 0)
+			check_root(fd);
+		if (pid < 0)
+			_exit(4);
+		if (access("/newmark", F_OK) == 0)
+			break;
+	}
+	for (i = 0; i < MIN(n + 1, NFORK); i++) {
+		if (wait(&status) < 0)
+			_exit(5);
+		if (status != 0)
+			error = 3;
+	}
+	_exit(error);
+}
+
+static void
+race(const char *name, bool forks)
+{
+	pid_t pid, pids[NRACE];
+	int done[2], go[2], i, jid, round;
+	char c;
+
+	ATF_REQUIRE(mkdir("root", 0755) == 0);
+	for (round = 0; round < 200; round++) {
+		mount_tmpfs("root/new");
+		ATF_REQUIRE(mkdir("root/new/old", 0755) == 0);
+		make_file("root/new/newmark");
+		jid = make_jail(name, true);
+		ATF_REQUIRE(pipe(go) == 0);
+		ATF_REQUIRE(pipe(done) == 0);
+
+		pid = start_in_jail(jid, "/");
+		if (pid == 0) {
+			close(go[1]);
+			(void)read(go[0], &c, 1);
+			/* A sleep is too coarse to meet an attach. */
+			for (i = arc4random_uniform(400); i > 0; i--)
+				(void)getppid();
+			_exit(pivot_root("/new", "/new/old") == 0 ? 0 : 1);
+		}
+		for (i = 0; i < NRACE; i++) {
+			pids[i] = forks ? start_in_jail(jid, "/") : fork();
+			ATF_REQUIRE(pids[i] >= 0);
+			if (pids[i] != 0)
+				continue;
+			close(go[1]);
+			close(done[1]);
+			(void)read(go[0], &c, 1);
+			if (forks)
+				fork_children(done[0]);
+			if (jail_attach(jid) != 0)
+				_exit(2);
+			check_root(done[0]);
+		}
+		close(go[0]);
+		close(go[1]);
+		wait_child(pid);
+		if (!forks)
+			usleep(20000);
+		close(done[0]);
+		close(done[1]);
+		for (i = 0; i < NRACE; i++)
+			wait_child(pids[i]);
+
+		ATF_REQUIRE(jail_remove(jid) == 0);
+		ATF_REQUIRE(unmount("root/new/old", MNT_FORCE) == 0);
+		ATF_REQUIRE(unmount("root/new", MNT_FORCE) == 0);
+		ATF_REQUIRE(rmdir("root/new") == 0);
+	}
+}
+
+ATF_TC_WITH_CLEANUP(attach_race);
+ATF_TC_HEAD(attach_race, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "nullfs tmpfs");
+}
+ATF_TC_BODY(attach_race, tc)
+{
+	race("pivot_root_attach", false);
+}
+ATF_TC_CLEANUP(attach_race, tc)
+{
+	cleanup("pivot_root_attach");
+}
+
+ATF_TC_WITH_CLEANUP(fork_race);
+ATF_TC_HEAD(fork_race, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "nullfs tmpfs");
+}
+ATF_TC_BODY(fork_race, tc)
+{
+	race("pivot_root_fork", true);
+}
+ATF_TC_CLEANUP(fork_race, tc)
+{
+	cleanup("pivot_root_fork");
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, basic);
 	ATF_TP_ADD_TC(tp, other_processes);
 	ATF_TP_ADD_TC(tp, errors);
 	ATF_TP_ADD_TC(tp, no_mount);
+	ATF_TP_ADD_TC(tp, attach_race);
+	ATF_TP_ADD_TC(tp, fork_race);
 	return (atf_no_error());
 }

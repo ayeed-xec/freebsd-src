@@ -4480,21 +4480,29 @@ pwd_set_rootvnode(void)
 /*
  * Give the processes of prison `pr' whose current, root, jail or alternate
  * root directory is `olddp' the directory `newdp' in its place, for
- * pivot_root(2).  Child prisons do not change.  The caller holds
- * allproc_lock.
+ * pivot_root(2) and jail_attach(2).  Child prisons do not change.  The
+ * caller holds allproc_lock.
+ *
+ * Return true if a child of fork(2) is on the list and does not have the
+ * directories of its parent yet.  The caller must then drop its locks, wait
+ * and call again: the fork can need them to go on.
  */
-void
+bool
 pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
 {
 	struct pwddesc *pdp;
 	struct pwd *newpwd, *oldpwd;
 	struct proc *p;
+	bool again;
 
 	sx_assert(&allproc_lock, SA_LOCKED);
 	newpwd = pwd_alloc();
+	again = false;
 	LIST_FOREACH(p, &pr->pr_proclist, p_jaillist) {
 		PROC_LOCK(p);
 		pdp = pdhold(p);
+		if (pdp == NULL && p->p_state == PRS_NEW)
+			again = true;
 		PROC_UNLOCK(p);
 		if (pdp == NULL)
 			continue;
@@ -4533,6 +4541,7 @@ pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
 		newpwd = pwd_alloc();
 	}
 	pwd_drop(newpwd);
+	return (again);
 }
 
 /*
@@ -4552,7 +4561,9 @@ mountcheckdirs(struct vnode *olddp, struct vnode *newdp)
 		return;
 	nrele = 0;
 	newpwd = pwd_alloc();
+	/* pivot_root(2) must see the processes and the prisons in one state. */
 	sx_slock(&allproc_lock);
+	sx_slock(&allprison_lock);
 	FOREACH_PROC_IN_SYSTEM(p) {
 		PROC_LOCK(p);
 		pdp = pdhold(p);
@@ -4593,8 +4604,6 @@ mountcheckdirs(struct vnode *olddp, struct vnode *newdp)
 		pddrop(pdp);
 		newpwd = pwd_alloc();
 	}
-	sx_sunlock(&allproc_lock);
-	pwd_drop(newpwd);
 	if (rootvnode == olddp) {
 		vrefact(newdp);
 		rootvnode = newdp;
@@ -4607,7 +4616,6 @@ mountcheckdirs(struct vnode *olddp, struct vnode *newdp)
 		nrele++;
 	}
 	mtx_unlock(&prison0.pr_mtx);
-	sx_slock(&allprison_lock);
 	TAILQ_FOREACH(pr, &allprison, pr_list) {
 		mtx_lock(&pr->pr_mtx);
 		if (pr->pr_root == olddp) {
@@ -4618,6 +4626,8 @@ mountcheckdirs(struct vnode *olddp, struct vnode *newdp)
 		mtx_unlock(&pr->pr_mtx);
 	}
 	sx_sunlock(&allprison_lock);
+	sx_sunlock(&allproc_lock);
+	pwd_drop(newpwd);
 	while (nrele--)
 		vrele(olddp);
 }

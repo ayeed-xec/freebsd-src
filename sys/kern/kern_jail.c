@@ -3000,6 +3000,7 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 {
 	struct proc *p;
 	struct ucred *newcred, *oldcred;
+	struct vnode *rvp;
 	int error;
 
 	mtx_assert(&pr->pr_mtx, MA_OWNED);
@@ -3019,6 +3020,9 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 	}
 	refcount_acquire(&pr->pr_uref);
 	drflags |= PD_DEUREF;
+	/* pivot_root(2) can change the root when the prison is not locked. */
+	rvp = pr->pr_root;
+	vrefact(rvp);
 	mtx_unlock(&pr->pr_mtx);
 	drflags &= ~PD_LOCKED;
 
@@ -3026,6 +3030,7 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 	error = osd_jail_call(pr, PR_METHOD_ATTACH, td);
 	if (error) {
 		prison_deref(pr, drflags);
+		vrele(rvp);
 		return (error);
 	}
 	sx_unlock(&allprison_lock);
@@ -3039,15 +3044,15 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 	if (error)
 		goto e_revert_osd;
 
-	vn_lock(pr->pr_root, LK_EXCLUSIVE | LK_RETRY);
-	if ((error = change_dir(pr->pr_root, td)) != 0)
+	vn_lock(rvp, LK_EXCLUSIVE | LK_RETRY);
+	if ((error = change_dir(rvp, td)) != 0)
 		goto e_unlock;
 #ifdef MAC
-	if ((error = mac_vnode_check_chroot(td->td_ucred, pr->pr_root)))
+	if ((error = mac_vnode_check_chroot(td->td_ucred, rvp)))
 		goto e_unlock;
 #endif
-	VOP_UNLOCK(pr->pr_root);
-	if ((error = pwd_chroot_chdir(td, pr->pr_root)))
+	VOP_UNLOCK(rvp);
+	if ((error = pwd_chroot_chdir(td, rvp)))
 		goto e_revert_osd;
 
 	newcred = crget();
@@ -3073,6 +3078,17 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 	crfree(newcred);
 #endif
 	prison_proc_relink(oldcred->cr_prison, pr, p);
+	/*
+	 * A change of the root before the relink did not find this process.
+	 * The children of other processes are left to that change.
+	 */
+	sx_slock(&allproc_lock);
+	sx_xlock(&allprison_lock);
+	if (pr->pr_root != rvp)
+		(void)pwd_pivot(pr, rvp, pr->pr_root);
+	sx_xunlock(&allprison_lock);
+	sx_sunlock(&allproc_lock);
+	vrele(rvp);
 	prison_deref(oldcred->cr_prison, drflags);
 	crfree(oldcred);
 	prison_knote(pr, NOTE_JAIL_ATTACH | td->td_proc->p_pid);
@@ -3090,13 +3106,14 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 	return (0);
 
  e_unlock:
-	VOP_UNLOCK(pr->pr_root);
+	VOP_UNLOCK(rvp);
  e_revert_osd:
 	/* Tell modules this thread is still in its old jail after all. */
 	sx_slock(&allprison_lock);
 	drflags |= PD_LIST_SLOCKED;
 	(void)osd_jail_call(td->td_ucred->cr_prison, PR_METHOD_ATTACH, td);
 	prison_deref(pr, drflags);
+	vrele(rvp);
 	return (error);
 }
 
