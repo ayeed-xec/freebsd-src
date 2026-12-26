@@ -67,6 +67,7 @@ struct kqueue {
 	struct		ucred *kq_cred;
 	struct		kqueue *kq_forksrc;
 	struct		sx kq_epoll_sx;		/* KQ_EPOLL: epoll_ctl(2) */
+	int		kq_epoll_level;	/* (fd_sx) nest check visit */
 };
 
 struct epoll_event;
