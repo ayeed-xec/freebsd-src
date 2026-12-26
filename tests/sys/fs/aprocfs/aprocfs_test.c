@@ -49,6 +49,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jail.h>
+#include <memstat.h>
 #include <mntopts.h>
 #include <pthread.h>
 #include <pthread_np.h>
@@ -396,6 +397,87 @@ ATF_TC_BODY(task, tc)
 	ATF_REQUIRE_EQ(0, pthread_join(th, NULL));
 }
 
+/*
+ * Count the entries of a directory that are numbers, with reads of bufsize
+ * bytes.
+ */
+static int
+count_ids(const char *path, size_t bufsize)
+{
+	struct dirent *de;
+	char *buf;
+	off_t base;
+	ssize_t n, pos;
+	int count, fd;
+
+	buf = malloc(bufsize);
+	ATF_REQUIRE(buf != NULL);
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE_MSG(fd >= 0, "open %s: %s", path, strerror(errno));
+	count = 0;
+	while ((n = getdirentries(fd, buf, bufsize, &base)) > 0) {
+		for (pos = 0; pos < n; pos += de->d_reclen) {
+			de = (struct dirent *)(void *)(buf + pos);
+			ATF_REQUIRE(de->d_reclen > 0);
+			if (de->d_name[0] >= '0' && de->d_name[0] <= '9')
+				count++;
+		}
+	}
+	ATF_REQUIRE_MSG(n == 0, "getdirentries %s with %zu bytes: %s", path,
+	    bufsize, strerror(errno));
+	close(fd);
+	free(buf);
+	return (count);
+}
+
+/* One entry, a few, the size that readdir(3) uses, and more than one page. */
+static const size_t dirbufs[] = { 48, 100, 512, 4096, 65536 };
+
+#define	BIGDIR	300
+
+APROCFS_TC(large_dirs, "a directory with some hundreds of entries is listed");
+ATF_TC_BODY(large_dirs, tc)
+{
+	pthread_t th[BIGDIR];
+	pid_t pids[BIGDIR];
+	char c;
+	u_int i, j;
+	int fds, p[2];
+
+	mount_aprocfs();
+	ATF_REQUIRE_EQ(0, pipe(thread_pipe));
+	ATF_REQUIRE_EQ(0, pipe(p));
+	fds = count_ids(MNT "/self/fd", 512);
+	for (i = 0; i < BIGDIR; i++)
+		ATF_REQUIRE(dup(p[0]) >= 0);
+	for (i = 0; i < BIGDIR; i++) {
+		pids[i] = fork();
+		ATF_REQUIRE(pids[i] >= 0);
+		if (pids[i] == 0) {
+			close(p[1]);
+			(void)read(p[0], &c, 1);
+			_exit(0);
+		}
+	}
+	for (i = 0; i < BIGDIR; i++)
+		ATF_REQUIRE_EQ(0, pthread_create(&th[i], NULL, sleeper, NULL));
+
+	for (i = 0; i < nitems(dirbufs); i++) {
+		ATF_CHECK_EQ(fds + BIGDIR, count_ids(MNT "/self/fd",
+		    dirbufs[i]));
+		ATF_CHECK_EQ(1 + BIGDIR, count_ids(MNT "/self/task",
+		    dirbufs[i]));
+		ATF_CHECK(count_ids(MNT, dirbufs[i]) > BIGDIR);
+	}
+
+	ATF_REQUIRE_EQ(0, close(p[1]));
+	ATF_REQUIRE_EQ(0, close(thread_pipe[1]));
+	for (j = 0; j < BIGDIR; j++) {
+		ATF_REQUIRE_EQ(pids[j], waitpid(pids[j], NULL, 0));
+		ATF_REQUIRE_EQ(0, pthread_join(th[j], NULL));
+	}
+}
+
 APROCFS_TC(status, "status has the fields that libprocinfo reads");
 ATF_TC_BODY(status, tc)
 {
@@ -498,6 +580,65 @@ ATF_TC_BODY(maps, tc)
 	ATF_CHECK(found_stack);
 	ATF_CHECK(found_text);
 	free(path);
+}
+
+/* The bytes that sbuf(9) allocated since boot. */
+static uint64_t
+sbuf_allocated(void)
+{
+	struct memory_type_list *mtl;
+	struct memory_type *mt;
+	uint64_t bytes;
+
+	mtl = memstat_mtl_alloc();
+	ATF_REQUIRE(mtl != NULL);
+	ATF_REQUIRE_EQ(0, memstat_sysctl_malloc(mtl, 0));
+	mt = memstat_mtl_find(mtl, ALLOCATOR_MALLOC, "sbuf");
+	ATF_REQUIRE(mt != NULL);
+	bytes = memstat_get_memalloced(mt);
+	memstat_mtl_free(mtl);
+	return (bytes);
+}
+
+APROCFS_TC(maps_large, "a read of a large maps file uses little memory");
+ATF_TC_BODY(maps_large, tc)
+{
+	static char big[4 * 1024 * 1024], part[100];
+	char *base;
+	uint64_t before, used;
+	size_t pgsz;
+	ssize_t len, n;
+	int fd, i;
+
+	mount_aprocfs();
+	pgsz = getpagesize();
+	base = mmap(NULL, 20000 * pgsz, PROT_READ, MAP_ANON | MAP_PRIVATE, -1,
+	    0);
+	ATF_REQUIRE(base != MAP_FAILED);
+	for (i = 0; i < 20000; i += 2)
+		ATF_REQUIRE_EQ(0, mprotect(base + i * pgsz, pgsz, PROT_NONE));
+	/* A memory allocation can change the map, so do it before the reads. */
+	before = sbuf_allocated();
+	fd = open(MNT "/self/maps", O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	len = read(fd, big, sizeof(big));
+	ATF_REQUIRE_MSG(len > 20000 * 40, "read returned %zd", len);
+	ATF_REQUIRE((size_t)len < sizeof(big));
+	ATF_CHECK_EQ('\n', big[len - 1]);
+
+	/* A part in the middle, over the end, and after the end. */
+	ATF_CHECK_EQ(sizeof(part), pread(fd, part, sizeof(part), 500001));
+	ATF_CHECK_EQ(0, memcmp(part, big + 500001, sizeof(part)));
+	n = pread(fd, part, sizeof(part), len - 10);
+	ATF_CHECK_EQ(10, n);
+	ATF_CHECK_EQ(0, memcmp(part, big + len - 10, 10));
+	ATF_CHECK_EQ(0, pread(fd, part, sizeof(part), (off_t)1 << 40));
+	ATF_CHECK_EQ(0, pread(fd, part, sizeof(part),
+	    OFF_MAX - (off_t)sizeof(part)));
+	used = sbuf_allocated() - before;
+	ATF_CHECK_MSG(used < 1024 * 1024, "the reads allocated %ju bytes",
+	    (uintmax_t)used);
+	close(fd);
 }
 
 APROCFS_TC(cmdline, "cmdline is the kern.proc.args value");
@@ -839,8 +980,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, pid_max);
 	ATF_TP_ADD_TC(tp, stat);
 	ATF_TP_ADD_TC(tp, task);
+	ATF_TP_ADD_TC(tp, large_dirs);
 	ATF_TP_ADD_TC(tp, status);
 	ATF_TP_ADD_TC(tp, maps);
+	ATF_TP_ADD_TC(tp, maps_large);
 	ATF_TP_ADD_TC(tp, cmdline);
 	ATF_TP_ADD_TC(tp, comm);
 	ATF_TP_ADD_TC(tp, exe);

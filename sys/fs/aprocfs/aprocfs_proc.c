@@ -106,9 +106,7 @@ struct aprocfs_tdpick {
 
 struct aprocfs_mapsctx {
 	struct sbuf		*mc_out;
-	off_t			 mc_limit;
 	vm_offset_t		 mc_shp;
-	bool			 mc_stopped;
 };
 
 static void	aprocfs_comm(const struct kinfo_proc *ki, char *buf,
@@ -124,8 +122,7 @@ static int	aprocfs_do_exe(struct thread *td,
 static int	aprocfs_do_fd(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_maps(struct thread *td,
-		    const struct aprocfs_key *key, struct sbuf *sb,
-		    off_t limit);
+		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_pidmax(struct thread *td, struct sbuf *sb);
 static int	aprocfs_do_stat(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
@@ -183,7 +180,7 @@ aprocfs_getproc(struct thread *td, const struct aprocfs_key *key, int flags,
 
 int
 aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
-    struct sbuf *sb, off_t limit)
+    struct sbuf *sb)
 {
 
 	switch (key->ak_type) {
@@ -196,7 +193,7 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 	case APROCFS_COMM:
 		return (aprocfs_do_comm(td, key, sb));
 	case APROCFS_MAPS:
-		return (aprocfs_do_maps(td, key, sb, limit));
+		return (aprocfs_do_maps(td, key, sb));
 	case APROCFS_STAT:
 		return (aprocfs_do_stat(td, key, sb));
 	case APROCFS_STATUS:
@@ -283,6 +280,7 @@ aprocfs_do_cmdline(struct thread *td, const struct aprocfs_key *key,
 {
 	struct pargs *pa;
 	struct proc *p;
+	struct sbuf *args;
 	int error;
 
 	error = aprocfs_getproc(td, key, 0, &p);
@@ -299,8 +297,18 @@ aprocfs_do_cmdline(struct thread *td, const struct aprocfs_key *key,
 	    (p->p_flag & (P_WEXIT | P_SYSTEM)) == 0) {
 		_PHOLD(p);
 		PROC_UNLOCK(p);
-		error = proc_getargv(td, p, sb);
+		/*
+		 * This stops an execve(2) of the process, so do not wait for
+		 * the memory of the reader.  proc_getargv() limits the size.
+		 */
+		args = sbuf_new_auto();
+		error = proc_getargv(td, p, args);
 		PRELE(p);
+		if (error == 0)
+			error = sbuf_finish(args);
+		if (error == 0)
+			sbuf_bcat(sb, sbuf_data(args), sbuf_len(args));
+		sbuf_delete(args);
 	} else
 		PROC_UNLOCK(p);
 	return (error);
@@ -911,10 +919,10 @@ static void
 aprocfs_maps_line(struct aprocfs_mapsctx *mc,
     const struct kinfo_vmentry *kve)
 {
+	char line[128];
 	struct sbuf *sb;
 	const char *name, *s;
 	uintmax_t ino, offset;
-	ssize_t start;
 	u_int devmaj, devmin;
 	bool cow, shared;
 
@@ -962,17 +970,16 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 	if ((kve->kve_flags & KVME_FLAG_GROWS_DOWN) != 0)
 		name = "[stack]";
 
-	start = sbuf_len(sb);
-	sbuf_printf(sb, "%08jx-%08jx %c%c%c%c %08jx %02x:%02x %ju",
+	snprintf(line, sizeof(line), "%08jx-%08jx %c%c%c%c %08jx %02x:%02x %ju",
 	    (uintmax_t)kve->kve_start, (uintmax_t)kve->kve_end,
 	    (kve->kve_protection & KVME_PROT_READ) != 0 ? 'r' : '-',
 	    (kve->kve_protection & KVME_PROT_WRITE) != 0 ? 'w' : '-',
 	    (kve->kve_protection & KVME_PROT_EXEC) != 0 ? 'x' : '-',
 	    shared ? 's' : 'p', offset, devmaj, devmin, ino);
-	if (name[0] != '\0') {
-		while (sbuf_len(sb) - start < APROCFS_MAPS_NAMECOL)
-			sbuf_putc(sb, ' ');
-		sbuf_putc(sb, ' ');
+	if (name[0] == '\0')
+		sbuf_cat(sb, line);
+	else {
+		sbuf_printf(sb, "%-*s ", APROCFS_MAPS_NAMECOL, line);
 		/* Linux shows a newline in a path as \012. */
 		for (s = name; *s != '\0'; s++) {
 			if (*s == '\n')
@@ -987,7 +994,7 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 /*
  * kern_proc_vmmap_out() writes one kinfo_vmentry for each map entry, with
  * the map unlocked, into a buffer of one record.  Each drain is one record;
- * turn it into a line.  Stop after the part that the read asked for.
+ * turn it into a line.  Stop when the reader has all that it asked for.
  */
 static int
 aprocfs_maps_drain(void *arg, const char *data, int len)
@@ -997,17 +1004,15 @@ aprocfs_maps_drain(void *arg, const char *data, int len)
 	mc = arg;
 	KASSERT(len == sizeof(struct kinfo_vmentry),
 	    ("aprocfs: partial kinfo_vmentry record of %d bytes", len));
-	if (sbuf_len(mc->mc_out) > mc->mc_limit) {
-		mc->mc_stopped = true;
-		return (-EFBIG);
-	}
 	aprocfs_maps_line(mc, (const struct kinfo_vmentry *)(const void *)data);
+	if (sbuf_error(mc->mc_out) != 0)
+		return (-sbuf_error(mc->mc_out));
 	return (len);
 }
 
 static int
 aprocfs_do_maps(struct thread *td, const struct aprocfs_key *key,
-    struct sbuf *sb, off_t limit)
+    struct sbuf *sb)
 {
 	struct aprocfs_mapsctx mc;
 	struct sbuf rec;
@@ -1028,8 +1033,6 @@ aprocfs_do_maps(struct thread *td, const struct aprocfs_key *key,
 		return (0);
 	}
 	mc.mc_out = sb;
-	mc.mc_limit = limit;
-	mc.mc_stopped = false;
 	mc.mc_shp = (p->p_sysent->sv_flags & SV_SHP) != 0 ?
 	    p->p_vmspace->vm_shp_base : 0;
 	sbuf_new(&rec, buf, sizeof(struct kinfo_vmentry) + 1, SBUF_FIXEDLEN);
@@ -1038,7 +1041,5 @@ aprocfs_do_maps(struct thread *td, const struct aprocfs_key *key,
 	error2 = sbuf_finish(&rec);
 	sbuf_delete(&rec);
 	free(buf, M_APROCFS);
-	if (mc.mc_stopped)
-		return (0);
 	return (error != 0 ? error : error2);
 }
