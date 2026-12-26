@@ -1,6 +1,8 @@
 /*
  * Copyright (c) 1994-1995 Søren Schmidt
  * All rights reserved.
+ * Copyright (c) 2014 Andrew Turner
+ * All rights reserved.
  * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
  *
  * SPDX-License-Identifier: BSD-2-Clause
@@ -308,7 +310,8 @@ android_sysent_contains(const struct sysent *callp)
 
 /*
  * An Android system call returns a negative errno in x0.  It preserves all
- * other registers and the condition flags.
+ * other registers and the condition flags.  The rest is as in
+ * cpu_set_syscall_retval().
  */
 void
 android_set_syscall_retval(struct thread *td, int error)
