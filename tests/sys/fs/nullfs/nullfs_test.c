@@ -269,6 +269,13 @@ ATF_TC_BODY(mac_relabel, tc)
 	ATF_REQUIRE_EQ(0, set_label("upper/f", "mls/3"));
 	ATF_REQUIRE_STREQ("mls/3", label_of("lower/f", -1));
 	ATF_REQUIRE_STREQ("mls/3", label_of("upper/f", -1));
+
+	/* A read-only view of a writable file system refuses it. */
+	ATF_REQUIRE_EQ(0, mkdir("upper2", 0755));
+	ATF_REQUIRE_EQ(0, system("mount -t nullfs -o ro \"$(pwd)/lower\" "
+	    "\"$(pwd)/upper2\""));
+	ATF_REQUIRE_EQ(EROFS, set_label("upper2/f", "mls/5"));
+	ATF_REQUIRE_STREQ("mls/3", label_of("lower/f", -1));
 }
 ATF_TC_CLEANUP(mac_relabel, tc)
 {

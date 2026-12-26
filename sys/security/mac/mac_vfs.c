@@ -1087,6 +1087,8 @@ vn_setlabel(struct vnode *vp, struct label *intlabel, struct ucred *cred)
 
 	if ((vp->v_mount->mnt_flag & MNT_MULTILABEL) == 0)
 		return (EOPNOTSUPP);
+	if ((vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
 
 	/*
 	 * Multi-phase commit.  First check the policies to confirm the

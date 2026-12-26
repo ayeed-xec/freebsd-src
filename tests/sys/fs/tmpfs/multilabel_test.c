@@ -200,7 +200,8 @@ ATF_TC_WITH_CLEANUP(update);
 ATF_TC_HEAD(update, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "An update to read-only and back keeps the mount multilabel");
+	    "An update to read-only and back keeps the mount multilabel, and "
+	    "a read-only mount refuses a relabel");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(update, tc)
@@ -213,6 +214,7 @@ ATF_TC_BODY(update, tc)
 	ATF_REQUIRE_EQ(0, statfs(MNT, &sfs));
 	ATF_REQUIRE((sfs.f_flags & (MNT_RDONLY | MNT_MULTILABEL)) ==
 	    (MNT_RDONLY | MNT_MULTILABEL));
+	ATF_REQUIRE_EQ(EROFS, set_label(MNT, "mls/5"));
 	ATF_REQUIRE_EQ(0, system("mount -u -o rw \"$(pwd)/" MNT "\""));
 	ATF_REQUIRE_EQ(0, statfs(MNT, &sfs));
 	ATF_REQUIRE((sfs.f_flags & (MNT_RDONLY | MNT_MULTILABEL)) ==
