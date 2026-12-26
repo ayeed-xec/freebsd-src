@@ -793,6 +793,7 @@ syncache_socket(struct syncache *sc, struct socket *lso, struct mbuf *m)
 		goto allocfail;
 	}
 	inp->inp_inc.inc_flags = sc->sc_inc.inc_flags;
+	inp->inp_bindif = sotoinpcb(lso)->inp_bindif;
 #ifdef INET6
 	if (sc->sc_inc.inc_flags & INC_ISIPV6) {
 		inp->inp_vflag &= ~INP_IPV4;

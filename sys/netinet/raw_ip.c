@@ -72,8 +72,11 @@
 #include <netinet/ip_var.h>
 #include <netinet/ip_mroute.h>
 #include <netinet/ip_icmp.h>
+#include <netinet/icmp_var.h>
 
 #include <netipsec/ipsec_support.h>
+
+#include <machine/in_cksum.h>
 
 #include <security/mac/mac_framework.h>
 
@@ -150,6 +153,8 @@ SYSCTL_ULONG(_net_inet_raw, OID_AUTO, recvspace, CTLFLAG_RW,
         (((proto) + (laddr) + (faddr)) % (mask) + 1)
 
 #ifdef INET
+static int	rip_attach_pcb(struct socket *, int);
+
 static void
 rip_inshash(struct inpcb *inp)
 {
@@ -209,6 +214,8 @@ rip_append(struct inpcb *inp, struct ip *ip, struct mbuf *m,
 {
 	struct socket *so = inp->inp_socket;
 	struct mbuf *n, *opts = NULL;
+	struct icmp *icp;
+	int hlen;
 
 	INP_LOCK_ASSERT(inp);
 
@@ -225,8 +232,24 @@ rip_append(struct inpcb *inp, struct ip *ip, struct mbuf *m,
 	if (inp->inp_ip_minttl && inp->inp_ip_minttl > ip->ip_ttl)
 		return (0);
 
+	/*
+	 * An ICMP datagram socket gets the echo replies with its identifier,
+	 * without the IP header.
+	 */
+	hlen = 0;
+	if (so->so_type == SOCK_DGRAM) {
+		hlen = ip->ip_hl << 2;
+		icp = (struct icmp *)((char *)ip + hlen);
+		if (m->m_len < hlen + ICMP_MINLEN ||
+		    icp->icmp_type != ICMP_ECHOREPLY || inp->inp_lport == 0 ||
+		    icp->icmp_id != inp->inp_lport)
+			return (0);
+	}
+
 	if ((n = m_copym(m, 0, M_COPYALL, M_NOWAIT)) == NULL)
 		return (0);
+	if (hlen != 0)
+		m_adj(n, hlen);
 
 	if ((inp->inp_flags & INP_CONTROLOPTS) ||
 	    (so->so_options & (SO_TIMESTAMP | SO_BINTIME)))
@@ -340,6 +363,8 @@ rip_input(struct mbuf **mp, int *offp, int proto)
 			 * packets from that FIB.
 			 */
 			continue;
+		if (!in_pcbbindif_match(inp, in_pcbbindif_id(ifp)))
+			continue;
 		appended += rip_append(inp, ctx.ip, m, &ripsrc);
 	}
 
@@ -358,6 +383,8 @@ rip_input(struct mbuf **mp, int *offp, int proto)
 			 */
 			continue;
 		if (V_rip_bind_all_fibs == 0 && fib != inp->inp_inc.inc_fibnum)
+			continue;
+		if (!in_pcbbindif_match(inp, in_pcbbindif_id(ifp)))
 			continue;
 
 		/*
@@ -459,8 +486,10 @@ rip_send(struct socket *so, int pruflags, struct mbuf *m, struct sockaddr *nam,
 		dst = &((struct sockaddr_in *)nam)->sin_addr.s_addr;
 	}
 
-	flags = ((so->so_options & SO_DONTROUTE) ? IP_ROUTETOIF : 0) |
-	    IP_ALLOWBROADCAST;
+	flags = (so->so_options & SO_DONTROUTE) ? IP_ROUTETOIF : 0;
+	if (so->so_type != SOCK_DGRAM ||
+	    (so->so_options & SO_BROADCAST) != 0)
+		flags |= IP_ALLOWBROADCAST;
 
 	/*
 	 * If the user handed us a complete IP packet, use it.  Otherwise,
@@ -654,6 +683,9 @@ rip_ctloutput(struct socket *so, struct sockopt *sopt)
 		    sopt->sopt_level == SOL_SOCKET &&
 		    sopt->sopt_name == SO_SETFIB)
 			return (ip_ctloutput(so, sopt));
+		if (sopt->sopt_level == SOL_SOCKET &&
+		    sopt->sopt_name == SO_BINDTODEVICE)
+			return (in_pcbbindif_ctl(inp, sopt));
 		return (EINVAL);
 	}
 
@@ -716,6 +748,10 @@ rip_ctloutput(struct socket *so, struct sockopt *sopt)
 	case SOPT_SET:
 		switch (sopt->sopt_name) {
 		case IP_HDRINCL:
+			if (so->so_type == SOCK_DGRAM) {
+				error = EINVAL;
+				break;
+			}
 			error = sooptcopyin(sopt, &optval, sizeof optval,
 					    sizeof optval);
 			if (error)
@@ -822,15 +858,23 @@ rip_ctlinput(struct icmp *icmp)
 static int
 rip_attach(struct socket *so, int proto, struct thread *td)
 {
+	int error;
+
+	error = priv_check(td, PRIV_NETINET_RAW);
+	if (error)
+		return (error);
+	return (rip_attach_pcb(so, proto));
+}
+
+static int
+rip_attach_pcb(struct socket *so, int proto)
+{
 	struct inpcb *inp;
 	int error;
 
 	inp = sotoinpcb(so);
 	KASSERT(inp == NULL, ("rip_attach: inp != NULL"));
 
-	error = priv_check(td, PRIV_NETINET_RAW);
-	if (error)
-		return (error);
 	if (proto >= IPPROTO_MAX || proto < 0)
 		return EPROTONOSUPPORT;
 	error = soreserve(so, rip_sendspace, rip_recvspace);
@@ -1101,6 +1145,212 @@ struct protosw rip_protosw = {
 	.pr_disconnect =	rip_disconnect,
 	.pr_peeraddr =		in_getpeeraddr,
 	.pr_send =		rip_send,
+	.pr_shutdown =		rip_shutdown,
+	.pr_sockaddr =		in_getsockaddr,
+	.pr_sosetlabel =	in_pcbsosetlabel,
+	.pr_close =		rip_close
+};
+#endif /* INET */
+
+/*
+ * The ICMP datagram socket, SOCK_DGRAM with IPPROTO_ICMP (the "ping socket"
+ * of Linux): a raw ICMP socket that a user of the group range of
+ * net.inet.icmp.ping_group_range can open.  It sends echo requests with its
+ * own identifier and gets only the echo replies with that identifier, with
+ * no IP header.  The identifier is inp_lport.
+ */
+VNET_DEFINE_STATIC(gid_t, ping_group_min) = 1;
+VNET_DEFINE_STATIC(gid_t, ping_group_max) = 0;
+#define	V_ping_group_min	VNET(ping_group_min)
+#define	V_ping_group_max	VNET(ping_group_max)
+
+static struct sx icmp_dgram_id_lock;
+SX_SYSINIT(icmp_dgram_id_lock, &icmp_dgram_id_lock, "icmp dgram ids");
+
+#ifdef INET
+static int
+sysctl_ping_group_range(SYSCTL_HANDLER_ARGS)
+{
+	char buf[32];
+	u_int max, min;
+	int error;
+
+	snprintf(buf, sizeof(buf), "%u %u", V_ping_group_min,
+	    V_ping_group_max);
+	error = sysctl_handle_string(oidp, buf, sizeof(buf), req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (sscanf(buf, "%u %u", &min, &max) != 2)
+		return (EINVAL);
+	V_ping_group_min = min;
+	V_ping_group_max = max;
+	return (0);
+}
+SYSCTL_PROC(_net_inet_icmp, OID_AUTO, ping_group_range,
+    CTLFLAG_VNET | CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    sysctl_ping_group_range, "A",
+    "Groups that can open an ICMP datagram socket (min max)");
+#endif
+
+/*
+ * An ICMP datagram socket needs a group in the range, or the privilege of
+ * a raw socket.
+ */
+int
+icmp_dgram_attach_check(struct thread *td)
+{
+	struct ucred *cred = td->td_ucred;
+	int i;
+
+	if (cred->cr_gid >= V_ping_group_min &&
+	    cred->cr_gid <= V_ping_group_max)
+		return (0);
+	for (i = 0; i < cred->cr_ngroups; i++)
+		if (cred->cr_groups[i] >= V_ping_group_min &&
+		    cred->cr_groups[i] <= V_ping_group_max)
+			return (0);
+	return (priv_check(td, PRIV_NETINET_RAW) == 0 ? 0 : EACCES);
+}
+
+static bool
+icmp_dgram_match(const struct inpcb *inp, void *arg)
+{
+	return (inp->inp_socket != NULL &&
+	    inp->inp_socket->so_type == SOCK_DGRAM &&
+	    inp->inp_lport == *(const uint16_t *)arg);
+}
+
+static bool
+icmp_dgram_id_used(uint16_t id)
+{
+	struct inpcb_iterator inpi = INP_ITERATOR(&V_ripcbinfo,
+	    INPLOOKUP_RLOCKPCB, icmp_dgram_match, &id);
+	struct inpcb *inp;
+
+	inp = inp_next(&inpi);
+	if (inp == NULL)
+		return (false);
+	INP_RUNLOCK(inp);
+	return (true);
+}
+
+/*
+ * Give the socket the identifier "id" (network order), or a free one for 0.
+ * A socket keeps its first identifier.
+ */
+int
+icmp_dgram_setid(struct inpcb *inp, uint16_t id)
+{
+	uint16_t cand;
+	u_int i;
+	int error;
+
+	error = 0;
+	cand = 0;
+	sx_xlock(&icmp_dgram_id_lock);
+	if (inp->inp_lport != 0) {
+		if (id != 0 && id != inp->inp_lport)
+			error = EINVAL;
+	} else if (id != 0) {
+		if (icmp_dgram_id_used(id))
+			error = EADDRINUSE;
+		else
+			cand = id;
+	} else {
+		error = EADDRINUSE;
+		cand = arc4random();
+		for (i = 0; i <= UINT16_MAX; i++, cand++) {
+			if (cand != 0 && !icmp_dgram_id_used(cand)) {
+				error = 0;
+				break;
+			}
+		}
+	}
+	if (error == 0 && inp->inp_lport == 0) {
+		INP_WLOCK(inp);
+		inp->inp_lport = cand;
+		INP_WUNLOCK(inp);
+	}
+	sx_xunlock(&icmp_dgram_id_lock);
+	return (error);
+}
+
+#ifdef INET
+static int
+icmp_dgram_attach(struct socket *so, int proto, struct thread *td)
+{
+	int error;
+
+	error = icmp_dgram_attach_check(td);
+	if (error != 0)
+		return (error);
+	return (rip_attach_pcb(so, IPPROTO_ICMP));
+}
+
+static int
+icmp_dgram_bind(struct socket *so, struct sockaddr *nam, struct thread *td)
+{
+	struct sockaddr_in *addr = (struct sockaddr_in *)nam;
+	struct sockaddr_in sin;
+	int error;
+
+	if (nam->sa_len != sizeof(sin))
+		return (EINVAL);
+	sin = *addr;
+	sin.sin_port = 0;
+	error = rip_bind(so, (struct sockaddr *)&sin, td);
+	if (error == 0)
+		error = icmp_dgram_setid(sotoinpcb(so), addr->sin_port);
+	return (error);
+}
+
+static int
+icmp_dgram_send(struct socket *so, int pruflags, struct mbuf *m,
+    struct sockaddr *nam, struct mbuf *control, struct thread *td)
+{
+	struct inpcb *inp;
+	struct icmp *icp;
+	int error;
+
+	inp = sotoinpcb(so);
+	error = 0;
+	if (m->m_pkthdr.len < ICMP_MINLEN)
+		error = EINVAL;
+	if (error == 0 && m->m_len < ICMP_MINLEN &&
+	    (m = m_pullup(m, ICMP_MINLEN)) == NULL)
+		error = ENOBUFS;
+	if (error == 0) {
+		icp = mtod(m, struct icmp *);
+		if (icp->icmp_type != ICMP_ECHO || icp->icmp_code != 0)
+			error = EINVAL;
+	}
+	if (error == 0)
+		error = icmp_dgram_setid(inp, 0);
+	if (error != 0) {
+		m_freem(m);
+		m_freem(control);
+		return (error);
+	}
+	icp->icmp_id = inp->inp_lport;
+	icp->icmp_cksum = 0;
+	icp->icmp_cksum = in_cksum(m, m->m_pkthdr.len);
+	return (rip_send(so, pruflags, m, nam, control, td));
+}
+
+struct protosw icmp_dgram_protosw = {
+	.pr_type =		SOCK_DGRAM,
+	.pr_protocol =		IPPROTO_ICMP,
+	.pr_flags =		PR_ATOMIC | PR_ADDR,
+	.pr_ctloutput =		rip_ctloutput,
+	.pr_abort =		rip_abort,
+	.pr_attach =		icmp_dgram_attach,
+	.pr_bind =		icmp_dgram_bind,
+	.pr_connect =		rip_connect,
+	.pr_control =		in_control,
+	.pr_detach =		rip_detach,
+	.pr_disconnect =	rip_disconnect,
+	.pr_peeraddr =		in_getpeeraddr,
+	.pr_send =		icmp_dgram_send,
 	.pr_shutdown =		rip_shutdown,
 	.pr_sockaddr =		in_getsockaddr,
 	.pr_sosetlabel =	in_pcbsosetlabel,

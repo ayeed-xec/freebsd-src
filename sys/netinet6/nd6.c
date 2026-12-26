@@ -916,6 +916,9 @@ done:
 		ND6_RUNLOCK();
 	if (send_ns != 0) {
 		nd6_llinfo_settimer_locked(ln, (long)ndi->retrans * hz / 1000);
+		/* A unicast NS would take the route on another interface. */
+		if ((ln->la_flags & LLE_ONLINK) != 0)
+			pdst = NULL;
 		psrc = nd6_llinfo_get_holdsrc(ln, &src);
 		LLE_FREE_LOCKED(ln);
 		ln = NULL;
@@ -2366,6 +2369,38 @@ nd6_get_llentry(struct ifnet *ifp, const struct in6_addr *addr, int family)
 	}
 	IF_AFDATA_WUNLOCK(ifp);
 	return (lle);
+}
+
+/*
+ * Make sure that nd6_resolve() finds an entry for a destination that a socket
+ * bound to the interface (SO_BINDTODEVICE) sends to, also if the route to the
+ * destination is on another interface.
+ */
+void
+nd6_onlink(struct ifnet *ifp, const struct sockaddr_in6 *dst)
+{
+	struct llentry *lle;
+
+	NET_EPOCH_ASSERT();
+
+	/* An interface that goes away has no table. */
+	if ((ifp->if_flags & IFF_UP) == 0 || !nd6_need_cache(ifp) ||
+	    ifp->if_afdata[AF_INET6] == NULL ||
+	    (ND_IFINFO(ifp)->flags & ND6_IFF_IFDISABLED) != 0 ||
+	    ifaof_ifpforaddr((const struct sockaddr *)dst, ifp) == NULL ||
+	    nd6_lookup(&dst->sin6_addr, LLE_SF(AF_INET6, LLE_UNLOCKED),
+	    ifp) != NULL || nd6_is_addr_neighbor(dst, ifp))
+		return;
+
+	lle = nd6_get_llentry(ifp, &dst->sin6_addr, AF_INET6);
+	if (lle == NULL)
+		return;
+	if (lle->ln_state == ND6_LLINFO_NOSTATE) {
+		lle->la_flags |= LLE_ONLINK;
+		/* Start the timer, which removes an entry without an answer. */
+		nd6_llinfo_setstate(lle, ND6_LLINFO_INCOMPLETE);
+	}
+	LLE_WUNLOCK(lle);
 }
 
 /*

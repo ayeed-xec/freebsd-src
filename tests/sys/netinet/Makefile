@@ -7,6 +7,7 @@ TESTS_SUBDIRS+=	libalias
 
 ATF_TESTS_C=	broadcast \
 		fibs_multibind_test \
+		icmp_dgram_test \
 		ip_reass_test \
 		ip6_v4mapped_test \
 		so_reuseport_lb_test \
@@ -26,7 +27,8 @@ ATF_TESTS_SH=	arp \
 		lpm \
 		multicast \
 		output \
-		redirect
+		redirect \
+		so_bindtodevice_test
 
 ATF_TESTS_PYTEST+=	carp.py
 ATF_TESTS_PYTEST+=	igmp.py
@@ -50,7 +52,7 @@ TEST_METADATA.multicast+= execenv="jail"		\
 TEST_METADATA.output+=	required_programs="python"
 TEST_METADATA.redirect+= required_programs="python"
 
-PROGS=	udp_dontroute tcp_user_cookie sendto-IP_MULTICAST_IF
+PROGS=	udp_dontroute tcp_user_cookie sendto-IP_MULTICAST_IF so_bindtodevice
 
 ${PACKAGE}FILES+=		redirect.py
 

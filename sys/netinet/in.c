@@ -1690,7 +1690,7 @@ in_lltable_alloc(struct lltable *llt, u_int flags, const struct sockaddr *l3addr
 	 * been installed 1st because we are doing a resolution,
 	 * verify this.
 	 */
-	if (!(flags & LLE_IFADDR) &&
+	if (!(flags & (LLE_IFADDR | LLE_ONLINK)) &&
 	    in_lltable_rtcheck(ifp, flags, l3addr) != 0)
 		return (NULL);
 

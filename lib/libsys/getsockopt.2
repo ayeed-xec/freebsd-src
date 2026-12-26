@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 25, 2024
+.Dd December 26, 2026
 .Dt GETSOCKOPT 2
 .Os
 .Sh NAME
@@ -186,12 +186,13 @@ The following options are recognized in
 .It Dv SO_LISTENQLIMIT Ta "get backlog limit of the socket (get only)"
 .It Dv SO_LISTENQLEN Ta "get complete queue length of the socket (get only)"
 .It Dv SO_LISTENINCQLEN Ta "get incomplete queue length of the socket (get only)"
-.It Dv SO_USER_COOKIE Ta "set the 'so_user_cookie' value for the socket (uint32_t, set only)"
+.It Dv SO_USER_COOKIE Ta "set or get the 'so_user_cookie' value for the socket (uint32_t)"
 .It Dv SO_TS_CLOCK Ta "set specific format of timestamp returned by SO_TIMESTAMP"
 .It Dv SO_MAX_PACING_RATE Ta "set the maximum transmit rate in bytes per second for the socket"
 .It Dv SO_NO_OFFLOAD Ta "disables protocol offloads"
 .It Dv SO_NO_DDP Ta "disables direct data placement offload"
 .It Dv SO_SPLICE Ta "splice two sockets together"
+.It Dv SO_BINDTODEVICE Ta "bind the socket to an interface"
 .El
 .Pp
 .Dv SO_DEBUG
@@ -363,6 +364,22 @@ can be used to over-ride the default FIB (routing table) for the given socket.
 The value must be from 0 to one less than the number returned from
 the sysctl
 .Em net.fibs .
+.Pp
+.Dv SO_BINDTODEVICE
+binds an IPv4 or IPv6 socket of UDP, TCP or a raw socket to the interface
+whose name is the option value; an empty name removes the binding.
+The socket then takes only the packets that arrive on that interface, and it
+sends each packet on it: by the route if the route is on that
+interface, else to the destination as an on-link address.
+With
+.Dv SO_DONTROUTE
+each IPv4 destination is an on-link address of that interface.
+A socket from
+.Xr accept 2
+has the interface of the listening socket.
+A set needs the privilege to open a raw socket.
+A get returns the name, terminated by a NUL, or an empty string.
+The option has the name and the behavior of the Linux option.
 .Pp
 .Dv SO_USER_COOKIE
 can be used to set the uint32_t so_user_cookie field in the socket.
@@ -635,6 +652,10 @@ The argument
 is a file, not a socket.
 .It Bq Er ENOPROTOOPT
 The option is unknown at the level indicated.
+.It Bq Er ENODEV
+The interface of
+.Dv SO_BINDTODEVICE
+does not exist.
 .It Bq Er EFAULT
 The address pointed to by
 .Fa optval

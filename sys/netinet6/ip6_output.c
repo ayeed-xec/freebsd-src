@@ -365,6 +365,11 @@ ip6_output_send(struct inpcb *inp, struct ifnet *ifp, struct ifnet *origifp,
 		m->m_pkthdr.csum_flags |= CSUM_SND_TAG;
 	}
 
+	if (inp != NULL && inp->inp_bindif != 0 &&
+	    inp->inp_bindif == in_pcbbindif_id(ifp) &&
+	    dst->sin6_family == AF_INET6 &&
+	    !IN6_IS_ADDR_MULTICAST(&dst->sin6_addr))
+		nd6_onlink(ifp, dst);
 	error = nd6_output_ifp(ifp, origifp, m, dst, (struct route *)ro);
 
 done:
@@ -671,6 +676,10 @@ again:
 		    ro->ro_dst.sin6_family != AF_INET6 ||
 		    !IN6_ARE_ADDR_EQUAL(&ro->ro_dst.sin6_addr, &ip6->ip6_dst)))
 			RO_INVALIDATE_CACHE(ro);
+		/* The route of a bound socket must be on its interface. */
+		if (ro->ro_nh != NULL && inp != NULL && inp->inp_bindif != 0 &&
+		    in_pcbbindif_id(ro->ro_nh->nh_aifp) != inp->inp_bindif)
+			RO_INVALIDATE_CACHE(ro);
 
 		if (ro->ro_nh != NULL && fwd_tag == NULL &&
 		    ro->ro_dst.sin6_family == AF_INET6 &&
@@ -688,7 +697,8 @@ again:
 				dst_sa.sin6_addr = ip6->ip6_dst;
 			}
 			error = in6_selectroute(&dst_sa, opt, im6o, ro, &ifp,
-			    &nh, fibnum, m->m_pkthdr.flowid);
+			    &nh, fibnum, m->m_pkthdr.flowid,
+			    inp != NULL ? inp->inp_bindif : 0);
 			if (error != 0) {
 				IP6STAT_INC(ip6s_noroute);
 				if (ifp != NULL)
@@ -744,6 +754,26 @@ again:
 				ifp = in6_getlinkifnet(scopeid);
 				if (ifp == NULL) {
 					error = EHOSTUNREACH;
+					goto bad;
+				}
+				*dst = dst_sa;	/* XXX */
+				origifp = ifp;
+				goto nonh6lookup;
+			}
+		}
+
+		/*
+		 * A socket bound to an interface (SO_BINDTODEVICE) sends on
+		 * it, on-link if the route is on another interface.
+		 */
+		if (inp != NULL && inp->inp_bindif != 0) {
+			nh = fib6_lookup(fibnum, &kdst, scopeid, NHR_NONE,
+			    m->m_pkthdr.flowid);
+			if (nh == NULL ||
+			    in_pcbbindif_id(nh->nh_aifp) != inp->inp_bindif) {
+				ifp = in_pcbbindif_ifp(inp->inp_bindif);
+				if (ifp == NULL) {
+					error = ENXIO;
 					goto bad;
 				}
 				*dst = dst_sa;	/* XXX */
@@ -1608,6 +1638,9 @@ ip6_ctloutput(struct socket *so, struct sockopt *sopt)
 	if (level != IPPROTO_IPV6) {
 		error = EINVAL;
 
+		if (sopt->sopt_level == SOL_SOCKET &&
+		    sopt->sopt_name == SO_BINDTODEVICE)
+			return (in_pcbbindif_ctl(inp, sopt));
 		if (sopt->sopt_level == SOL_SOCKET &&
 		    sopt->sopt_dir == SOPT_SET) {
 			switch (sopt->sopt_name) {

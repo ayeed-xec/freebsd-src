@@ -346,23 +346,68 @@ mac_vnode_execve_transition(struct ucred *old, struct ucred *new,
 
 	ASSERT_VOP_LOCKED(vp, "mac_vnode_execve_transition");
 
-	MAC_POLICY_PERFORM(vnode_execve_transition, old, new, vp,
+	/* No sleeping since the process lock is held by the caller. */
+	MAC_POLICY_PERFORM_NOSLEEP(vnode_execve_transition, old, new, vp,
 	    vp->v_label, interpvplabel, imgp, imgp->execlabel);
 }
 
+/*
+ * Ask one policy.  A policy with only the old boolean hook gives no flags.
+ */
+static void
+mac_vnode_execve_will_transition_one(struct mac_policy_conf *mpc,
+    struct ucred *old, struct vnode *vp, struct label *interpvplabel,
+    struct image_params *imgp, int *resultp, int *flagsp)
+{
+	struct mac_policy_ops *ops;
+	int pflags, r;
+
+	ops = mpc->mpc_ops;
+	pflags = 0;
+	if (ops->mpo_vnode_execve_will_transition_flags != NULL)
+		r = ops->mpo_vnode_execve_will_transition_flags(old, vp,
+		    vp->v_label, interpvplabel, imgp, imgp->execlabel,
+		    &pflags);
+	else if (ops->mpo_vnode_execve_will_transition != NULL)
+		r = ops->mpo_vnode_execve_will_transition(old, vp,
+		    vp->v_label, interpvplabel, imgp, imgp->execlabel);
+	else
+		return;
+	if (r != 0) {
+		*resultp = 1;
+		*flagsp &= pflags;
+	}
+}
+
+/*
+ * Each policy is asked.  A transition occurs if one policy asks for it;
+ * MAC_EXEC_ANYWAY and MAC_EXEC_NOSECURE stay only if each such policy
+ * sets them.
+ */
 int
 mac_vnode_execve_will_transition(struct ucred *old, struct vnode *vp,
-    struct label *interpvplabel, struct image_params *imgp)
+    struct label *interpvplabel, struct image_params *imgp, int *flagsp)
 {
-	int result;
+	struct rm_priotracker tracker;
+	struct mac_policy_conf *mpc;
+	int flags, result;
 
 	ASSERT_VOP_LOCKED(vp, "mac_vnode_execve_will_transition");
 
 	result = 0;
+	flags = MAC_EXEC_ANYWAY | MAC_EXEC_NOSECURE;
 	/* No sleeping since the process lock will be held by the caller. */
-	MAC_POLICY_BOOLEAN_NOSLEEP(vnode_execve_will_transition, ||, old, vp,
-	    vp->v_label, interpvplabel, imgp, imgp->execlabel);
-
+	LIST_FOREACH(mpc, &mac_static_policy_list, mpc_list)
+		mac_vnode_execve_will_transition_one(mpc, old, vp,
+		    interpvplabel, imgp, &result, &flags);
+	if (!LIST_EMPTY(&mac_policy_list)) {
+		mac_policy_slock_nosleep(&tracker);
+		LIST_FOREACH(mpc, &mac_policy_list, mpc_list)
+			mac_vnode_execve_will_transition_one(mpc, old, vp,
+			    interpvplabel, imgp, &result, &flags);
+		mac_policy_sunlock_nosleep(&tracker);
+	}
+	*flagsp = result != 0 ? flags : 0;
 	return (result);
 }
 

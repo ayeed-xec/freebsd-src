@@ -2988,6 +2988,22 @@ test_vnode_execve_will_transition(struct ucred *old, struct vnode *vp,
 	return (0);
 }
 
+COUNTER_DECL(vnode_execve_will_transition_flags);
+static int
+test_vnode_execve_will_transition_flags(struct ucred *old, struct vnode *vp,
+    struct label *filelabel, struct label *interpvplabel,
+    struct image_params *imgp, struct label *execlabel, int *flagsp)
+{
+
+	LABEL_CHECK(old->cr_label, MAGIC_CRED);
+	LABEL_CHECK(filelabel, MAGIC_VNODE);
+	LABEL_CHECK(interpvplabel, MAGIC_VNODE);
+	LABEL_CHECK(execlabel, MAGIC_CRED);
+	COUNTER_INC(vnode_execve_will_transition_flags);
+
+	return (0);
+}
+
 COUNTER_DECL(vnode_externalize_label);
 static int
 test_vnode_externalize_label(struct label *label, char *element_name,
@@ -3320,6 +3336,8 @@ static struct mac_policy_ops test_ops =
 	.mpo_vnode_destroy_label = test_vnode_destroy_label,
 	.mpo_vnode_execve_transition = test_vnode_execve_transition,
 	.mpo_vnode_execve_will_transition = test_vnode_execve_will_transition,
+	.mpo_vnode_execve_will_transition_flags =
+	    test_vnode_execve_will_transition_flags,
 	.mpo_vnode_externalize_label = test_vnode_externalize_label,
 	.mpo_vnode_init_label = test_vnode_init_label,
 	.mpo_vnode_internalize_label = test_vnode_internalize_label,
