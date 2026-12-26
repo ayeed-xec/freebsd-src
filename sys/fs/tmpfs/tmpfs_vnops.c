@@ -294,8 +294,8 @@ tmpfs_tmpfile(struct vop_tmpfile_args *ap)
 	struct tmpfs_mount *tm;
 	struct tmpfs_node *dnode, *node;
 	struct vnode *dvp;
-	mode_t mode;
 	int error;
+	mode_t mode;
 
 	dvp = ap->a_dvp;
 	ASSERT_VOP_ELOCKED(dvp, "tmpfs_tmpfile");
