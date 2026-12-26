@@ -127,10 +127,10 @@ VNET_DEFINE(int, ip6_prefer_tempaddr) = 0;
 
 static int selectroute(struct sockaddr_in6 *, struct ip6_pktopts *,
 	struct ip6_moptions *, struct route_in6 *, struct ifnet **,
-	struct nhop_object **, int, u_int, uint32_t);
+	struct nhop_object **, int, u_int, uint32_t, u_int);
 static int in6_selectif(struct sockaddr_in6 *, struct ip6_pktopts *,
 	struct ip6_moptions *, struct ifnet **,
-	struct ifnet *, u_int);
+	struct ifnet *, u_int, u_int);
 static int in6_selectsrc(uint32_t, struct sockaddr_in6 *,
 	struct ip6_pktopts *, struct ip6_moptions *, struct inpcb *,
 	struct ucred *, struct ifnet **, struct in6_addr *);
@@ -214,8 +214,7 @@ in6_selectsrc(uint32_t fibnum, struct sockaddr_in6 *dstsock,
 	    !IN6_IS_ADDR_UNSPECIFIED(&pi->ipi6_addr)) {
 		/* get the outgoing interface */
 		if ((error = in6_selectif(dstsock, opts, mopts, &ifp, oifp,
-		    fibnum))
-		    != 0)
+		    fibnum, inp != NULL ? inp->inp_bindif : 0)) != 0)
 			return (error);
 
 		/*
@@ -279,7 +278,8 @@ in6_selectsrc(uint32_t fibnum, struct sockaddr_in6 *dstsock,
 	 */
 	/* get the outgoing interface */
 	if ((error = in6_selectif(dstsock, opts, mopts, &ifp, oifp,
-	    (inp != NULL) ? inp->inp_inc.inc_fibnum : fibnum)) != 0)
+	    (inp != NULL) ? inp->inp_inc.inc_fibnum : fibnum,
+	    inp != NULL ? inp->inp_bindif : 0)) != 0)
 		return (error);
 
 #ifdef DIAGNOSTIC
@@ -714,7 +714,7 @@ static int
 selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
     struct ip6_moptions *mopts, struct route_in6 *ro,
     struct ifnet **retifp, struct nhop_object **retnh, int norouteok,
-    u_int fibnum, uint32_t flowid)
+    u_int fibnum, uint32_t flowid, uint32_t bindif)
 {
 	int error = 0;
 	struct ifnet *ifp = NULL;
@@ -733,6 +733,31 @@ selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
 			goto done;
 		} else
 			goto getroute;
+	}
+	/*
+	 * A socket bound to an interface (SO_BINDTODEVICE) sends on it: by
+	 * the route if the route is on that interface, else on-link.  The
+	 * interface of IPV6_MULTICAST_IF stays the interface for multicast.
+	 */
+	if (bindif != 0 && !(IN6_IS_ADDR_MULTICAST(dst) && mopts != NULL &&
+	    mopts->im6o_multicast_ifp != NULL)) {
+		struct nhop_object *bnh;
+
+		ifp = in_pcbbindif_ifp(bindif);
+		if (ifp == NULL) {
+			*retifp = NULL;
+			*retnh = NULL;
+			return (ENXIO);
+		}
+		if (IN6_IS_ADDR_MULTICAST(dst))
+			goto done;
+		bnh = lookup_route(fibnum, dstsock, ro, opts, flowid);
+		if (bnh != NULL && bnh->nh_aifp == ifp) {
+			*retifp = ifp;
+			*retnh = bnh;
+			return (0);
+		}
+		goto done;
 	}
 	/*
 	 * If the destination address is a multicast address and the outgoing
@@ -788,7 +813,7 @@ selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
 static int
 in6_selectif(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
     struct ip6_moptions *mopts, struct ifnet **retifp,
-    struct ifnet *oifp, u_int fibnum)
+    struct ifnet *oifp, u_int fibnum, uint32_t bindif)
 {
 	int error;
 	struct route_in6 sro;
@@ -800,12 +825,13 @@ in6_selectif(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
 	bzero(&sro, sizeof(sro));
 	nh_flags = 0;
 
-	error = selectroute(dstsock, opts, mopts, &sro, retifp, &nh, 1, fibnum, 0);
+	error = selectroute(dstsock, opts, mopts, &sro, retifp, &nh, 1,
+	    fibnum, 0, bindif);
 
 	if (nh != NULL)
 		nh_flags = nh->nh_flags;
-	if (nh != NULL && nh == sro.ro_nh)
-		NH_FREE(nh);
+	if (sro.ro_nh != NULL)
+		NH_FREE(sro.ro_nh);
 
 	if (error != 0) {
 		/* Help ND. See oifp comment in in6_selectsrc(). */
@@ -846,13 +872,14 @@ in6_selectif(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
 int
 in6_selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
     struct ip6_moptions *mopts, struct route_in6 *ro,
-    struct ifnet **retifp, struct nhop_object **retnh, u_int fibnum, uint32_t flowid)
+    struct ifnet **retifp, struct nhop_object **retnh, u_int fibnum,
+    uint32_t flowid, uint32_t bindif)
 {
 	MPASS(retifp != NULL);
 	MPASS(retnh != NULL);
 
 	return (selectroute(dstsock, opts, mopts, ro, retifp,
-	    retnh, 0, fibnum, flowid));
+	    retnh, 0, fibnum, flowid, bindif));
 }
 
 /*
