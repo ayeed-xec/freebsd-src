@@ -983,14 +983,14 @@ ATF_TC_HEAD(signal, tc)
 }
 ATF_TC_BODY(signal, tc)
 {
-	int go[2], ready[2], jid, status;
+	int jid, ready[2], start[2], status;
 	pid_t sender, target;
 	char c;
 
 	require_module();
 	load_policy(tc);
 	jid = make_jail("1");
-	ATF_REQUIRE(pipe(ready) == 0 && pipe(go) == 0);
+	ATF_REQUIRE(pipe(ready) == 0 && pipe(start) == 0);
 	ATF_REQUIRE((target = fork()) >= 0);
 	if (target == 0) {
 		signal(SIGUSR1, SIG_IGN);
@@ -1007,7 +1007,7 @@ ATF_TC_BODY(signal, tc)
 		    setcon(CTX("test_kill_signal_t")) != 0)
 			_exit(1);
 		(void)write(ready[1], "s", 1);
-		if (read(go[0], &c, 1) != 1)
+		if (read(start[0], &c, 1) != 1)
 			_exit(2);
 		if (kill(target, SIGUSR1) != 0)
 			_exit(3);
@@ -1017,7 +1017,7 @@ ATF_TC_BODY(signal, tc)
 	}
 	ATF_REQUIRE(read(ready[0], &c, 1) == 1 && read(ready[0], &c, 1) == 1);
 	set_enforce(1);
-	ATF_REQUIRE(write(go[1], "g", 1) == 1);
+	ATF_REQUIRE(write(start[1], "g", 1) == 1);
 	ATF_REQUIRE(waitpid(sender, &status, 0) == sender);
 	set_enforce(0);
 	kill(target, SIGKILL);
@@ -1964,7 +1964,8 @@ open_prog(void *arg)
 static int
 fexec_capmode(void *arg)
 {
-	char *argv[] = { PROG, NULL, NULL }, *envp[] = { NULL };
+	char *argv[] = { __DECONST(char *, PROG), NULL, NULL };
+	char *envp[] = { NULL };
 	struct prog_arg *e;
 
 	e = arg;
