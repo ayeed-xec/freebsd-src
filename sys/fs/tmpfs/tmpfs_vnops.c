@@ -295,6 +295,7 @@ tmpfs_tmpfile(struct vop_tmpfile_args *ap)
 	struct tmpfs_node *dnode, *node;
 	struct vnode *dvp;
 	int error;
+	mode_t mode;
 
 	dvp = ap->a_dvp;
 	ASSERT_VOP_ELOCKED(dvp, "tmpfs_tmpfile");
@@ -302,8 +303,13 @@ tmpfs_tmpfile(struct vop_tmpfile_args *ap)
 	tm = VFS_TO_TMPFS(dvp->v_mount);
 	dnode = VP_TO_TMPFS_DIR(dvp);
 	*ap->a_vpp = NULL;
+	mode = ap->a_vap->va_mode;
+	if ((mode & S_ISGID) != 0 &&
+	    !groupmember(dnode->tn_gid, ap->a_cnp->cn_cred) &&
+	    priv_check_cred(ap->a_cnp->cn_cred, PRIV_VFS_SETGID) != 0)
+		mode &= ~S_ISGID;
 	error = tmpfs_alloc_node(dvp->v_mount, tm, VREG,
-	    ap->a_cnp->cn_cred->cr_uid, dnode->tn_gid, ap->a_vap->va_mode,
+	    ap->a_cnp->cn_cred->cr_uid, dnode->tn_gid, mode,
 	    NULL, NULL, VNOVAL, &node);
 	if (error != 0)
 		return (error);
