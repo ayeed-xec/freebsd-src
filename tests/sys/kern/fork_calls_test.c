@@ -31,7 +31,8 @@
  * test program of that call.
  *
  * The load tests run for "seconds" (default 10) each.  The fuzz test prints
- * its seed; give the seed again with the variable "seed".
+ * its seed.  A panic can lose that line, so choose the variable "seed" and
+ * record it on another machine first.
  */
 
 #include <sys/param.h>
@@ -199,7 +200,9 @@ ATF_TC_BODY(epoll_many_fds, tc)
 	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &rl) == 0);
 	rl.rlim_cur = rl.rlim_max;
 	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &rl) == 0);
-	if (rl.rlim_max < NFDS + 64)
+	/* The kernel lowers the limit to kern.maxfilesperproc. */
+	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+	if (rl.rlim_cur < NFDS + 64)
 		atf_tc_skip("needs %d descriptors", NFDS + 64);
 
 	ATF_REQUIRE((ep = epoll_create1(EPOLL_CLOEXEC)) >= 0);
