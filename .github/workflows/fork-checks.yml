@@ -68,7 +68,7 @@ jobs:
               ':!sys/compat/freebsd32/freebsd32_systrace_args.c' \
               > "$RUNNER_TEMP/pr.diff"
           [ -s "$RUNNER_TEMP/pr.diff" ] || exit 0
-          perl tools/build/checkstyle9.pl --terse --patch "$RUNNER_TEMP/pr.diff"
+          perl tools/build/checkstyle9.pl --terse --strict --patch "$RUNNER_TEMP/pr.diff"
       - name: Commit messages
         if: always()
         env:
