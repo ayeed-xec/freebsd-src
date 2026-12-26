@@ -149,6 +149,8 @@ struct ubt_softc {
 
 	/* Glue */
 	int			sc_task_flags;	/* task flags */
+	struct rfkill		*sc_rfkill;	/* radio switch, rfkill(4) */
+	bool			sc_blocked;	/* the radio is blocked */
 #define UBT_FLAG_T_PENDING	(1 << 0)	/* task pending */
 #define UBT_FLAG_T_STOP_ALL	(1 << 1)	/* stop all xfers */
 #define UBT_FLAG_T_START_ALL	(1 << 2)	/* start all read and isoc

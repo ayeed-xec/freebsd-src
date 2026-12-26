@@ -1951,6 +1951,11 @@ struct rfork_ids_args {
 	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
 	char ids_l_[PADL_(struct rfork_ids *)]; struct rfork_ids * ids; char ids_r_[PADR_(struct rfork_ids *)];
 };
+struct mname_args {
+	char addr_l_[PADL_(void *)]; void * addr; char addr_r_[PADR_(void *)];
+	char len_l_[PADL_(size_t)]; size_t len; char len_r_[PADR_(size_t)];
+	char name_l_[PADL_(const char *)]; const char * name; char name_r_[PADR_(const char *)];
+};
 struct epoll_ctl_args {
 	char epfd_l_[PADL_(int)]; int epfd; char epfd_r_[PADR_(int)];
 	char op_l_[PADL_(int)]; int op; char op_r_[PADR_(int)];
@@ -2428,6 +2433,7 @@ int	sys_thr_sigqueueinfo(struct thread *, struct thr_sigqueueinfo_args *);
 int	sys_thr_get_name(struct thread *, struct thr_get_name_args *);
 int	sys_mremap(struct thread *, struct mremap_args *);
 int	sys_rfork_ids(struct thread *, struct rfork_ids_args *);
+int	sys_mname(struct thread *, struct mname_args *);
 int	sys_epoll_ctl(struct thread *, struct epoll_ctl_args *);
 int	sys_epoll_pwait2(struct thread *, struct epoll_pwait2_args *);
 int	sys_extattr_get_at(struct thread *, struct extattr_get_at_args *);
@@ -3444,6 +3450,7 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_thr_get_name	AUE_NULL
 #define	SYS_AUE_mremap	AUE_NULL
 #define	SYS_AUE_rfork_ids	AUE_RFORK
+#define	SYS_AUE_mname	AUE_NULL
 #define	SYS_AUE_epoll_ctl	AUE_NULL
 #define	SYS_AUE_epoll_pwait2	AUE_NULL
 #define	SYS_AUE_extattr_get_at	AUE_EXTATTR_GET_FD
