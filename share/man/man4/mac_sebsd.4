@@ -177,7 +177,8 @@ child of
 .Xr fork 2
 gets of a wired and writable private mapping, and a
 .Xr tmpfs 4
-file with no name and no open descriptor.
+file whose vnode the system recycled, for example a file with no name and no
+open descriptor.
 .Pp
 .Xr mmap 2
 also needs
