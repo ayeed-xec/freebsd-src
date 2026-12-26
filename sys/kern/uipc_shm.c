@@ -324,6 +324,19 @@ shm_largepage_phys_haspage(vm_object_t object, vm_pindex_t pindex,
 }
 
 static void
+shm_free(struct shmfd *shmfd)
+{
+
+#ifdef MAC
+	mac_posixshm_destroy(shmfd);
+#endif
+	rangelock_destroy(&shmfd->shm_rl);
+	mtx_destroy(&shmfd->shm_mtx);
+	free(shmfd->shm_name, M_SHMFD);
+	free(shmfd, M_SHMFD);
+}
+
+static void
 shm_largepage_phys_ctor(vm_object_t object, vm_prot_t prot,
     vm_ooffset_t foff, struct ucred *cred)
 {
@@ -361,6 +374,7 @@ restart:
 		    ("largepage phys obj %p not initialized bit size %#jx > 0",
 		    object, (uintmax_t)object->size));
 	}
+	shm_free(object->un_pager.phys.phys_priv);
 }
 
 static const struct phys_pager_ops shm_largepage_phys_ops = {
@@ -423,8 +437,19 @@ shm_page_removed(vm_object_t obj, vm_page_t m)
 	}
 }
 
+static void
+shm_pager_dealloc(vm_object_t obj)
+{
+	struct shmfd *shmfd;
+
+	shmfd = obj->un_pager.swp.swp_priv;
+	swappagerops.pgo_dealloc(obj);
+	shm_free(shmfd);
+}
+
 static struct pagerops shm_swap_pager_ops = {
 	.pgo_kvme_type = KVME_TYPE_SWAP,
+	.pgo_dealloc = shm_pager_dealloc,
 	.pgo_freespace = shm_pager_freespace,
 	.pgo_page_inserted = shm_page_inserted,
 	.pgo_page_removed = shm_page_removed,
@@ -1070,28 +1095,25 @@ shm_hold(struct shmfd *shmfd)
 	return (shmfd);
 }
 
+/*
+ * The structure lives as long as its VM object, because a mapping of the
+ * object still needs the label.
+ */
 void
 shm_drop(struct shmfd *shmfd)
 {
-	vm_object_t obj;
 
-	if (refcount_release(&shmfd->shm_refs)) {
-#ifdef MAC
-		mac_posixshm_destroy(shmfd);
-#endif
-		rangelock_destroy(&shmfd->shm_rl);
-		mtx_destroy(&shmfd->shm_mtx);
-		obj = shmfd->shm_object;
-		VM_OBJECT_WLOCK(obj);
-		if (shm_largepage(shmfd))
-			obj->un_pager.phys.phys_priv = NULL;
-		else
-			obj->un_pager.swp.swp_priv = NULL;
-		VM_OBJECT_WUNLOCK(obj);
-		vm_object_deallocate(obj);
-		free(shmfd->shm_name, M_SHMFD);
-		free(shmfd, M_SHMFD);
-	}
+	if (refcount_release(&shmfd->shm_refs))
+		vm_object_deallocate(shmfd->shm_object);
+}
+
+/* The caller has a reference to the object, which has OBJ_POSIXSHM. */
+struct shmfd *
+shm_from_object(vm_object_t obj)
+{
+
+	return (obj->type == OBJT_PHYS ? obj->un_pager.phys.phys_priv :
+	    obj->un_pager.swp.swp_priv);
 }
 
 /*
