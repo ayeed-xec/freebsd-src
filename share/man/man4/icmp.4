@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 11, 2024
+.Dd October 31, 2026
 .Dt ICMP 4
 .Os
 .Sh NAME
@@ -37,6 +37,8 @@
 .In netinet/in.h
 .Ft int
 .Fn socket AF_INET SOCK_RAW proto
+.Ft int
+.Fn socket AF_INET SOCK_DGRAM IPPROTO_ICMP
 .Sh DESCRIPTION
 .Tn ICMP
 is the error and control message protocol used
@@ -150,6 +152,30 @@ The following codes are defined:
 .It 2 Ta auth-fail Ta photuris Ta "Authentication failed"
 .It 3 Ta decrypt-fail Ta photuris Ta "Decryption failed"
 .El
+.Ss Datagram sockets
+A
+.Dv SOCK_DGRAM
+socket of
+.Dv IPPROTO_ICMP ,
+and its
+.Xr icmp6 4
+form with
+.Dv IPPROTO_ICMPV6 ,
+sends and receives ICMP echo messages only, as the Linux
+.Dq ping socket .
+A user whose group is in the range of
+.Va ping_group_range
+can open one without the privilege of a raw socket.
+The socket has an identifier: the port of
+.Xr bind 2 ,
+or a free value that the kernel gives at the first send.
+A send takes one echo request without the IP header; the kernel writes the
+identifier and the checksum.
+A receive gives only the echo replies with the identifier of the socket,
+without the IP header.
+The
+.Dv IP_HDRINCL
+option is not available.
 .Ss MIB (sysctl) Variables
 The
 .Tn ICMP
@@ -214,6 +240,14 @@ Defaults to 0.
 .Pq Vt boolean
 Enable/disable replies to ICMP Address Mask Request packets.
 Defaults to false.
+.It Va ping_group_range
+.Pq Vt string
+The groups, as
+.Dq min max ,
+whose users can open an ICMP datagram socket without privilege.
+Defaults to
+.Dq 1 0 ,
+an empty range.
 .It Va quotelen
 .Pq Vt integer
 Number of bytes from original packet to quote in ICMP reply.

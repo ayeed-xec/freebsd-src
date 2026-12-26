@@ -249,6 +249,8 @@ int	kern_mmap(struct thread *td, const struct mmap_req *mrp);
 int	kern_mmap_racct_check(struct thread *td, struct vm_map *map,
 	    vm_size_t size);
 int	kern_mmap_maxprot(struct proc *p, int prot);
+int	kern_mname(struct thread *td, uintptr_t addr, size_t len,
+	    const char *name);
 int	kern_mprotect(struct thread *td, uintptr_t addr, size_t size,
 	    int prot, int flags);
 int	kern_mremap(struct thread *td, uintptr_t old_addr, size_t old_size,

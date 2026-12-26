@@ -908,6 +908,9 @@ device		wlan_xauth
 device		wlan_acl
 device		wlan_amrr
 
+#  The `rfkill' device provides /dev/rfkill, the switches of the radios.
+device		rfkill
+
 #  The `bpf' device enables the Berkeley Packet Filter.  Be
 #  aware of the legal and administrative consequences of enabling this
 #  option.  DHCP requires bpf.
@@ -1260,6 +1263,7 @@ options 	MAC_NTPD
 options 	MAC_PARTITION
 options 	MAC_PORTACL
 options 	MAC_PRIORITY
+options 	MAC_PRIVSETS
 options 	MAC_SEEOTHERUIDS
 options 	MAC_STUB
 options 	MAC_TEST
