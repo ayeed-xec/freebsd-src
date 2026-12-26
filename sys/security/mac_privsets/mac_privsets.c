@@ -53,6 +53,7 @@
 #include <sys/ucred.h>
 #include <sys/vnode.h>
 
+#include <security/mac/mac_framework.h>
 #include <security/mac/mac_policy.h>
 #include <security/mac_privsets/mac_privsets.h>
 
@@ -331,13 +332,17 @@ static int privsets_slot;
 
 #define	CAPBIT(cap)	PRIVSETS_CAP_BIT(cap)
 
-static int
-privsets_cap(int priv)
+/* The capabilities that give "priv", or 0 if the uid rule decides. */
+static uint64_t
+privsets_priv_caps(int priv)
 {
 	if (priv <= 0 || priv >= (int)nitems(privsets_table) ||
 	    privsets_table[priv] == 0)
-		return (-1);
-	return (privsets_table[priv] - 1);
+		return (0);
+	/* Two capabilities permit a file read and a directory search. */
+	if (priv == PRIV_VFS_READ || priv == PRIV_VFS_LOOKUP)
+		return (CAPBIT(CAP_DAC_OVERRIDE) | CAPBIT(CAP_DAC_READ_SEARCH));
+	return (CAPBIT(privsets_table[priv] - 1));
 }
 
 static bool
@@ -418,24 +423,36 @@ static int
 privsets_priv_check(struct ucred *cred, int priv)
 {
 	struct privsets ps;
-	int cap;
+	uint64_t caps;
 
-	if (cred->cr_uid != 0 || (cap = privsets_cap(priv)) < 0)
+	if (cred->cr_uid != 0 || (caps = privsets_priv_caps(priv)) == 0)
 		return (0);
 	privsets_current(cred, &ps);
-	return ((ps.ps_effective & CAPBIT(cap)) != 0 ? 0 : EPERM);
+	return ((ps.ps_effective & caps) != 0 ? 0 : EPERM);
 }
 
 static int
 privsets_priv_grant(struct ucred *cred, int priv)
 {
 	struct privsets ps;
-	int cap;
+	uint64_t caps;
 
-	if (cred->cr_uid == 0 || (cap = privsets_cap(priv)) < 0)
+	if (cred->cr_uid == 0 || (caps = privsets_priv_caps(priv)) == 0)
 		return (EPERM);
 	privsets_current(cred, &ps);
-	return ((ps.ps_effective & CAPBIT(cap)) != 0 ? 0 : EPERM);
+	return ((ps.ps_effective & caps) != 0 ? 0 : EPERM);
+}
+
+/* A debugger can use each capability that its target is permitted. */
+static int
+privsets_proc_check_debug(struct ucred *cred, struct proc *p)
+{
+	struct privsets ps, target;
+
+	privsets_current(cred, &ps);
+	privsets_current(p->p_ucred, &target);
+	return ((target.ps_permitted & ~ps.ps_permitted) == 0 ||
+	    (ps.ps_effective & CAPBIT(CAP_SYS_PTRACE)) != 0 ? 0 : EPERM);
 }
 
 /*
@@ -465,15 +482,18 @@ privsets_exec(struct ucred *old, uid_t ruid, uid_t euid, bool setid,
 
 /*
  * A transition makes the process set-id for the exec (P_SUGID), so ask for
- * one only when the exec changes the sets or runs a set-id file.
+ * one only when the exec changes the sets or runs a set-id file.  The
+ * transition is necessary also where the kernel ignores the set-id bits,
+ * since it takes capabilities away.
  */
 static int
-privsets_vnode_execve_will_transition(struct ucred *old, struct vnode *vp,
-    struct label *vplabel, struct label *interpvplabel,
-    struct image_params *imgp, struct label *execlabel)
+privsets_vnode_execve_will_transition_flags(struct ucred *old,
+    struct vnode *vp, struct label *vplabel, struct label *interpvplabel,
+    struct image_params *imgp, struct label *execlabel, int *flagsp)
 {
 	struct privsets cur, ps;
 
+	*flagsp = MAC_EXEC_ANYWAY;
 	/* A set-id exec changes the credential anyway. */
 	if (((imgp->attr->va_mode & S_ISUID) != 0 &&
 	    imgp->attr->va_uid != old->cr_uid) ||
@@ -490,10 +510,21 @@ privsets_vnode_execve_transition(struct ucred *old, struct ucred *new,
     struct vnode *vp, struct label *vplabel, struct label *interpvplabel,
     struct image_params *imgp, struct label *execlabel)
 {
-	struct privsets ps;
+	struct privsets cur, ps;
+	struct proc *p;
 
+	p = imgp->proc;
+	PROC_LOCK_ASSERT(p, MA_OWNED);
 	privsets_exec(old, new->cr_ruid, new->cr_uid,
 	    new->cr_uid != old->cr_uid || new->cr_gid != old->cr_gid, &ps);
+	/* These processes do not get a capability that they did not have. */
+	if ((p->p_flag & P_TRACED) != 0 ||
+	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0 ||
+	    (old->cr_flags & CRED_FLAG_CAPMODE) != 0) {
+		privsets_current(old, &cur);
+		ps.ps_permitted &= cur.ps_permitted;
+		ps.ps_effective &= ps.ps_permitted;
+	}
 	privsets_store(new, &ps);
 }
 
@@ -647,10 +678,11 @@ static struct mac_policy_ops privsets_ops = {
 	.mpo_cred_init_label = privsets_cred_init_label,
 	.mpo_priv_check = privsets_priv_check,
 	.mpo_priv_grant = privsets_priv_grant,
+	.mpo_proc_check_debug = privsets_proc_check_debug,
 	.mpo_syscall = privsets_syscall,
 	.mpo_vnode_execve_transition = privsets_vnode_execve_transition,
-	.mpo_vnode_execve_will_transition =
-	    privsets_vnode_execve_will_transition,
+	.mpo_vnode_execve_will_transition_flags =
+	    privsets_vnode_execve_will_transition_flags,
 };
 
 MAC_POLICY_SET(&privsets_ops, mac_privsets, "MAC/privsets",

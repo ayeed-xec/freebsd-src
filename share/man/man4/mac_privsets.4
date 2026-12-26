@@ -79,6 +79,22 @@ the policy computes the new sets with the Linux rules, with no file
 capabilities: a program that runs with user id 0 has full file sets.
 An exec that changes the sets is a credential change, so the new image is
 marked set-id, as for a set-user-ID program.
+The sets also change when the kernel ignores the set-id bits of the program:
+on a file system that is mounted
+.Cm nosuid ,
+for a traced process, in capability mode, and after
+.Dv PROC_NO_NEW_PRIVS_CTL .
+Except on a
+.Cm nosuid
+file system, such an exec never adds a capability to the permitted set.
+.Pp
+A process can debug another process only if its permitted set contains the
+permitted set of that process, or if it has
+.Dv CAP_SYS_PTRACE
+in its effective set.
+The other rules of
+.Xr ptrace 2
+stay.
 .Ss Interface
 The sets are read and written with
 .Xr mac_syscall 2

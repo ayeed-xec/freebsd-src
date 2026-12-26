@@ -29,6 +29,8 @@
 #include <sys/mac.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/procctl.h>
+#include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
@@ -40,11 +42,16 @@
 
 #include <atf-c.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#define	CAP_DAC_OVERRIDE	1
+#define	CAP_DAC_READ_SEARCH	2
 #define	CAP_NET_BIND_SERVICE	10
 #define	CAP_NET_RAW		13
 #define	CAP_SETUID		7
@@ -386,6 +393,202 @@ ATF_TC_BODY(ambient_exec, tc)
 	wait_child(pid);
 }
 
+/* Mount a nosuid file system on "mnt" with a copy of this program. */
+static void
+nosuid_copy(const char *path, char *copy, size_t size)
+{
+	ATF_REQUIRE(mkdir("mnt", 0755) == 0);
+	ATF_REQUIRE(system("mount -t tmpfs -o nosuid,mode=755 tmpfs mnt") == 0);
+	snprintf(copy, size, "cp %s mnt/prog", path);
+	ATF_REQUIRE(system(copy) == 0);
+	snprintf(copy, size, "mnt/prog");
+}
+
+/* An exec drops the sets also where the kernel ignores the set-id bits. */
+ATF_TC_WITH_CLEANUP(exec_drop);
+ATF_TC_HEAD(exec_drop, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets tmpfs");
+}
+ATF_TC_BODY(exec_drop, tc)
+{
+	char copy[PATH_MAX + 32], path[PATH_MAX];
+	struct privsets ps;
+	uint64_t raw;
+	pid_t pid;
+	int arg, i;
+
+	if (getenv("PRIVSETS_TEST_CHILD") != NULL) {
+		ps_get(&ps);
+		_exit(ps.ps_permitted == 0 && ps.ps_effective == 0 &&
+		    ps.ps_securebits == 0 && !can_raw() ? 0 : 1);
+	}
+
+	raw = PRIVSETS_CAP_BIT(CAP_NET_RAW);
+	self_path(path, sizeof(path));
+	nosuid_copy(path, copy, sizeof(copy));
+	for (i = 0; i < 2; i++) {
+		pid = fork();
+		if (pid == 0) {
+			if (ps_securebits(PRIVSETS_SECBIT_KEEP_CAPS) != 0 ||
+			    setresuid(TEST_UID, TEST_UID, TEST_UID) != 0 ||
+			    ps_set(raw, raw, 0) != 0 || !can_raw())
+				_exit(10);
+			arg = PROC_NO_NEW_PRIVS_ENABLE;
+			if (i == 0 && procctl(P_PID, getpid(),
+			    PROC_NO_NEW_PRIVS_CTL, &arg) != 0)
+				_exit(11);
+			setenv("PRIVSETS_TEST_CHILD", "1", 1);
+			execl(i == 0 ? path : copy, path, "exec_drop",
+			    (char *)NULL);
+			_exit(12);
+		}
+		wait_child(pid);
+	}
+}
+ATF_TC_CLEANUP(exec_drop, tc)
+{
+	system("umount mnt");
+}
+
+/*
+ * Start this program as TEST_UID, with "caps" as its ambient set, and wait
+ * until it runs with a credential that no longer changes at an exec.
+ */
+static pid_t
+debug_target(const char *path, uint64_t caps)
+{
+	struct privsets_args pa;
+	pid_t pid;
+	int fds[2];
+	char c;
+
+	ATF_REQUIRE(pipe(fds) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		memset(&pa, 0, sizeof(pa));
+		pa.pa_sets.ps_ambient = caps;
+		if (dup2(fds[1], STDOUT_FILENO) < 0 ||
+		    ps_securebits(PRIVSETS_SECBIT_KEEP_CAPS) != 0 ||
+		    setresuid(TEST_UID, TEST_UID, TEST_UID) != 0 ||
+		    ps_set(caps, caps, caps) != 0 ||
+		    ps_call(PRIVSETS_AMBIENT, &pa) != 0)
+			_exit(1);
+		close(fds[0]);
+		close(fds[1]);
+		setenv("PRIVSETS_TEST_CHILD", "1", 1);
+		execl(path, path, "debug", (char *)NULL);
+		_exit(2);
+	}
+	close(fds[1]);
+	ATF_REQUIRE(read(fds[0], &c, 1) == 1);
+	close(fds[0]);
+	return (pid);
+}
+
+static int
+debug_attach(pid_t target)
+{
+	pid_t pid;
+	int status;
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (setresuid(TEST_UID, TEST_UID, TEST_UID) != 0)
+			_exit(255);
+		if (ptrace(PT_ATTACH, target, NULL, 0) != 0)
+			_exit(errno);
+		waitpid(target, &status, 0);
+		ptrace(PT_DETACH, target, (caddr_t)1, 0);
+		_exit(0);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE(WIFEXITED(status));
+	return (WEXITSTATUS(status));
+}
+
+/* A process cannot get capabilities from one that it debugs. */
+ATF_TC(debug);
+ATF_TC_HEAD(debug, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(debug, tc)
+{
+	char path[PATH_MAX];
+	const char *stage;
+	pid_t pid;
+
+	/* The second exec does not change the sets, so it clears P_SUGID. */
+	self_path(path, sizeof(path));
+	if ((stage = getenv("PRIVSETS_TEST_CHILD")) != NULL) {
+		if (strcmp(stage, "1") == 0) {
+			setenv("PRIVSETS_TEST_CHILD", "2", 1);
+			execl(path, path, "debug", (char *)NULL);
+			_exit(3);
+		}
+		if (issetugid() != 0 || write(STDOUT_FILENO, "r", 1) != 1)
+			_exit(4);
+		for (;;)
+			pause();
+	}
+
+	pid = debug_target(path, 0);
+	ATF_CHECK_EQ(0, debug_attach(pid));
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+
+	pid = debug_target(path, PRIVSETS_CAP_BIT(CAP_NET_RAW));
+	ATF_CHECK_EQ(EPERM, debug_attach(pid));
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+}
+
+/* CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH both permit a search and a read. */
+ATF_TC(dac);
+ATF_TC_HEAD(dac, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(dac, tc)
+{
+	static const struct {
+		uint64_t	caps;
+		bool		read;
+		bool		write;
+	} t[] = {
+		{ 0, false, false },
+		{ PRIVSETS_CAP_BIT(CAP_DAC_OVERRIDE), true, true },
+		{ PRIVSETS_CAP_BIT(CAP_DAC_READ_SEARCH), true, false },
+	};
+	pid_t pid;
+	size_t i;
+
+	ATF_REQUIRE(mkdir("dir", 0700) == 0);
+	atf_utils_create_file("dir/file", "x");
+	ATF_REQUIRE(chmod("dir/file", 0600) == 0);
+	for (i = 0; i < nitems(t); i++) {
+		pid = fork();
+		if (pid == 0) {
+			if (ps_securebits(PRIVSETS_SECBIT_KEEP_CAPS) != 0 ||
+			    setresuid(TEST_UID, TEST_UID, TEST_UID) != 0 ||
+			    ps_set(t[i].caps, t[i].caps, 0) != 0)
+				_exit(1);
+			if ((open("dir/file", O_RDONLY) >= 0) != t[i].read)
+				_exit(2);
+			if ((open("dir/file", O_WRONLY) >= 0) != t[i].write)
+				_exit(3);
+			_exit(0);
+		}
+		wait_child(pid);
+	}
+}
+
 ATF_TC(securebits_lock);
 ATF_TC_HEAD(securebits_lock, tc)
 {
@@ -435,6 +638,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, bounding);
 	ATF_TP_ADD_TC(tp, keep_caps);
 	ATF_TP_ADD_TC(tp, ambient_exec);
+	ATF_TP_ADD_TC(tp, exec_drop);
+	ATF_TP_ADD_TC(tp, debug);
+	ATF_TP_ADD_TC(tp, dac);
 	ATF_TP_ADD_TC(tp, securebits_lock);
 	ATF_TP_ADD_TC(tp, no_change);
 	return (atf_no_error());
