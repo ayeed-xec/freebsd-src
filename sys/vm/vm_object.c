@@ -2128,9 +2128,9 @@ vm_object_entries_at(vm_object_t object, vm_pindex_t pindex)
  *
  *	The object must be locked.  The walk descends from a backing
  *	object to its shadows, against the lock order, so it only tries
- *	the lock of each shadow.  If a try fails, the walk releases the
- *	locks that it took and returns EBUSY; the caller then releases
- *	the object lock and starts again.
+ *	the lock of each shadow.  If a try fails, or a collapse has the
+ *	shadow, the walk releases the locks that it took and returns EBUSY;
+ *	the caller then releases the object lock and starts again.
  */
 int
 vm_object_page_mappings(vm_object_t object, vm_pindex_t pindex,
@@ -2139,6 +2139,7 @@ vm_object_page_mappings(vm_object_t object, vm_pindex_t pindex,
 	vm_object_t child, obj;
 	vm_pindex_t off;
 	u_int count;
+	bool locked;
 
 	VM_OBJECT_ASSERT_LOCKED(object);
 	obj = object;
@@ -2157,7 +2158,12 @@ vm_object_page_mappings(vm_object_t object, vm_pindex_t pindex,
 			VM_OBJECT_RUNLOCK(child);
 			continue;
 		}
-		if (!VM_OBJECT_TRYRLOCK(child)) {
+		locked = VM_OBJECT_TRYRLOCK(child);
+		if (locked && (child->flags & OBJ_DEAD) != 0) {
+			VM_OBJECT_RUNLOCK(child);
+			locked = false;
+		}
+		if (!locked) {
 			while (obj != object) {
 				child = obj->backing_object;
 				VM_OBJECT_RUNLOCK(obj);
@@ -2167,7 +2173,6 @@ vm_object_page_mappings(vm_object_t object, vm_pindex_t pindex,
 		}
 		off = OFF_TO_IDX(child->backing_object_offset);
 		if (pindex < off || pindex - off >= child->size ||
-		    (child->flags & OBJ_DEAD) != 0 ||
 		    vm_page_lookup(child, pindex - off) != NULL ||
 		    ((child->flags & OBJ_SWAP) != 0 &&
 		    vm_pager_has_page(child, pindex - off, NULL, NULL))) {
