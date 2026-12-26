@@ -211,8 +211,12 @@ ATF_TC_BODY(audit_event, tc)
 	au_mask_t mask;
 	struct pollfd pfd;
 	u_int event;
-	int fd, mode;
+	int cond, fd, mode;
 
+	ATF_REQUIRE_MSG(auditon(A_GETCOND, &cond, sizeof(cond)) == 0,
+	    "auditon: %s", strerror(errno));
+	if (cond != AUC_AUDITING)
+		atf_tc_skip("auditd(8) is not running");
 	/* The class "cl" of audit_class(5), as auditd(8) sets it. */
 	map.ec_number = AUE_CLOSE;
 	map.ec_class = 0x40;
