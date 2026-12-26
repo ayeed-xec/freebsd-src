@@ -3369,9 +3369,11 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 	if (error != 0)
 		goto out;
 
+	sx_slock(&allproc_lock);
 	sx_xlock(&allprison_lock);
 	if (pr->pr_root != rvp) {
 		sx_xunlock(&allprison_lock);
+		sx_sunlock(&allproc_lock);
 		pivot_root_unmount(td, obuf);
 		error = EBUSY;
 		goto out;
@@ -3382,6 +3384,7 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 		nlen = snprintf(jpath, MAXPATHLEN, "%s%s", pr->pr_path, nbuf);
 	if (nlen >= MAXPATHLEN) {
 		sx_xunlock(&allprison_lock);
+		sx_sunlock(&allproc_lock);
 		pivot_root_unmount(td, obuf);
 		error = ENAMETOOLONG;
 		goto out;
@@ -3389,6 +3392,7 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 	pwd_pivot(pr, rvp, nvp);
 	prison_pivot(pr, nvp, jpath);
 	sx_xunlock(&allprison_lock);
+	sx_sunlock(&allproc_lock);
 
 out:
 	sx_xunlock(&pivot_root_lock);
