@@ -34,6 +34,8 @@
 
 #include <sys/_timespec.h>
 
+struct _umtx_time;
+
 /*
  * The umtx_key structure is used by both the Linux futex code and the
  * umtx implementation to map userland addresses to unique keys.
@@ -221,6 +223,9 @@ int umtxq_sleep_pi(struct umtx_q *, struct umtx_pi *, uint32_t,
 void umtxq_unbusy(struct umtx_key *);
 void umtxq_unbusy_unlocked(struct umtx_key *);
 int kern_umtx_wake(struct thread *, void *, int, int);
+int kern_umtx_futex_wait(struct thread *, void *, uint32_t,
+    struct _umtx_time *, int);
+int kern_umtx_futex_wake(struct thread *, void *, int, int);
 void umtx_pi_adjust(struct thread *, u_char);
 struct umtx_pi *umtx_pi_alloc(int);
 int umtx_pi_claim(struct umtx_pi *, struct thread *);
