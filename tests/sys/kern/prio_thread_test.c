@@ -344,7 +344,9 @@ ATF_TC_BODY(new_threads, tc)
 		nice = round % 2 == 0 ? 10 : 0;
 		ATF_REQUIRE_EQ(0, setpriority(PRIO_PROCESS, 0, nice));
 		len = 256 * sizeof(*kp);
-		ATF_REQUIRE_EQ(0, sysctl(mib, 4, kp, &len, NULL, 0));
+		/* A full array is enough. */
+		ATF_REQUIRE_MSG(sysctl(mib, 4, kp, &len, NULL, 0) == 0 ||
+		    errno == ENOMEM, "sysctl: %s", strerror(errno));
 		for (i = 0; i < len / sizeof(*kp); i++)
 			if (kp[i].ki_nice != nice)
 				bad++;
