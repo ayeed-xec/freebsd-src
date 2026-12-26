@@ -261,11 +261,12 @@ crash_suj_body()
 }
 crash_suj_cleanup() { fs_cleanup; }
 
-# The argument is the mode of the helper.
-crash_suj_name()
+atf_test_case crash_suj_named cleanup
+crash_suj_named_head() { fs_head; }
+crash_suj_named_body()
 {
 	ufs_mount -O 2 -j
-	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" "$1" \
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" crashname \
 	    "$(pwd)/mnt" "$device" "$(pwd)/crash.img" "$(pwd)/mnt/named"
 	crash_disk
 	crash_check "$crashdev"
@@ -273,15 +274,31 @@ crash_suj_name()
 	atf_check mount -o ro "$crashdev" "$(pwd)/mnt"
 	atf_check -o inline:unnamed cat mnt/named
 }
-
-atf_test_case crash_suj_named cleanup
-crash_suj_named_head() { fs_head; }
-crash_suj_named_body() { crash_suj_name crashname; }
 crash_suj_named_cleanup() { fs_cleanup; }
 
 atf_test_case crash_suj_fresh cleanup
 crash_suj_fresh_head() { fs_head; }
-crash_suj_fresh_body() { crash_suj_name crashfresh; }
+crash_suj_fresh_body()
+{
+	ufs_mount -O 2 -j
+	# A crash can lose the block with which a directory grows, also for
+	# ordinary files: let the root directory grow first.
+	atf_check touch mnt/first
+	atf_check umount "$(pwd)/mnt"
+	atf_check mount "$device" "$(pwd)/mnt"
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" crashfresh \
+	    "$(pwd)/mnt" "$device" "$(pwd)/crash.img" "$(pwd)/mnt/named"
+	crash_disk
+	atf_check -o ignore -e ignore fsck_ffs -p "$crashdev"
+	# The journal recovery leaves the free counts of the superblock to
+	# mount(8), but the bitmaps must be right.
+	atf_check -o save:check.log fsck_ffs -fn "$crashdev"
+	atf_check -s exit:1 grep -E \
+	    'UNREF|CLEAR\?|MARKED FREE|SUMMARY INFORMATION|BIT MAPS' check.log
+	atf_check umount "$(pwd)/mnt"
+	atf_check mount -o ro "$crashdev" "$(pwd)/mnt"
+	atf_check -o inline:unnamed cat mnt/named
+}
 crash_suj_fresh_cleanup() { fs_cleanup; }
 
 # The argument is the UFS version.
