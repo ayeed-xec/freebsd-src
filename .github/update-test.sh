@@ -56,6 +56,7 @@ if [ -z "$releng" ]; then
 	exit 2
 fi
 
+releng=releng/15.1
 git init -q "$dir"
 cd "$dir"
 git remote add upstream "$upstream"
