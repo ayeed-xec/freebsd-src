@@ -458,5 +458,4 @@ MIASM =  \
 	ioprio_get.o \
 	ioprio_set.o \
 	sched_setattr.o \
-	sched_getattr.o \
-	pivot_root.o
+	sched_getattr.o

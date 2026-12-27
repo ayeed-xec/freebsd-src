@@ -178,7 +178,6 @@ ATF_TC_BODY(capability_mode, tc)
 		CHILD_ERRNO(ECAPMODE, sched_setattr(tid, &attr, 0));
 		CHILD_ERRNO(ECAPMODE, sched_getattr(tid, &attr, sizeof(attr),
 		    0));
-		CHILD_ERRNO(ECAPMODE, pivot_root("/", "/"));
 		CHILD_ERRNO(ECAPMODE, extattr_get_at(AT_FDCWD, "/etc/passwd",
 		    0, EXTATTR_NAMESPACE_USER, "x", buf, sizeof(buf)));
 		_exit(0);
@@ -400,7 +399,7 @@ fuzz_child(u_int seed)
 		SYS_mname, SYS_mremap, SYS_epoll_ctl, SYS_epoll_pwait2,
 		SYS_extattr_get_at, SYS_extattr_set_at, SYS_extattr_list_at,
 		SYS_ioprio_get, SYS_ioprio_set, SYS_sched_setattr,
-		SYS_sched_getattr, SYS_pivot_root
+		SYS_sched_getattr
 	};
 	struct rlimit rl = { 0, 0 };
 	uint32_t *page;

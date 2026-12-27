@@ -555,5 +555,4 @@
 #define	SYS_ioprio_set	616
 #define	SYS_sched_setattr	617
 #define	SYS_sched_getattr	618
-#define	SYS_pivot_root	619
-#define	SYS_MAXSYSCALL	620
+#define	SYS_MAXSYSCALL	619

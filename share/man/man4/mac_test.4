@@ -28,7 +28,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 27, 2026
+.Dd July 25, 2015
 .Dt MAC_TEST 4
 .Os
 .Sh NAME
@@ -67,15 +67,6 @@ MAC framework entry points have been called is stored in the
 .Va security.mac.test
 .Xr sysctl 8
 tree.
-.Pp
-The
-.Va security.mac.test.chroot_deny_pid
-variable is a process ID.
-The policy refuses
-.Xr chroot 2
-and the other changes of the root directory to that process with
-.Er EACCES .
-The value 0, the default, refuses nothing.
 .Ss Label Format
 No labels are defined for
 .Nm .

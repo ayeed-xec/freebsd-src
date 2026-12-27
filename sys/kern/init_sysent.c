@@ -685,5 +685,4 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(ioprio_set_args), .sy_call = (sy_call_t *)sys_ioprio_set, .sy_auevent = AUE_SETPRIORITY, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 616 = ioprio_set */
 	{ .sy_narg = AS(sched_setattr_args), .sy_call = (sy_call_t *)sys_sched_setattr, .sy_auevent = AUE_SCHED_SETSCHEDULER, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 617 = sched_setattr */
 	{ .sy_narg = AS(sched_getattr_args), .sy_call = (sy_call_t *)sys_sched_getattr, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 618 = sched_getattr */
-	{ .sy_narg = AS(pivot_root_args), .sy_call = (sy_call_t *)sys_pivot_root, .sy_auevent = AUE_PIVOT_ROOT, .sy_flags = 0, .sy_thrcnt = SY_THR_STATIC },	/* 619 = pivot_root */
 };

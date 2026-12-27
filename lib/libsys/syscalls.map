@@ -853,6 +853,4 @@ FBSDprivate_1.0 {
 	__sys_sched_setattr;
 	_sched_getattr;
 	__sys_sched_getattr;
-	_pivot_root;
-	__sys_pivot_root;
 };
