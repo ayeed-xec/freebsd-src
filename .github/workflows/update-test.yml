@@ -1,0 +1,117 @@
+# Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+
+name: Update test
+
+# Apply the Android branch to the newest releng branch of FreeBSD each week.
+# Without a conflict, build a GENERIC kernel with all modules for amd64 and
+# arm64.  The job pushes nothing.
+# A schedule only runs from the default branch of the repository.
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+  pull_request:
+    branches: [ android-native-15.1 ]
+    paths:
+      - .github/update-test.sh
+      - .github/workflows/update-test.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BRANCH: android-native-15.1
+  BASE: releng/15.1
+
+jobs:
+  update:
+    name: Apply to the newest releng branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Apply the changes
+        id: apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(gh api \
+              "repos/$GITHUB_REPOSITORY/compare/freebsd:$BASE...$BRANCH" \
+              --jq .merge_base_commit.sha)
+          sh .github/update-test.sh "$RUNNER_TEMP/src" \
+              https://github.com/freebsd/freebsd-src.git \
+              "https://github.com/$GITHUB_REPOSITORY.git" \
+              "$BRANCH" "$base" > "$RUNNER_TEMP/report"
+          cat "$RUNNER_TEMP/report"
+          cat "$RUNNER_TEMP/report" >> "$GITHUB_STEP_SUMMARY"
+          du -sh "$RUNNER_TEMP/src/.git"
+          if [ -e "$RUNNER_TEMP/src/Makefile" ]; then
+              echo clean=true >> "$GITHUB_OUTPUT"
+          else
+              echo "::warning::$(grep 'with a conflict' "$RUNNER_TEMP/report")"
+          fi
+      - name: Install packages
+        if: steps.apply.outputs.clean == 'true'
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get -yq --no-install-recommends install \
+              bmake libarchive-dev clang-18 lld-18
+      - name: Build GENERIC
+        id: build
+        if: steps.apply.outputs.clean == 'true'
+        working-directory: ${{ runner.temp }}/src
+        run: |
+          for t in amd64/amd64 arm64/aarch64; do
+              export MAKEOBJDIRPREFIX="$RUNNER_TEMP/build"
+              mkdir -p "$MAKEOBJDIRPREFIX"
+              make="./tools/build/make.py --cross-bindir=/usr/lib/llvm-18/bin
+                  TARGET=${t%/*} TARGET_ARCH=${t#*/}"
+              $make -n
+              $make kernel-toolchain -s -j$(nproc) \
+                  -DWITH_DISK_IMAGE_TOOLS_BOOTSTRAP
+              $make KERNCONF=GENERIC buildkernel -s -j$(nproc)
+              echo "Built GENERIC for $t." >> "$GITHUB_STEP_SUMMARY"
+              rm -rf "$MAKEOBJDIRPREFIX"
+          done
+      - name: Report the build
+        if: always()
+        env:
+          RESULT: ${{ steps.build.outcome }}
+        run: |
+          case $RESULT in
+          success|failure) ;;
+          *) RESULT="NOT RUN" ;;
+          esac
+          echo "**Build of GENERIC: $RESULT**" | tee -a "$GITHUB_STEP_SUMMARY"
