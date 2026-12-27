@@ -634,6 +634,11 @@ kern_socketpair(struct thread *td, int domain, int type, int protocol,
 		 */
 		unp_copy_peercred(td, unp, unp2, unp);
 	}
+#ifdef MAC
+	/* As above, no other thread can use the sockets yet. */
+	mac_socketpeer_set_from_socket(so1, so2);
+	mac_socketpeer_set_from_socket(so2, so1);
+#endif
 	finit(fp1, FREAD | FWRITE | fflag, DTYPE_SOCKET, fp1->f_data,
 	    &socketops);
 	finit(fp2, FREAD | FWRITE | fflag, DTYPE_SOCKET, fp2->f_data,

@@ -654,18 +654,20 @@ mac_vnode_check_mmap_downgrade(struct ucred *cred, struct vnode *vp,
 	*prot = result;
 }
 
-MAC_CHECK_PROBE_DEFINE3(vnode_check_mprotect, "struct ucred *",
-    "struct vnode *", "int");
+MAC_CHECK_PROBE_DEFINE4(vnode_check_mprotect, "struct ucred *",
+    "struct vnode *", "int", "int");
 
 int
-mac_vnode_check_mprotect(struct ucred *cred, struct vnode *vp, int prot)
+mac_vnode_check_mprotect(struct ucred *cred, struct vnode *vp, int prot,
+    int flags, bool changed)
 {
 	int error;
 
 	ASSERT_VOP_LOCKED(vp, "mac_vnode_check_mprotect");
 
-	MAC_POLICY_CHECK(vnode_check_mprotect, cred, vp, vp->v_label, prot);
-	MAC_CHECK_PROBE3(vnode_check_mprotect, error, cred, vp, prot);
+	MAC_POLICY_CHECK(vnode_check_mprotect, cred, vp, vp->v_label, prot,
+	    flags, changed);
+	MAC_CHECK_PROBE4(vnode_check_mprotect, error, cred, vp, prot, flags);
 
 	return (error);
 }
@@ -1087,6 +1089,8 @@ vn_setlabel(struct vnode *vp, struct label *intlabel, struct ucred *cred)
 
 	if ((vp->v_mount->mnt_flag & MNT_MULTILABEL) == 0)
 		return (EOPNOTSUPP);
+	if ((vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
 
 	/*
 	 * Multi-phase commit.  First check the policies to confirm the

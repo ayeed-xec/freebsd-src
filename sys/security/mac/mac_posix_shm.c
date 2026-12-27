@@ -129,6 +129,23 @@ mac_posixshm_check_mmap(struct ucred *cred, struct shmfd *shmfd, int prot,
 	return (error);
 }
 
+MAC_CHECK_PROBE_DEFINE4(posixshm_check_mprotect, "struct ucred *",
+    "struct shmfd *", "int", "int");
+
+int
+mac_posixshm_check_mprotect(struct ucred *cred, struct shmfd *shmfd, int prot,
+    int flags, bool changed)
+{
+	int error;
+
+	MAC_POLICY_CHECK_NOSLEEP(posixshm_check_mprotect, cred, shmfd,
+	    shmfd->shm_label, prot, flags, changed);
+	MAC_CHECK_PROBE4(posixshm_check_mprotect, error, cred, shmfd, prot,
+	    flags);
+
+	return (error);
+}
+
 MAC_CHECK_PROBE_DEFINE3(posixshm_check_open, "struct ucred *",
     "struct shmfd *", "accmode_t");
 

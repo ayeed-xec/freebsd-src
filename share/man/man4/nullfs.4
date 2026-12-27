@@ -47,6 +47,18 @@ The
 driver will permit the
 .Fx
 kernel to mount a loopback file system sub-tree.
+.Pp
+If the lower file system is mounted with the
+.Cm multilabel
+option, the
+.Nm
+mount is multilabel too, and each file has the
+.Xr mac 4
+label of the lower file.
+A change of the label through one path shows through the other.
+Otherwise each file has the label of the
+.Nm
+mount.
 .Sh EXAMPLES
 To mount a
 .Nm
@@ -62,6 +74,7 @@ that looks similar to:
 /usr/ports	/home/devel/ports	nullfs		rw	0	0
 .Ed
 .Sh SEE ALSO
+.Xr mac 4 ,
 .Xr fstab 5 ,
 .Xr mount_nullfs 8
 .Sh HISTORY

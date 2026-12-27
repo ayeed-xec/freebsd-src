@@ -133,6 +133,11 @@ The default is the maximum possible value.
 .It Cm mode
 Set the mode (in octal notation) of the root inode of the file system.
 The default is the mount point's mode.
+.It Cm multilabel
+Give each file a
+.Xr mac 4
+label of its own, which the file keeps in a system extended attribute, in
+place of one label for the file system.
 .It Cm nomtime
 Disable the tracking of mtime updates caused by writes to the
 shared mapped areas backed by

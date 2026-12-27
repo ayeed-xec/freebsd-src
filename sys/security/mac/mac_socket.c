@@ -344,6 +344,22 @@ mac_socket_check_connect(struct ucred *cred, struct socket *so,
 	return (error);
 }
 
+MAC_CHECK_PROBE_DEFINE3(socket_check_connectto, "struct ucred *",
+    "struct socket *", "struct socket *");
+
+int
+mac_socket_check_connectto(struct ucred *cred, struct socket *so,
+    struct socket *so2)
+{
+	int error;
+
+	MAC_POLICY_CHECK_NOSLEEP(socket_check_connectto, cred, so,
+	    so->so_label, so2, so2->so_label);
+	MAC_CHECK_PROBE3(socket_check_connectto, error, cred, so, so2);
+
+	return (error);
+}
+
 MAC_CHECK_PROBE_DEFINE4(socket_check_create, "struct ucred *", "int", "int",
     "int");
 
@@ -453,6 +469,22 @@ mac_socket_check_send(struct ucred *cred, struct socket *so)
 
 	MAC_POLICY_CHECK_NOSLEEP(socket_check_send, cred, so, so->so_label);
 	MAC_CHECK_PROBE2(socket_check_send, error, cred, so);
+
+	return (error);
+}
+
+MAC_CHECK_PROBE_DEFINE3(socket_check_sendto, "struct ucred *",
+    "struct socket *", "struct socket *");
+
+int
+mac_socket_check_sendto(struct ucred *cred, struct socket *so,
+    struct socket *so2)
+{
+	int error;
+
+	MAC_POLICY_CHECK_NOSLEEP(socket_check_sendto, cred, so,
+	    so->so_label, so2, so2->so_label);
+	MAC_CHECK_PROBE3(socket_check_sendto, error, cred, so, so2);
 
 	return (error);
 }

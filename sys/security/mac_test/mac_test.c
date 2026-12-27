@@ -1458,6 +1458,18 @@ test_posixshm_check_mmap(struct ucred *cred, struct shmfd *shmfd,
 	return (0);
 }
 
+COUNTER_DECL(posixshm_check_mprotect);
+static int
+test_posixshm_check_mprotect(struct ucred *cred, struct shmfd *shmfd,
+    struct label *shmfdlabel, int prot, int flags, bool changed)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	LABEL_CHECK(shmfdlabel, MAGIC_POSIX_SHM);
+	COUNTER_INC(posixshm_check_mprotect);
+	return (0);
+}
+
 COUNTER_DECL(posixshm_check_open);
 static int
 test_posixshm_check_open(struct ucred *cred, struct shmfd *shmfd,
@@ -1603,6 +1615,17 @@ test_proc_check_debug(struct ucred *cred, struct proc *p)
 	return (0);
 }
 
+COUNTER_DECL(proc_check_exec_anon);
+static int
+test_proc_check_exec_anon(struct ucred *cred, int type)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	COUNTER_INC(proc_check_exec_anon);
+
+	return (0);
+}
+
 COUNTER_DECL(proc_check_sched);
 static int
 test_proc_check_sched(struct ucred *cred, struct proc *p)
@@ -1702,6 +1725,24 @@ test_socket_check_connect(struct ucred *cred, struct socket *so,
 	return (0);
 }
 
+COUNTER_DECL(socket_check_connectto);
+static int
+test_socket_check_connectto(struct ucred *cred, struct socket *so,
+    struct label *solabel, struct socket *so2, struct label *so2label)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	SOCK_LOCK(so);
+	LABEL_CHECK(solabel, MAGIC_SOCKET);
+	SOCK_UNLOCK(so);
+	SOCK_LOCK(so2);
+	LABEL_CHECK(so2label, MAGIC_SOCKET);
+	SOCK_UNLOCK(so2);
+	COUNTER_INC(socket_check_connectto);
+
+	return (0);
+}
+
 COUNTER_DECL(socket_check_deliver);
 static int
 test_socket_check_deliver(struct socket *so, struct label *solabel,
@@ -1789,6 +1830,24 @@ test_socket_check_send(struct ucred *cred, struct socket *so,
 	LABEL_CHECK(solabel, MAGIC_SOCKET);
 	SOCK_UNLOCK(so);
 	COUNTER_INC(socket_check_send);
+
+	return (0);
+}
+
+COUNTER_DECL(socket_check_sendto);
+static int
+test_socket_check_sendto(struct ucred *cred, struct socket *so,
+    struct label *solabel, struct socket *so2, struct label *so2label)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	SOCK_LOCK(so);
+	LABEL_CHECK(solabel, MAGIC_SOCKET);
+	SOCK_UNLOCK(so);
+	SOCK_LOCK(so2);
+	LABEL_CHECK(so2label, MAGIC_SOCKET);
+	SOCK_UNLOCK(so2);
+	COUNTER_INC(socket_check_sendto);
 
 	return (0);
 }
@@ -2673,6 +2732,19 @@ test_vnode_check_mmap(struct ucred *cred, struct vnode *vp,
 	return (0);
 }
 
+COUNTER_DECL(vnode_check_mprotect);
+static int
+test_vnode_check_mprotect(struct ucred *cred, struct vnode *vp,
+    struct label *vplabel, int prot, int flags, bool changed)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	LABEL_CHECK(vplabel, MAGIC_VNODE);
+	COUNTER_INC(vnode_check_mprotect);
+
+	return (0);
+}
+
 COUNTER_DECL(vnode_check_open);
 static int
 test_vnode_check_open(struct ucred *cred, struct vnode *vp,
@@ -3212,6 +3284,7 @@ static struct mac_policy_ops test_ops =
 
 	.mpo_posixshm_check_create = test_posixshm_check_create,
 	.mpo_posixshm_check_mmap = test_posixshm_check_mmap,
+	.mpo_posixshm_check_mprotect = test_posixshm_check_mprotect,
 	.mpo_posixshm_check_open = test_posixshm_check_open,
 	.mpo_posixshm_check_read = test_posixshm_check_read,
 	.mpo_posixshm_check_setmode = test_posixshm_check_setmode,
@@ -3225,6 +3298,7 @@ static struct mac_policy_ops test_ops =
 	.mpo_posixshm_init_label = test_posixshm_init_label,
 
 	.mpo_proc_check_debug = test_proc_check_debug,
+	.mpo_proc_check_exec_anon = test_proc_check_exec_anon,
 	.mpo_proc_check_sched = test_proc_check_sched,
 	.mpo_proc_check_signal = test_proc_check_signal,
 	.mpo_proc_check_wait = test_proc_check_wait,
@@ -3234,12 +3308,14 @@ static struct mac_policy_ops test_ops =
 	.mpo_socket_check_accept = test_socket_check_accept,
 	.mpo_socket_check_bind = test_socket_check_bind,
 	.mpo_socket_check_connect = test_socket_check_connect,
+	.mpo_socket_check_connectto = test_socket_check_connectto,
 	.mpo_socket_check_deliver = test_socket_check_deliver,
 	.mpo_socket_check_listen = test_socket_check_listen,
 	.mpo_socket_check_poll = test_socket_check_poll,
 	.mpo_socket_check_receive = test_socket_check_receive,
 	.mpo_socket_check_relabel = test_socket_check_relabel,
 	.mpo_socket_check_send = test_socket_check_send,
+	.mpo_socket_check_sendto = test_socket_check_sendto,
 	.mpo_socket_check_stat = test_socket_check_stat,
 	.mpo_socket_check_visible = test_socket_check_visible,
 	.mpo_socket_copy_label = test_socket_copy_label,
@@ -3313,6 +3389,7 @@ static struct mac_policy_ops test_ops =
 	.mpo_vnode_check_listextattr = test_vnode_check_listextattr,
 	.mpo_vnode_check_lookup = test_vnode_check_lookup,
 	.mpo_vnode_check_mmap = test_vnode_check_mmap,
+	.mpo_vnode_check_mprotect = test_vnode_check_mprotect,
 	.mpo_vnode_check_open = test_vnode_check_open,
 	.mpo_vnode_check_poll = test_vnode_check_poll,
 	.mpo_vnode_check_read = test_vnode_check_read,

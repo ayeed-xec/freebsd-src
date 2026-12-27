@@ -318,6 +318,18 @@ tmpfs_tmpfile(struct vop_tmpfile_args *ap)
 	error = tmpfs_alloc_vp(dvp->v_mount, node, LK_EXCLUSIVE, ap->a_vpp);
 	if (error != 0)
 		tmpfs_free_node(tm, node);
+#ifdef MAC
+	else if ((dvp->v_mount->mnt_flag & MNT_MULTILABEL) != 0) {
+		/* The node has no link, so reclaim frees it. */
+		error = mac_vnode_create_extattr(ap->a_cnp->cn_cred,
+		    dvp->v_mount, dvp, *ap->a_vpp, ap->a_cnp);
+		if (error != 0) {
+			vgone(*ap->a_vpp);
+			vput(*ap->a_vpp);
+			*ap->a_vpp = NULL;
+		}
+	}
+#endif
 	return (error);
 }
 
@@ -1953,7 +1965,7 @@ tmpfs_extattr_update_mem(struct tmpfs_mount *tmp, ssize_t size)
 	return (true);
 }
 
-static int
+int
 tmpfs_deleteextattr(struct vop_deleteextattr_args *ap)
 {
 	struct vnode *vp = ap->a_vp;
@@ -1994,7 +2006,7 @@ tmpfs_deleteextattr(struct vop_deleteextattr_args *ap)
 	return (0);
 }
 
-static int
+int
 tmpfs_getextattr(struct vop_getextattr_args *ap)
 {
 	struct vnode *vp = ap->a_vp;
@@ -2032,7 +2044,7 @@ tmpfs_getextattr(struct vop_getextattr_args *ap)
 	return (error);
 }
 
-static int
+int
 tmpfs_listextattr(struct vop_listextattr_args *ap)
 {
 	struct vnode *vp = ap->a_vp;
@@ -2068,7 +2080,7 @@ tmpfs_listextattr(struct vop_listextattr_args *ap)
 	return (error);
 }
 
-static int
+int
 tmpfs_setextattr(struct vop_setextattr_args *ap)
 {
 	struct vnode *vp = ap->a_vp;
@@ -2267,6 +2279,9 @@ struct vop_vector tmpfs_vnodeop_entries = {
 	.vop_getextattr =		tmpfs_getextattr,
 	.vop_listextattr =		tmpfs_listextattr,
 	.vop_setextattr =		tmpfs_setextattr,
+#ifdef MAC
+	.vop_setlabel =			vop_stdsetlabel_ea,
+#endif
 	.vop_add_writecount =		vop_stdadd_writecount_nomsync,
 	.vop_ioctl =			tmpfs_ioctl,
 };

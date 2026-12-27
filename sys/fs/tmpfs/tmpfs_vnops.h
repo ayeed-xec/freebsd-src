@@ -47,6 +47,10 @@ extern struct vop_vector tmpfs_vnodeop_entries;
 extern struct vop_vector tmpfs_vnodeop_nonc_entries;
 
 vop_access_t	tmpfs_access;
+vop_deleteextattr_t tmpfs_deleteextattr;
+vop_getextattr_t tmpfs_getextattr;
+vop_listextattr_t tmpfs_listextattr;
+vop_setextattr_t tmpfs_setextattr;
 vop_fplookup_vexec_t tmpfs_fplookup_vexec;
 vop_stat_t	tmpfs_stat;
 vop_getattr_t	tmpfs_getattr;

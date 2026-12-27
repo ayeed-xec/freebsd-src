@@ -782,6 +782,14 @@ stub_posixshm_check_mmap(struct ucred *cred, struct shmfd *shmfd,
 }
 
 static int
+stub_posixshm_check_mprotect(struct ucred *cred, struct shmfd *shmfd,
+    struct label *shmlabel, int prot, int flags, bool changed)
+{
+
+	return (0);
+}
+
+static int
 stub_posixshm_check_open(struct ucred *cred, struct shmfd *shmfd,
     struct label *shmlabel, accmode_t accmode)
 {
@@ -874,6 +882,13 @@ stub_proc_check_debug(struct ucred *cred, struct proc *p)
 }
 
 static int
+stub_proc_check_exec_anon(struct ucred *cred, int type)
+{
+
+	return (0);
+}
+
+static int
 stub_proc_check_sched(struct ucred *cred, struct proc *p)
 {
 
@@ -929,6 +944,14 @@ stub_socket_check_connect(struct ucred *cred, struct socket *so,
 	SOCK_LOCK(so);
 	SOCK_UNLOCK(so);
 #endif
+
+	return (0);
+}
+
+static int
+stub_socket_check_connectto(struct ucred *cred, struct socket *so,
+    struct label *solabel, struct socket *so2, struct label *so2label)
+{
 
 	return (0);
 }
@@ -1010,6 +1033,14 @@ stub_socket_check_send(struct ucred *cred, struct socket *so,
 	SOCK_LOCK(so);
 	SOCK_UNLOCK(so);
 #endif
+
+	return (0);
+}
+
+static int
+stub_socket_check_sendto(struct ucred *cred, struct socket *so,
+    struct label *solabel, struct socket *so2, struct label *so2label)
+{
 
 	return (0);
 }
@@ -1491,7 +1522,7 @@ stub_vnode_check_mmap_downgrade(struct ucred *cred, struct vnode *vp,
 
 static int
 stub_vnode_check_mprotect(struct ucred *cred, struct vnode *vp,
-    struct label *vplabel, int prot)
+    struct label *vplabel, int prot, int flags, bool changed)
 {
 
 	return (0);
@@ -1838,6 +1869,7 @@ static struct mac_policy_ops stub_ops =
 
 	.mpo_posixshm_check_create = stub_posixshm_check_create,
 	.mpo_posixshm_check_mmap = stub_posixshm_check_mmap,
+	.mpo_posixshm_check_mprotect = stub_posixshm_check_mprotect,
 	.mpo_posixshm_check_open = stub_posixshm_check_open,
 	.mpo_posixshm_check_read = stub_posixshm_check_read,
 	.mpo_posixshm_check_setmode = stub_posixshm_check_setmode,
@@ -1854,6 +1886,7 @@ static struct mac_policy_ops stub_ops =
 	.mpo_priv_grant = stub_priv_grant,
 
 	.mpo_proc_check_debug = stub_proc_check_debug,
+	.mpo_proc_check_exec_anon = stub_proc_check_exec_anon,
 	.mpo_proc_check_sched = stub_proc_check_sched,
 	.mpo_proc_check_signal = stub_proc_check_signal,
 	.mpo_proc_check_wait = stub_proc_check_wait,
@@ -1861,6 +1894,7 @@ static struct mac_policy_ops stub_ops =
 	.mpo_socket_check_accept = stub_socket_check_accept,
 	.mpo_socket_check_bind = stub_socket_check_bind,
 	.mpo_socket_check_connect = stub_socket_check_connect,
+	.mpo_socket_check_connectto = stub_socket_check_connectto,
 	.mpo_socket_check_create = stub_socket_check_create,
 	.mpo_socket_check_deliver = stub_socket_check_deliver,
 	.mpo_socket_check_listen = stub_socket_check_listen,
@@ -1868,6 +1902,7 @@ static struct mac_policy_ops stub_ops =
 	.mpo_socket_check_receive = stub_socket_check_receive,
 	.mpo_socket_check_relabel = stub_socket_check_relabel,
 	.mpo_socket_check_send = stub_socket_check_send,
+	.mpo_socket_check_sendto = stub_socket_check_sendto,
 	.mpo_socket_check_stat = stub_socket_check_stat,
 	.mpo_socket_check_visible = stub_socket_check_visible,
 	.mpo_socket_copy_label = stub_copy_label,

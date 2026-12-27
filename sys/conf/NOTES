@@ -1264,6 +1264,7 @@ options 	MAC_PARTITION
 options 	MAC_PORTACL
 options 	MAC_PRIORITY
 options 	MAC_PRIVSETS
+options 	MAC_SEBSD
 options 	MAC_SEEOTHERUIDS
 options 	MAC_STUB
 options 	MAC_TEST

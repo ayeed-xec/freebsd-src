@@ -377,6 +377,8 @@
         ..
         mac_privsets
         ..
+        mac_sebsd
+        ..
         mac_veriexec
         ..
     ..

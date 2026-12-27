@@ -48,6 +48,8 @@
 #include <fs/tmpfs/tmpfs_fifoops.h>
 #include <fs/tmpfs/tmpfs_vnops.h>
 
+#include <security/mac/mac_framework.h>
+
 static int
 tmpfs_fifo_close(struct vop_close_args *v)
 {
@@ -71,6 +73,13 @@ struct vop_vector tmpfs_fifoop_entries = {
 	.vop_setattr =			tmpfs_setattr,
 	.vop_pathconf =                 tmpfs_pathconf,
 	.vop_print =			tmpfs_print,
+	.vop_deleteextattr =		tmpfs_deleteextattr,
+	.vop_getextattr =		tmpfs_getextattr,
+	.vop_listextattr =		tmpfs_listextattr,
+	.vop_setextattr =		tmpfs_setextattr,
+#ifdef MAC
+	.vop_setlabel =			vop_stdsetlabel_ea,
+#endif
 	.vop_add_writecount =		vop_stdadd_writecount_nomsync,
 	.vop_fplookup_vexec =		VOP_EAGAIN,
 	.vop_fplookup_symlink =		VOP_EAGAIN,
