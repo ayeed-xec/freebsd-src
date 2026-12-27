@@ -607,11 +607,14 @@ audit_syscall_enter(unsigned short code, struct thread *td)
 	 * reference.  In Darwin, there's only one, so we use the global
 	 * symbol for the system call table.  No audit record is generated
 	 * for bad system calls, as no operation has been performed.
+	 *
+	 * An arm64 process can use two tables, so take the event of the entry
+	 * that the system call uses.
 	 */
 	if (code >= td->td_proc->p_sysent->sv_size)
 		return;
 
-	event = td->td_proc->p_sysent->sv_table[code].sy_auevent;
+	event = td->td_sa.callp->sy_auevent;
 	if (event == AUE_NULL)
 		return;
 

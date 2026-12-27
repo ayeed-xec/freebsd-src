@@ -29,6 +29,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/elf_common.h>
 #include <sys/limits.h>
 #include <sys/proc.h>
 #include <sys/sf_buf.h>
@@ -53,6 +54,8 @@
 #endif
 
 #include <dev/psci/psci.h>
+
+#include "android_sysent.h"
 
 /*
  * psci.c is "default" in ARM64 kernel config files
@@ -144,6 +147,13 @@ void
 cpu_set_syscall_retval(struct thread *td, int error)
 {
 	struct trapframe *frame;
+
+	if (__predict_false((td->td_proc->p_fctl0 &
+	    NT_FREEBSD_FCTL_ANDROID_SVC) != 0) &&
+	    android_sysent_contains(td->td_sa.callp)) {
+		android_set_syscall_retval(td, error);
+		return;
+	}
 
 	frame = td->td_frame;
 

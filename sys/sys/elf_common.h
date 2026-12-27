@@ -836,6 +836,7 @@ typedef struct {
 #define	NT_FREEBSD_FCTL_LA48		0x00000010
 /* was ASG_DISABLE, do not reuse	0x00000020 */
 #define	NT_FREEBSD_FCTL_LA57		0x00000040
+#define	NT_FREEBSD_FCTL_ANDROID_SVC	0x00000080
 
 /* Values for n_type.  Used in core files. */
 #define	NT_PRSTATUS	1	/* Process status. */
