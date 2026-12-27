@@ -3255,12 +3255,12 @@ static struct sx pivot_root_lock;
 SX_SYSINIT(pivot_root_lock, &pivot_root_lock, "pivot_root");
 
 static int
-pivot_root_lookup(const char *upath, struct vnode **vpp)
+pivot_root_lookup(const char *upath, uint64_t aflag, struct vnode **vpp)
 {
 	struct nameidata nd;
 	int error;
 
-	NDINIT(&nd, LOOKUP, FOLLOW | AUDITVNODE1, UIO_USERSPACE, upath);
+	NDINIT(&nd, LOOKUP, FOLLOW | aflag, UIO_USERSPACE, upath);
 	error = namei(&nd);
 	if (error != 0)
 		return (error);
@@ -3326,7 +3326,7 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 	if (error != 0)
 		goto out;
 
-	error = pivot_root_lookup(unew, &nvp);
+	error = pivot_root_lookup(unew, AUDITVNODE2, &nvp);
 	if (error != 0)
 		goto out;
 	if (nvp->v_mount == rvp->v_mount) {
@@ -3337,7 +3337,8 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 		error = EINVAL;
 		goto out;
 	}
-	error = pivot_root_lookup(uold, &ovp);
+	/* The mount below records the same path as the first one. */
+	error = pivot_root_lookup(uold, AUDITVNODE1, &ovp);
 	if (error != 0)
 		goto out;
 	if (ovp->v_mount == rvp->v_mount) {
