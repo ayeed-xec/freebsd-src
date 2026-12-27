@@ -29,6 +29,7 @@
 #include <sys/jail.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 
@@ -37,6 +38,7 @@
 #include <fcntl.h>
 #include <jail.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -326,6 +328,108 @@ ATF_TC_CLEANUP(no_mount, tc)
 	cleanup("pivot_root_nomount");
 }
 
+/* Make mac_test refuse each new root for the process; 0 stops this. */
+static int
+deny_chroot(pid_t pid)
+{
+	int val;
+
+	val = pid;
+	return (sysctlbyname("security.mac.test.chroot_deny_pid", NULL, NULL,
+	    &val, sizeof(val)));
+}
+
+ATF_TC_WITH_CLEANUP(mac_pivot);
+ATF_TC_HEAD(mac_pivot, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A MAC policy that refuses chroot(2) refuses pivot_root(2) too");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_test nullfs tmpfs");
+	/* The variable of mac_test holds one process. */
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(mac_pivot, tc)
+{
+	pid_t pid;
+	int jid, status;
+
+	prepare();
+	jid = make_jail("pivot_root_mac", true);
+	pid = start_in_jail(jid, "/");
+	if (pid == 0) {
+		raise(SIGSTOP);
+		if (chroot("/new") != -1 || errno != EACCES)
+			_exit(1);
+		if (pivot_root("/new", "/new/old") != -1 || errno != EACCES)
+			_exit(2);
+		/* Nothing changed. */
+		if (access("/oldmark", F_OK) != 0 ||
+		    access("/new/old/oldmark", F_OK) == 0)
+			_exit(3);
+		raise(SIGSTOP);
+		if (pivot_root("/new", "/new/old") != 0)
+			_exit(4);
+		if (access("/newmark", F_OK) != 0 ||
+		    access("/old/oldmark", F_OK) != 0)
+			_exit(5);
+		_exit(0);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, WUNTRACED) == pid);
+	ATF_REQUIRE_MSG(WIFSTOPPED(status), "child status %#x", status);
+	ATF_REQUIRE(deny_chroot(pid) == 0);
+	ATF_REQUIRE(kill(pid, SIGCONT) == 0);
+	ATF_REQUIRE(waitpid(pid, &status, WUNTRACED) == pid);
+	ATF_REQUIRE_MSG(WIFSTOPPED(status), "child status %#x", status);
+	ATF_REQUIRE(deny_chroot(0) == 0);
+	ATF_REQUIRE(kill(pid, SIGCONT) == 0);
+	wait_child(pid);
+}
+ATF_TC_CLEANUP(mac_pivot, tc)
+{
+	(void)deny_chroot(0);
+	cleanup("pivot_root_mac");
+}
+
+ATF_TC_WITH_CLEANUP(mac_attach);
+ATF_TC_HEAD(mac_attach, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A MAC policy that refuses chroot(2) refuses jail_attach(2) too");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_test nullfs tmpfs");
+	/* The variable of mac_test holds one process. */
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(mac_attach, tc)
+{
+	pid_t pid;
+	int jid;
+
+	prepare();
+	jid = make_jail("pivot_root_mac", true);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (deny_chroot(getpid()) != 0)
+			_exit(1);
+		if (jail_attach(jid) != -1 || errno != EACCES)
+			_exit(2);
+		/* The process is still on the host. */
+		if (access("root/oldmark", F_OK) != 0 || deny_chroot(0) != 0)
+			_exit(3);
+		if (jail_attach(jid) != 0)
+			_exit(4);
+		_exit(access("/oldmark", F_OK) == 0 ? 0 : 5);
+	}
+	wait_child(pid);
+}
+ATF_TC_CLEANUP(mac_attach, tc)
+{
+	(void)deny_chroot(0);
+	cleanup("pivot_root_mac");
+}
+
 /*
  * Start NRACE processes that enter the jail while another process calls
  * pivot_root(2) after a random delay: by jail_attach(2), or by fork(2) in a
@@ -463,6 +567,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, other_processes);
 	ATF_TP_ADD_TC(tp, errors);
 	ATF_TP_ADD_TC(tp, no_mount);
+	ATF_TP_ADD_TC(tp, mac_pivot);
+	ATF_TP_ADD_TC(tp, mac_attach);
 	ATF_TP_ADD_TC(tp, attach_race);
 	ATF_TP_ADD_TC(tp, fork_race);
 	return (atf_no_error());
