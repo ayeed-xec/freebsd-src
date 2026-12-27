@@ -223,7 +223,7 @@ int	aprocfs_devwalk(struct thread *td, const struct aprocfs_key *dkey,
 int	aprocfs_fd_anon(struct thread *td, struct proc *p, int fd,
 	    bool *anonp, struct vnode **vpp);
 int	aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
-	    struct sbuf *sb, off_t limit);
+	    struct sbuf *sb);
 int	aprocfs_getproc(struct thread *td, const struct aprocfs_key *key,
 	    int flags, struct proc **pp);
 int	aprocfs_ifindex(struct thread *td, const char *name, size_t len,
