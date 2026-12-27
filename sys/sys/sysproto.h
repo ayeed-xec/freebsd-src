@@ -2015,10 +2015,6 @@ struct sched_getattr_args {
 	char size_l_[PADL_(u_int)]; u_int size; char size_r_[PADR_(u_int)];
 	char flags_l_[PADL_(u_int)]; u_int flags; char flags_r_[PADR_(u_int)];
 };
-struct pivot_root_args {
-	char new_root_l_[PADL_(const char *)]; const char * new_root; char new_root_r_[PADR_(const char *)];
-	char put_old_l_[PADL_(const char *)]; const char * put_old; char put_old_r_[PADR_(const char *)];
-};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2443,7 +2439,6 @@ int	sys_ioprio_get(struct thread *, struct ioprio_get_args *);
 int	sys_ioprio_set(struct thread *, struct ioprio_set_args *);
 int	sys_sched_setattr(struct thread *, struct sched_setattr_args *);
 int	sys_sched_getattr(struct thread *, struct sched_getattr_args *);
-int	sys_pivot_root(struct thread *, struct pivot_root_args *);
 
 #ifdef COMPAT_43
 
@@ -3460,7 +3455,6 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_ioprio_set	AUE_SETPRIORITY
 #define	SYS_AUE_sched_setattr	AUE_SCHED_SETSCHEDULER
 #define	SYS_AUE_sched_getattr	AUE_NULL
-#define	SYS_AUE_pivot_root	AUE_PIVOT_ROOT
 
 #undef PAD_
 #undef PADL_
