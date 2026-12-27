@@ -59,6 +59,30 @@
 #include <ufs/ffs/fs.h>
 #include "fsck.h"
 
+static int	gjournal_freeblk(struct inodesc *idesc);
+
+/*
+ * Free a run of fragments in the free map of its cylinder group.  The block
+ * maps of pass 1 do not exist here, and cg_write() rebuilds the summaries
+ * and counts from the free map when the group goes back to the disk.
+ */
+static int
+gjournal_freeblk(struct inodesc *idesc)
+{
+	struct bufarea *cgbp;
+	ufs2_daddr_t cgbno;
+	int i;
+
+	if (chkrange(idesc->id_blkno, idesc->id_numfrags))
+		return (SKIP);
+	cgbp = cglookup(dtog(&sblock, idesc->id_blkno));
+	cgbno = dtogd(&sblock, idesc->id_blkno);
+	for (i = 0; i < idesc->id_numfrags; i++)
+		setbit(cg_blksfree(cgbp->b_un.b_cg), cgbno + i);
+	cgdirty(cgbp);
+	return (KEEPON);
+}
+
 void
 gjournal_check(const char *filesys)
 {
@@ -70,7 +94,7 @@ gjournal_check(const char *filesys)
 	struct inodesc idesc;
 	uint8_t *inosused;
 	ino_t cino, ino;
-	int cg;
+	int cg, i;
 
 	fs = &sblock;
 	/* Are there any unreferenced inodes in this file system? */
@@ -109,8 +133,8 @@ gjournal_check(const char *filesys)
 		inosused = cg_inosused(cgp);
 		for (cino = 0; cino < fs->fs_ipg; cino++) {
 			ino = fs->fs_ipg * cg + cino;
-			/* Unallocated? Skip it. */
-			if (isclr(inosused, cino))
+			/* Reserved or unallocated? Skip it. */
+			if (ino < UFS_ROOTINO || isclr(inosused, cino))
 				continue;
 			ginode(ino, &ip);
 			dp = ip.i_dp;
@@ -127,21 +151,37 @@ gjournal_check(const char *filesys)
 			}
 			/* printf("Clearing inode=%d (size=%jd)\n", ino,
 			    (intmax_t)dp->dp2->di_size); */
-			/* Deallocate it. */
+			/* Free its blocks and its external attribute blocks. */
 			memset(&idesc, 0, sizeof(struct inodesc));
 			idesc.id_type = ADDR;
-			idesc.id_func = freeblock;
+			idesc.id_func = gjournal_freeblk;
 			idesc.id_number = ino;
-			clri(&idesc, "UNREF", 1);
+			(void)ckinode(dp, &idesc);
+			for (i = 0; i < UFS_NXADDR; i++) {
+				if (fs->fs_magic != FS_UFS2_MAGIC ||
+				    dp->dp2.di_extb[i] == 0)
+					continue;
+				idesc.id_blkno = dp->dp2.di_extb[i];
+				idesc.id_numfrags = numfrags(fs,
+				    sblksize(fs, dp->dp2.di_extsize, i));
+				(void)gjournal_freeblk(&idesc);
+			}
+			/* The lookups may have reused the group's buffer. */
+			cgbp = cglookup(cg);
+			cgp = cgbp->b_un.b_cg;
+			inosused = cg_inosused(cgp);
 			clrbit(inosused, cino);
 			/* Update position of last used inode. */
 			if (ino < cgp->cg_irotor)
 				cgp->cg_irotor = ino;
 			/* Update statistics. */
+			cgp->cg_cs.cs_nifree++;
+			if (S_ISDIR(dp->dp2.di_mode))
+				cgp->cg_cs.cs_ndir--;
 			cgp->cg_unrefs--;
 			fs->fs_unrefs--;
 			/* Zero-fill the inode. */
-			dp->dp2 = zino.dp2;
+			clearinode(dp);
 			/* Write the inode back. */
 			inodirty(&ip);
 			irelse(&ip);

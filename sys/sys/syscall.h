@@ -545,6 +545,7 @@
 #define	SYS_thr_get_name	605
 #define	SYS_mremap	606
 #define	SYS_rfork_ids	607
+#define	SYS_mname	608
 #define	SYS_epoll_ctl	610
 #define	SYS_epoll_pwait2	611
 #define	SYS_extattr_get_at	612

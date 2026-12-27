@@ -3917,6 +3917,16 @@ sosetopt(struct socket *so, struct sockopt *sopt)
 			SOCK_UNLOCK(so);
 			break;
 
+		case SO_BINDTODEVICE:
+			if ((so->so_proto->pr_domain->dom_family != AF_INET &&
+			    so->so_proto->pr_domain->dom_family != AF_INET6) ||
+			    so->so_proto->pr_protocol == IPPROTO_SCTP) {
+				error = ENOPROTOOPT;
+				goto bad;
+			}
+			error = so->so_proto->pr_ctloutput(so, sopt);
+			break;
+
 		case SO_SETFIB:
 			error = so->so_proto->pr_ctloutput(so, sopt);
 			break;
@@ -4298,6 +4308,20 @@ integer:
 		case SO_MAX_PACING_RATE:
 			optval = so->so_max_pacing_rate;
 			goto integer;
+
+		case SO_USER_COOKIE:
+			optval = so->so_user_cookie;
+			goto integer;
+
+		case SO_BINDTODEVICE:
+			if ((so->so_proto->pr_domain->dom_family != AF_INET &&
+			    so->so_proto->pr_domain->dom_family != AF_INET6) ||
+			    so->so_proto->pr_protocol == IPPROTO_SCTP) {
+				error = ENOPROTOOPT;
+				break;
+			}
+			error = so->so_proto->pr_ctloutput(so, sopt);
+			break;
 
 		case SO_SPLICE: {
 			off_t n;
@@ -5095,6 +5119,7 @@ sotoxsocket(struct socket *so, struct xsocket *xso)
 	xso->xso_family = so->so_proto->pr_domain->dom_family;
 	xso->so_timeo = so->so_timeo;
 	xso->so_error = so->so_error;
+	xso->so_gencnt = so->so_gencnt;
 	xso->so_uid = so->so_cred->cr_uid;
 	xso->so_pgid = so->so_sigio ? so->so_sigio->sio_pgid : 0;
 	SOCK_LOCK(so);

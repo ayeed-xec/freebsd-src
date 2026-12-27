@@ -39,6 +39,7 @@
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
+#include <sys/rfkill.h>
 
 #include <sys/socket.h>
 #include <sys/sockio.h>
@@ -1979,6 +1980,12 @@ ieee80211_start_locked(struct ieee80211vap *vap)
 	struct ieee80211com *ic = vap->iv_ic;
 
 	IEEE80211_LOCK_ASSERT(ic);
+
+	/* A vap of a blocked radio (rfkill(4)) starts at the unblock. */
+	if (rfkill_is_blocked(ic->ic_rfkill)) {
+		vap->iv_flags_ext |= IEEE80211_FEXT_RESUME;
+		return;
+	}
 
 	IEEE80211_DPRINTF(vap,
 		IEEE80211_MSG_STATE | IEEE80211_MSG_DEBUG,

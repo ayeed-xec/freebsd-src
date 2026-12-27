@@ -377,7 +377,10 @@ void	pwd_chdir(struct thread *td, struct vnode *vp);
 int	pwd_chroot(struct thread *td, struct vnode *vp);
 int	pwd_chroot_chdir(struct thread *td, struct vnode *vp);
 void	pwd_ensure_dirs(void);
+void	pwd_fork_pivot(struct thread *td, struct proc *p2, u_int pivots);
 void	pwd_set_rootvnode(void);
+
+extern u_int pwd_pivots;
 
 struct pwd *pwd_hold_pwddesc(struct pwddesc *pdp);
 bool	pwd_hold_smr(struct pwd *pwd);

@@ -1058,6 +1058,7 @@ struct mount *vfs_mount_alloc(struct vnode *, struct vfsconf *, const char *,
 	    struct ucred *);
 int	vfs_suser(struct mount *, struct thread *);
 void	vfs_unbusy(struct mount *);
+void	vfs_thawall(void);
 void	vfs_unmountall(void);
 struct mount *vfs_register_upper_from_vp(struct vnode *,
 	    struct mount *ump, struct mount_upper_node *);
