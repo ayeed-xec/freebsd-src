@@ -452,13 +452,21 @@ kern_fstatfs(struct thread *td, int fd, struct statfs *buf)
 	error = fget_unlocked_flags(td, fd, &cap_fstatfs_rights, NULL, &fp);
 	if (error != 0)
 		return (error);
+	/*
+	 * finit() stores f_ops last, so the other fields are valid after this
+	 * check.
+	 */
+	if (__predict_false(atomic_load_acq_ptr(
+	    (const uintptr_t *)&fp->f_ops) == (uintptr_t)&badfileops)) {
+		fdrop(fp, td);
+		return (EINVAL);
+	}
 	if (fp->f_type == DTYPE_SHM) {
 		error = shm_statfs(fp, buf, td->td_ucred);
 		fdrop(fp, td);
 		return (error);
 	}
-	/* The checks of getvnode_path(). */
-	if (__predict_false(fp->f_vnode == NULL || fp->f_ops == &badfileops)) {
+	if (__predict_false(fp->f_vnode == NULL)) {
 		fdrop(fp, td);
 		return (EINVAL);
 	}
