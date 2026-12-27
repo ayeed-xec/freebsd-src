@@ -459,7 +459,6 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	struct filedesc_to_leader *fdtol;
 	struct pwddesc *pd;
 	struct sigacts *newsigacts;
-	u_int pivots;
 
 	p1 = td->td_proc;
 
@@ -482,7 +481,6 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	TSFORK(p2->p_pid, p1->p_pid);
 
 	sx_xlock(&allproc_lock);
-	pivots = atomic_load_int(&pwd_pivots);
 	LIST_INSERT_HEAD(&allproc, p2, p_list);
 	allproc_gen++;
 	prison_proc_link(p2->p_ucred->cr_prison, p2);
@@ -645,7 +643,6 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 
 	PROC_UNLOCK(p1);
 	PROC_UNLOCK(p2);
-	pwd_fork_pivot(td, p2, pivots);
 
 	/*
 	 * Bump references to the text vnode and directory, and copy

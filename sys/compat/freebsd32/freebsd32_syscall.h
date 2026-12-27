@@ -535,5 +535,4 @@
 #define	FREEBSD32_SYS_ioprio_set	616
 #define	FREEBSD32_SYS_sched_setattr	617
 #define	FREEBSD32_SYS_sched_getattr	618
-#define	FREEBSD32_SYS_pivot_root	619
-#define	FREEBSD32_SYS_MAXSYSCALL	620
+#define	FREEBSD32_SYS_MAXSYSCALL	619

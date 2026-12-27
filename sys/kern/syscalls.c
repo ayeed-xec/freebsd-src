@@ -624,5 +624,4 @@ const char *syscallnames[] = {
 	"ioprio_set",			/* 616 = ioprio_set */
 	"sched_setattr",			/* 617 = sched_setattr */
 	"sched_getattr",			/* 618 = sched_getattr */
-	"pivot_root",			/* 619 = pivot_root */
 };

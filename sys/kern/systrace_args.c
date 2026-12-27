@@ -3694,14 +3694,6 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 4;
 		break;
 	}
-	/* pivot_root */
-	case 619: {
-		struct pivot_root_args *p = params;
-		uarg[a++] = (intptr_t)p->new_root; /* const char * */
-		uarg[a++] = (intptr_t)p->put_old; /* const char * */
-		*n_args = 2;
-		break;
-	}
 	default:
 		*n_args = 0;
 		break;
@@ -9931,19 +9923,6 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
-	/* pivot_root */
-	case 619:
-		switch (ndx) {
-		case 0:
-			p = "userland const char *";
-			break;
-		case 1:
-			p = "userland const char *";
-			break;
-		default:
-			break;
-		};
-		break;
 	default:
 		break;
 	};
@@ -12039,11 +12018,6 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* sched_getattr */
 	case 618:
-		if (ndx == 0 || ndx == 1)
-			p = "int";
-		break;
-	/* pivot_root */
-	case 619:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;
