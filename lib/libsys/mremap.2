@@ -235,6 +235,9 @@ A moved page is mapped again at its first reference, not at the move.
 The
 .Dv PROT_BTI
 state of the old range does not move with the mapping.
+The protection keys of the old range,
+.Xr pkru 3 ,
+do not move either: the moved mapping has key 0.
 If the kernel cannot wire a page of the new part of a wired mapping, the
 call succeeds and the new part is not wired.
 If a move with
