@@ -36,9 +36,11 @@
 #include <fcntl.h>
 #include <jail.h>
 #include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atf-c.h>
@@ -567,6 +569,69 @@ ATF_TC_BODY(klog_single, tc)
 	ATF_REQUIRE(close(fd) == 0);
 }
 
+/* Return the time of "count" calls of poll(2) that find no line. */
+static int64_t
+poll_time(int fd, int count)
+{
+	struct timespec start, stop;
+	struct pollfd pfd;
+	int i;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	ATF_REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	for (i = 0; i < count; i++)
+		ATF_REQUIRE(poll(&pfd, 1, 0) >= 0);
+	ATF_REQUIRE(clock_gettime(CLOCK_MONOTONIC, &stop) == 0);
+	return ((stop.tv_sec - start.tv_sec) * 1000000000LL +
+	    stop.tv_nsec - start.tv_nsec);
+}
+
+ATF_TC(clear_old_reader);
+ATF_TC_HEAD(clear_old_reader, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "a reader from before a clear does not search the buffer again");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.config", "allow_sysctl_side_effects");
+}
+ATF_TC_BODY(clear_old_reader, tc)
+{
+	char buf[8], marker[64];
+	struct pollfd pfd;
+	int64_t newtime, oldtime;
+	int newfd, oldfd, on;
+
+	oldfd = msgbuf_open(0);
+	kernel_line(marker, sizeof(marker), "clear");
+	wait_marker(oldfd, marker);
+	drain(oldfd);
+
+	/* Leave the old reader in the middle of a line. */
+	kernel_line(marker, sizeof(marker), "partial");
+	pfd.fd = oldfd;
+	pfd.events = POLLIN;
+	ATF_REQUIRE(poll(&pfd, 1, WAIT_MS) == 1);
+	ATF_REQUIRE(read(oldfd, buf, sizeof(buf)) > 0);
+
+	on = 1;
+	ATF_REQUIRE(sysctlbyname("kern.msgbuf_clear", NULL, NULL, &on,
+	    sizeof(on)) == 0);
+	newfd = msgbuf_open(0);
+	(void)poll_time(oldfd, 1);
+	newtime = poll_time(newfd, 1000);
+	oldtime = poll_time(oldfd, 1000);
+	ATF_CHECK_MSG(oldtime < newtime * 10,
+	    "old reader: %jd ns, new reader: %jd ns", (intmax_t)oldtime,
+	    (intmax_t)newtime);
+
+	/* The reader still gets the lines that come after the clear. */
+	kernel_line(marker, sizeof(marker), "cleared");
+	wait_marker(oldfd, marker);
+	ATF_REQUIRE(close(newfd) == 0);
+	ATF_REQUIRE(close(oldfd) == 0);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, line_format);
@@ -584,5 +649,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, loglevel_range);
 	ATF_TP_ADD_TC(tp, loglevel_buffer);
 	ATF_TP_ADD_TC(tp, klog_single);
+	ATF_TP_ADD_TC(tp, clear_old_reader);
 	return (0);
 }
