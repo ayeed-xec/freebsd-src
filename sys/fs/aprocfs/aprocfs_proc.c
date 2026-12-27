@@ -421,6 +421,7 @@ aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
     struct sbuf *sb)
 {
 	struct mount *mp, *nmp;
+	struct sbuf *out;
 	struct statfs *sp;
 	struct ucred *cred;
 	struct proc *p;
@@ -431,6 +432,8 @@ aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
 		return (error);
 	cred = crhold(p->p_ucred);
 	PROC_UNLOCK(p);
+	/* A write to sb can wait for the reader: not with a mount busy. */
+	out = sbuf_new_auto();
 	sp = malloc(sizeof(*sp), M_APROCFS, M_WAITOK);
 	mtx_lock(&mountlist_mtx);
 	for (mp = TAILQ_FIRST(&mountlist); mp != NULL; mp = nmp) {
@@ -451,21 +454,21 @@ aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
 		}
 		*sp = mp->mnt_stat;
 		prison_enforce_statfs(cred, mp, sp);
-		aprocfs_mntfield(sb, sp->f_mntfromname);
-		sbuf_putc(sb, ' ');
-		aprocfs_mntfield(sb, sp->f_mntonname);
-		sbuf_putc(sb, ' ');
-		aprocfs_mntfield(sb, sp->f_fstypename);
-		sbuf_cat(sb, (sp->f_flags & MNT_RDONLY) != 0 ? " ro" : " rw");
+		aprocfs_mntfield(out, sp->f_mntfromname);
+		sbuf_putc(out, ' ');
+		aprocfs_mntfield(out, sp->f_mntonname);
+		sbuf_putc(out, ' ');
+		aprocfs_mntfield(out, sp->f_fstypename);
+		sbuf_cat(out, (sp->f_flags & MNT_RDONLY) != 0 ? " ro" : " rw");
 		if ((sp->f_flags & MNT_NOSUID) != 0)
-			sbuf_cat(sb, ",nosuid");
+			sbuf_cat(out, ",nosuid");
 		if ((sp->f_flags & MNT_NOEXEC) != 0)
-			sbuf_cat(sb, ",noexec");
+			sbuf_cat(out, ",noexec");
 		if ((sp->f_flags & MNT_SYNCHRONOUS) != 0)
-			sbuf_cat(sb, ",sync");
+			sbuf_cat(out, ",sync");
 		if ((sp->f_flags & MNT_NOATIME) != 0)
-			sbuf_cat(sb, ",noatime");
-		sbuf_cat(sb, " 0 0\n");
+			sbuf_cat(out, ",noatime");
+		sbuf_cat(out, " 0 0\n");
 		mtx_lock(&mountlist_mtx);
 		nmp = TAILQ_NEXT(mp, mnt_list);
 		vfs_unbusy(mp);
@@ -473,7 +476,11 @@ aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
 	mtx_unlock(&mountlist_mtx);
 	free(sp, M_APROCFS);
 	crfree(cred);
-	return (0);
+	error = sbuf_finish(out);
+	if (error == 0)
+		sbuf_cat(sb, sbuf_data(out));
+	sbuf_delete(out);
+	return (error);
 }
 
 /* A field of mounts, with the octal escapes that getmntent(3) undoes. */
