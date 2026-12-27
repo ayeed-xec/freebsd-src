@@ -42,6 +42,8 @@
 
 #include <atf-c.h>
 
+#include "extra_syscalls.h"
+
 /*
  * A second thread: it gives its id, waits for the test to change the nice
  * values, reads its own value and exits.

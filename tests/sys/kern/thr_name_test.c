@@ -41,6 +41,8 @@
 
 #include <atf-c.h>
 
+#include "extra_syscalls.h"
+
 static long
 self_id(void)
 {

@@ -32,6 +32,7 @@
 #include <sys/asan.h>
 #include <sys/elf_common.h>
 #include <sys/exec.h>
+#include <sys/extra_syscall.h>
 #include <sys/kernel.h>
 #include <sys/ktr.h>
 #include <sys/lock.h>
@@ -186,7 +187,7 @@ cpu_fetch_syscall_args(struct thread *td)
 	if (__predict_false(android))
 		sa->callp = android_sysent_lookup(sa->code);
 	else if (__predict_false(sa->code >= p->p_sysent->sv_size))
-		sa->callp = &nosys_sysent;
+		sa->callp = extra_sysent_lookup(sa->code);
 	else
 		sa->callp = &p->p_sysent->sv_table[sa->code];
 

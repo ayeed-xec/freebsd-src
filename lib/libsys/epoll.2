@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 18, 2026
+.Dd December 28, 2026
 .Dt EPOLL 2
 .Os
 .Sh NAME
@@ -36,7 +36,9 @@
 .Nm epoll_pwait2
 .Nd I/O event notification for many file descriptors
 .Sh LIBRARY
-.Lb libc
+None.
+The C library of the program must supply these functions; see
+.Xr extra_syscall 2 .
 .Sh SYNOPSIS
 .In sys/epoll.h
 .Ft int

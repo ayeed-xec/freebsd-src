@@ -34,6 +34,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/capsicum.h>
+#include <sys/extra_syscall.h>
 #include <sys/ioprio.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>

@@ -1,0 +1,483 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd December 28, 2026
+.Dt EXTRA_SYSCALL 2
+.Os
+.Sh NAME
+.Nm extattr_get_at ,
+.Nm extattr_list_at ,
+.Nm extattr_set_at ,
+.Nm rfork_ids ,
+.Nm syncfs ,
+.Nm thr_get_name ,
+.Nm thr_sigqueueinfo
+.Nd system calls that are not in the system call list of FreeBSD
+.Sh LIBRARY
+None.
+The C library of the program must supply these functions.
+.Sh SYNOPSIS
+.In sys/extra_syscall.h
+.Ft ssize_t
+.Fn extattr_get_at "int fd" "const char *path" "int flag" "int attrnamespace" "const char *attrname" "void *data" "size_t nbytes"
+.Ft ssize_t
+.Fn extattr_list_at "int fd" "const char *path" "int flag" "void *data" "size_t nbytes"
+.Ft ssize_t
+.Fn extattr_set_at "int fd" "const char *path" "int flag" "int attrnamespace" "const char *attrname" "const void *data" "size_t nbytes" "int options"
+.Ft pid_t
+.Fn rfork_ids "int flags" "struct rfork_ids *ids"
+.Ft int
+.Fn syncfs "int fd"
+.Ft int
+.Fn thr_get_name "long id" "char *name" "size_t len"
+.Ft int
+.Fn thr_sigqueueinfo "pid_t pid" "long id" "int sig" "const siginfo_t *info"
+.Sh DESCRIPTION
+The kernel has a second list of system calls, with numbers from
+.Dv SYS_EXTRA_FIRST .
+The header
+.In sys/extra_syscall.h
+defines the numbers, for example
+.Dv SYS_syncfs ,
+and the structures and flags of the calls.
+A 64-bit program on arm64 or amd64 makes such a call as each other system
+call.
+A 32-bit program, and a program on another architecture, gets
+.Er ENOSYS .
+.Pp
+A program can also use
+.Xr syscall 2 ,
+except for
+.Fn rfork_ids
+and, on arm64,
+.Fn extattr_set_at ,
+which has more arguments than
+.Xr syscall 2
+can pass there.
+.Xr truss 1
+and
+.Xr kdump 1
+show the number of the call and not its name.
+.Pp
+The other calls of the list have their own pages:
+.Xr epoll 2 ,
+.Xr ioprio_get 2 ,
+.Xr mname 2 ,
+.Xr mremap 2
+and
+.Xr sched_setattr 2 .
+.Ss Extended attributes
+The
+.Fn extattr_get_at ,
+.Fn extattr_set_at ,
+and
+.Fn extattr_list_at
+system calls get, set and list extended attributes as
+.Xr extattr_get_file 2
+describes, but name the file as
+.Xr fstatat 2
+does:
+.Fa path
+is relative to the directory
+.Fa fd ,
+or to the current working directory if
+.Fa fd
+is
+.Dv AT_FDCWD .
+The
+.Fa flag
+argument is the bitwise OR of zero or more of:
+.Bl -tag -width AT_SYMLINK_NOFOLLOW
+.It Dv AT_SYMLINK_NOFOLLOW
+If
+.Fa path
+names a symbolic link, use the attributes of the link.
+.It Dv AT_EMPTY_PATH
+If
+.Fa path
+is the empty string, use the file of
+.Fa fd ,
+which can be opened with
+.Dv O_PATH .
+.El
+.Pp
+These calls follow the size rules of the Linux extended attribute calls.
+An
+.Fa nbytes
+of 0 asks for the size of the value or the list; nothing is copied.
+If the value or the list is longer than a non-zero
+.Fa nbytes ,
+the call fails with
+.Er ERANGE
+and copies nothing.
+.Pp
+The
+.Fa options
+argument of
+.Fn extattr_set_at
+is 0, to create or replace the attribute,
+.Dv EXTATTR_CREATE ,
+to fail if the attribute exists, or
+.Dv EXTATTR_REPLACE ,
+to fail if it does not exist.
+The check and the set are atomic.
+.Pp
+The
+.Fn extattr_list_at
+system call returns the names of the
+.Dq user
+namespace and, if the caller has the privilege to use the
+.Dq system
+namespace, the names of that namespace.
+Each name is the namespace string, a period and the attribute name,
+terminated by ASCII 0 (nul).
+A namespace that the file system does not support adds no names.
+The list is at most 65536 bytes long.
+.Ss Processes and threads
+The
+.Fn rfork_ids
+system call creates a process with the same flag rules as
+.Xr rfork 2 ,
+but requires
+.Dv RFPROC
+or
+.Dv RFSPAWN
+alone.
+The
+.Fa ids
+argument points to:
+.Bd -literal -offset indent
+struct rfork_ids {
+	pid_t   ri_pid;
+	lwpid_t ri_tid;
+};
+.Ed
+.Pp
+Before creating the child, the kernel writes zeros to this structure.
+Before returning in each process, it writes the child's process ID and
+thread ID to that process's copy of the structure.
+With
+.Dv RFMEM ,
+both processes share the structure and receive the same values.
+The caller must keep this storage writable until both stores complete.
+The kernel does not clear these values when the child exits.
+.Pp
+If the child cannot write the structure, it receives
+.Dv SIGSEGV
+with code
+.Dv SEGV_MAPERR
+and the address
+.Fa ids .
+For example,
+.Xr minherit 2
+with
+.Dv INHERIT_NONE
+can remove the mapping from the child.
+The child store precedes the debugger's fork stop.
+The call is permitted in Capsicum capability mode.
+.Pp
+The
+.Fn thr_sigqueueinfo
+system call queues the signal
+.Fa sig
+to the thread with the identifier
+.Fa id
+in the process
+.Fa pid ,
+with the signal information that
+.Fa info
+points to.
+The
+.Va si_signo
+member is set to
+.Fa sig .
+If
+.Fa pid
+is the current process, the other members are delivered as they are,
+whatever the value of
+.Va si_code .
+A process can use this to send again a signal that it caught, with the
+original signal information.
+If
+.Fa pid
+is another process,
+.Va si_code
+must be
+.Dv SI_QUEUE ,
+only
+.Va si_value
+is taken from
+.Fa info ,
+and
+.Va si_pid
+and
+.Va si_uid
+are set to the process identifier and the real user identifier of the
+caller, as for
+.Xr sigqueue 2 .
+The signal is queued as by
+.Xr sigqueue 2 ,
+and the limit on the number of queued signals of the process applies.
+A
+.Fa sig
+of zero only checks the existence of the thread and the permission.
+.Pp
+The
+.Fn thr_get_name
+system call copies the name of the thread with the identifier
+.Va id
+in the current process, with its terminating NUL, to the buffer
+.Va name
+of
+.Va len
+bytes.
+A thread that was not given a name has the name of its process.
+.Ss File systems
+The
+.Fn syncfs
+system call writes the dirty data and metadata of the file system
+that contains the file referenced by
+.Fa fd
+to stable storage, and waits for the writes to complete.
+The descriptor may reference any file or directory on the file system,
+and it may be open for reading only.
+Dirty pages of memory-mapped files on the file system are written first.
+If the file is on a
+.Xr nullfs 4
+or
+.Xr unionfs 4
+mount, the file system that holds the data is written.
+On a file system that is mounted read-only,
+.Fn syncfs
+does nothing and succeeds.
+.Pp
+Writes that other processes start during the call need not be complete when
+.Fn syncfs
+returns.
+While other processes write to the file system, the call can take a long
+time.
+.Sh RETURN VALUES
+If successful,
+.Fn extattr_get_at ,
+.Fn extattr_list_at
+and
+.Fn extattr_set_at
+return the number of bytes that were read or written.
+For an
+.Fa nbytes
+of 0,
+.Fn extattr_get_at
+and
+.Fn extattr_list_at
+return the number of bytes available to read.
+.Pp
+Upon successful completion,
+.Fn rfork_ids
+returns 0 to the child process and the process ID of the child process to
+the parent process.
+.Pp
+The other calls return 0 if successful.
+.Pp
+All these calls return \-1 for an error and set the global variable
+.Va errno .
+If the final parent store of
+.Fn rfork_ids
+fails, the call returns \-1 with
+.Va errno
+set to
+.Er EFAULT ,
+but the child has already been created.
+.Sh ERRORS
+The
+.Fn extattr_get_at ,
+.Fn extattr_set_at ,
+and
+.Fn extattr_list_at
+system calls fail with the errors of
+.Xr extattr_get_file 2
+and
+.Xr fstatat 2 ,
+and if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+The
+.Fa flag
+or
+.Fa options
+argument has an unknown bit, or
+.Fa options
+has both
+.Dv EXTATTR_CREATE
+and
+.Dv EXTATTR_REPLACE .
+.It Bq Er EINVAL
+The
+.Fa path
+argument is empty,
+.Dv AT_EMPTY_PATH
+is set, and
+.Fa fd
+does not reference a vnode.
+.It Bq Er ERANGE
+The value or the list is longer than a non-zero
+.Fa nbytes .
+.It Bq Er E2BIG
+The list of
+.Fn extattr_list_at
+is longer than 65536 bytes.
+.It Bq Er EEXIST
+The
+.Dv EXTATTR_CREATE
+option is set and the attribute exists.
+.It Bq Er ENOATTR
+The
+.Dv EXTATTR_REPLACE
+option is set and the attribute does not exist.
+.It Bq Er EOPNOTSUPP
+The file system does not support extended attributes.
+.El
+.Pp
+The
+.Fn rfork_ids
+system call fails with the errors of
+.Xr rfork 2 ,
+and if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+The flags do not create a new process.
+.It Bq Er EFAULT
+The
+.Fa ids
+argument does not point to writable storage.
+Failure of the initial store creates no child.
+Failure of the final parent store leaves the child running.
+.El
+.Pp
+The
+.Fn syncfs
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EBADF
+The
+.Fa fd
+argument is not a valid descriptor or is an
+.Dv O_PATH
+descriptor,
+or the file system was forcibly unmounted.
+.It Bq Er EINVAL
+The
+.Fa fd
+argument does not reference a file on a file system,
+for example a socket, a pipe or a shared memory object.
+.It Bq Er ENOENT
+The file system is being unmounted.
+.It Bq Er ENOTCAPABLE
+The
+.Fa fd
+argument is a capability without the
+.Dv CAP_FSYNC
+right.
+.It Bq Er EINTR
+A signal was delivered while the call waited for a suspended
+file system.
+.It Bq Er EIO
+An I/O error occurred while the file system was written.
+.El
+.Pp
+The
+.Fn thr_get_name
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EFAULT
+The memory pointed to by the
+.Fa name
+argument is not valid.
+.It Bq Er ESRCH
+The thread with the identifier
+.Fa id
+does not exist in the current process.
+.It Bq Er ERANGE
+The
+.Fa len
+argument is smaller than the length of the name plus one.
+.El
+.Pp
+The
+.Fn thr_sigqueueinfo
+system call fails with the errors of
+.Xr thr_kill2 2 ,
+and if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+The
+.Fa pid
+or the
+.Fa id
+argument is zero or negative.
+.It Bq Er EPERM
+The specified process is not the current process, and
+.Va si_code
+is not
+.Dv SI_QUEUE .
+.It Bq Er EFAULT
+The
+.Fa info
+argument points outside the process address space.
+.It Bq Er ECAPMODE
+The current process is in capability mode, and the specified process is
+not the current process.
+.It Bq Er EAGAIN
+The process has reached the limit on the number of queued signals.
+.El
+.Sh SEE ALSO
+.Xr epoll 2 ,
+.Xr extattr_get_file 2 ,
+.Xr fork 2 ,
+.Xr fstatat 2 ,
+.Xr fsync 2 ,
+.Xr ioprio_get 2 ,
+.Xr mname 2 ,
+.Xr mremap 2 ,
+.Xr rfork 2 ,
+.Xr sched_setattr 2 ,
+.Xr sigqueue 2 ,
+.Xr sync 2 ,
+.Xr syscall 2 ,
+.Xr thr_kill 2 ,
+.Xr thr_set_name 2 ,
+.Xr nullfs 4
+.Sh STANDARDS
+These system calls are non-standard.
+.Fn syncfs
+is compatible with the Linux system call of the same name, but Linux also
+accepts a descriptor that does not reference a file on a file system.
+.Fn thr_sigqueueinfo
+gives the behavior of the Linux
+.Fn rt_tgsigqueueinfo
+system call.
+.Sh HISTORY
+These system calls first appeared in the freebsd-android-native fork of
+.Fx 15.1 .

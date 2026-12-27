@@ -58,6 +58,8 @@
 
 #include <atf-c.h>
 
+#include "../kern/extra_syscalls.h"
+
 #define	MAYMOVE		MREMAP_MAYMOVE
 #define	FIXED		(MREMAP_MAYMOVE | MREMAP_FIXED)
 #define	DONTUNMAP	(MREMAP_MAYMOVE | MREMAP_DONTUNMAP)

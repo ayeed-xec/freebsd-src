@@ -52,13 +52,6 @@
 struct thread;
 
 u_short	ioprio_effective(struct thread *td);
-#else
-#include <sys/cdefs.h>
-
-__BEGIN_DECLS
-int	ioprio_get(int _which, int _who);
-int	ioprio_set(int _which, int _who, int _ioprio);
-__END_DECLS
 #endif
 
 #endif /* !_SYS_IOPRIO_H_ */

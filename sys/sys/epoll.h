@@ -97,23 +97,6 @@ int	kern_epoll_wait(struct thread *td, int epfd,
 	    struct epoll_event *events, int maxevents,
 	    const struct timespec *timeout, __sigset_t *sigmask);
 
-#else /* !_KERNEL */
-
-#ifndef _SIGSET_T_DECLARED
-#define	_SIGSET_T_DECLARED
-typedef	__sigset_t	sigset_t;
-#endif
-
-__BEGIN_DECLS
-int	epoll_create(int);
-int	epoll_create1(int);
-int	epoll_ctl(int, int, int, struct epoll_event *);
-int	epoll_pwait(int, struct epoll_event *, int, int, const sigset_t *);
-int	epoll_pwait2(int, struct epoll_event *, int, const struct timespec *,
-	    const sigset_t *);
-int	epoll_wait(int, struct epoll_event *, int, int);
-__END_DECLS
-
-#endif /* !_KERNEL */
+#endif /* _KERNEL */
 
 #endif /* !_SYS_EPOLL_H_ */

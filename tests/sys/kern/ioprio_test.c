@@ -47,6 +47,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "extra_syscalls.h"
+
 /* A user id that no other process of the test system has. */
 #define	TEST_UID	61234
 #define	EXEC_ENV	"IOPRIO_TEST_EXEC"

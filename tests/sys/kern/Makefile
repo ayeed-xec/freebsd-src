@@ -23,6 +23,7 @@ ATF_TESTS_C+=	epoll_test
 LIBADD.epoll_test+=	pthread
 ATF_TESTS_C+=	extattr_at_test
 ATF_TESTS_C+=	exterr_test
+ATF_TESTS_C+=	extra_syscall_test
 ATF_TESTS_C+=	fdgrowtable_test
 ATF_TESTS_C+=	fork_calls_test
 LIBADD.fork_calls_test+=	pthread

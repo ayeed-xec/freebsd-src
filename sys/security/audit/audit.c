@@ -608,12 +608,9 @@ audit_syscall_enter(unsigned short code, struct thread *td)
 	 * symbol for the system call table.  No audit record is generated
 	 * for bad system calls, as no operation has been performed.
 	 *
-	 * An arm64 process can use two tables, so take the event of the entry
-	 * that the system call uses.
+	 * A process can use more than one table, so take the event of the entry
+	 * that the system call uses.  A bad system call has the event AUE_NULL.
 	 */
-	if (code >= td->td_proc->p_sysent->sv_size)
-		return;
-
 	event = td->td_sa.callp->sy_auevent;
 	if (event == AUE_NULL)
 		return;

@@ -71,6 +71,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../../kern/extra_syscalls.h"
+
 #define	MNT	"mnt"
 #define	TMPMNT	"tmp dir"	/* a space, for the escape of mounts */
 

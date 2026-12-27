@@ -44,6 +44,7 @@
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/extattr.h>
+#include <sys/extra_syscall.h>
 #include <sys/syscallsubr.h>
 
 #include <security/audit/audit.h>

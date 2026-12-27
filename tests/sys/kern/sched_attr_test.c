@@ -36,6 +36,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "extra_syscalls.h"
+
 /* A user id that no other process of the test system has. */
 #define	TEST_UID	61235
 

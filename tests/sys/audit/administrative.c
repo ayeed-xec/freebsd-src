@@ -46,6 +46,7 @@
 #include <unistd.h>
 
 #include "utils.h"
+#include "../kern/extra_syscalls.h"
 
 static pid_t pid;
 static int filedesc;

@@ -44,6 +44,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "extra_syscalls.h"
+
 static void check_child(pid_t, int);
 static void check_ids(int);
 static void fault_handler(int, siginfo_t *, void *);
