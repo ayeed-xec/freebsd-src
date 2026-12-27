@@ -280,7 +280,9 @@ system call fails if:
 .Fa epfd
 or
 .Fa fd
-is not a valid file descriptor.
+is not a valid file descriptor, or another thread replaced the file of
+.Fa fd
+during the call.
 .It Bq Er EEXIST
 .Fa op
 is

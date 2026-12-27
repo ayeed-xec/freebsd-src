@@ -51,6 +51,7 @@
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -60,6 +61,8 @@
 
 #include "../kern/extra_syscalls.h"
 
+/* A user that no other process of the test system has. */
+#define	TEST_UID	61239
 #define	MAYMOVE		MREMAP_MAYMOVE
 #define	FIXED		(MREMAP_MAYMOVE | MREMAP_FIXED)
 #define	DONTUNMAP	(MREMAP_MAYMOVE | MREMAP_DONTUNMAP)
@@ -1109,6 +1112,77 @@ ATF_TC_BODY(threads, tc)
 		    sizeof(check_old));
 }
 
+/*
+ * Each step moves all pages but the first away.  The object that stays
+ * behind keeps its swap charge, so the charge grows with each step.
+ */
+ATF_TC_WITH_CLEANUP(swap_limit);
+ATF_TC_HEAD(swap_limit, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "The move of a part obeys RLIMIT_SWAP");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.config", "allow_sysctl_side_effects");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(swap_limit, tc)
+{
+	struct rlimit rl;
+	char *p, *q;
+	FILE *fp;
+	size_t i, len, n;
+	pid_t pid;
+	int new, old, status;
+
+	n = 1024;
+	len = sizeof(old);
+	ATF_REQUIRE(sysctlbyname("vm.overcommit", &old, &len, NULL, 0) == 0);
+	fp = fopen("overcommit", "w");
+	ATF_REQUIRE(fp != NULL);
+	ATF_REQUIRE(fprintf(fp, "%d\n", old) > 0);
+	ATF_REQUIRE(fclose(fp) == 0);
+	/* Obey RLIMIT_SWAP. */
+	new = old | 2;
+	ATF_REQUIRE(sysctlbyname("vm.overcommit", NULL, NULL, &new,
+	    sizeof(new)) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		/* The kernel compares the limit with a number of pages. */
+		rl.rlim_cur = rl.rlim_max = 8 * n;
+		if (setrlimit(RLIMIT_SWAP, &rl) != 0 || setuid(TEST_UID) != 0)
+			_exit(1);
+		p = mmap(NULL, n * pagesize(), PROT_READ | PROT_WRITE,
+		    MAP_ANON | MAP_PRIVATE, -1, 0);
+		if (p == MAP_FAILED)
+			_exit(2);
+		for (i = 0; i < 100; i++) {
+			n--;
+			q = mmap(NULL, n * pagesize(), PROT_NONE, MAP_GUARD,
+			    -1, 0);
+			if (q == MAP_FAILED)
+				_exit(3);
+			if (mremap(p + pagesize(), n * pagesize(),
+			    n * pagesize(), FIXED, q) == MAP_FAILED)
+				_exit(errno == ENOMEM ? 0 : 4);
+			p = q;
+		}
+		_exit(5);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+}
+ATF_TC_CLEANUP(swap_limit, tc)
+{
+	FILE *fp;
+	int old;
+
+	fp = fopen("overcommit", "r");
+	if (fp != NULL && fscanf(fp, "%d", &old) == 1)
+		(void)sysctlbyname("vm.overcommit", NULL, NULL, &old,
+		    sizeof(old));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, einval);
@@ -1131,6 +1205,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, writecount_seal);
 	ATF_TP_ADD_TC(tp, wired);
 	ATF_TP_ADD_TC(tp, rlimit_vmem);
+	ATF_TP_ADD_TC(tp, swap_limit);
 	ATF_TP_ADD_TC(tp, fork_grow);
 	ATF_TP_ADD_TC(tp, largepage);
 	ATF_TP_ADD_TC(tp, superpage);

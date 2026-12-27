@@ -651,6 +651,21 @@ null_accessx(struct vop_accessx_args *ap)
 }
 
 /*
+ * Do not cache the vnode of an unnamed file: the reference on the lower vnode
+ * would keep the file after its last close.
+ */
+static int
+null_tmpfile(struct vop_tmpfile_args *ap)
+{
+	int error;
+
+	error = null_bypass(&ap->a_gen);
+	if (error == 0)
+		VTONULL(*ap->a_vpp)->null_flags |= NULLV_DROP;
+	return (error);
+}
+
+/*
  * Increasing refcount of lower vnode is needed at least for the case
  * when lower FS is NFS to do sillyrename if the file is in use.
  * Unfortunately v_usecount is incremented in many places in
@@ -1234,6 +1249,7 @@ struct vop_vector null_vnodeops = {
 	.vop_rmdir =		null_rmdir,
 	.vop_setattr =		null_setattr,
 	.vop_strategy =		VOP_EOPNOTSUPP,
+	.vop_tmpfile =		null_tmpfile,
 	.vop_unlock =		null_unlock,
 	.vop_vptocnp =		null_vptocnp,
 	.vop_vptofh =		null_vptofh,

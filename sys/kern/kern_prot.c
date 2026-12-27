@@ -2832,6 +2832,9 @@ _proc_set_cred(struct proc *p, struct ucred *newcred, bool enforce_proc_lim)
 	mtx_lock(&newcred->cr_mtx);
 	newcred->cr_users++;
 	mtx_unlock(&newcred->cr_mtx);
+#ifdef MAC
+	mac_cred_set(newcred);
+#endif
 	p->p_ucred = newcred;
 	PROC_UPDATE_COW(p);
 	if (newcred->cr_ruidinfo != oldcred->cr_ruidinfo)

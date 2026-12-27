@@ -26,6 +26,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/jail.h>
 #include <sys/mac.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
@@ -34,6 +35,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/ucred.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 
@@ -44,6 +46,7 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <jail.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -55,8 +58,10 @@
 #define	CAP_DAC_READ_SEARCH	2
 #define	CAP_NET_BIND_SERVICE	10
 #define	CAP_NET_RAW		13
+#define	CAP_SETGID		6
 #define	CAP_SETUID		7
 #define	CAP_SYS_ADMIN		21
+#define	CAP_MAC_ADMIN		33
 
 /* A user id that no other process of the test system has. */
 #define	TEST_UID	61236
@@ -347,6 +352,173 @@ ATF_TC_BODY(keep_caps, tc)
 			_exit(1);
 		ps_get(&ps);
 		_exit(ps.ps_permitted == 0 && !can_raw() ? 0 : 2);
+	}
+	wait_child(pid);
+}
+
+/* Become the test user with the permitted and effective capabilities "caps". */
+static int
+user_with_caps(uint64_t caps)
+{
+	if (ps_securebits(PRIVSETS_SECBIT_KEEP_CAPS) != 0 ||
+	    setresuid(TEST_UID, TEST_UID, TEST_UID) != 0 ||
+	    ps_set(caps, caps, 0) != 0 || ps_securebits(0) != 0)
+		return (-1);
+	return (0);
+}
+
+ATF_TC(uid_round_trip);
+ATF_TC_HEAD(uid_round_trip, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "A change from uid 0 clears the sets "
+	    "that a user had before");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(uid_round_trip, tc)
+{
+	struct privsets ps;
+	pid_t pid;
+
+	pid = fork();
+	if (pid == 0) {
+		if (user_with_caps(PRIVSETS_CAP_BIT(CAP_NET_RAW) |
+		    PRIVSETS_CAP_BIT(CAP_SETUID)) != 0)
+			_exit(1);
+		if (setresuid(0, 0, 0) != 0)
+			_exit(2);
+		if (setresuid(TEST_UID, TEST_UID, TEST_UID) != 0)
+			_exit(3);
+		ps_get(&ps);
+		if (ps.ps_permitted != 0 || ps.ps_effective != 0)
+			_exit(4);
+		_exit(can_raw() ? 5 : 0);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(suser_disabled);
+ATF_TC_HEAD(suser_disabled, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "The sets give nothing in a jail "
+	    "without the superuser policy");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(suser_disabled, tc)
+{
+	pid_t pid;
+	int jid, status;
+
+	jid = jail_setv(JAIL_CREATE, "path", "/", "persist", NULL,
+	    "allow.nosuser", NULL, "ip4", "inherit", NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	pid = fork();
+	if (pid == 0) {
+		if (user_with_caps(PRIVSETS_CAP_BIT(CAP_NET_BIND_SERVICE) |
+		    PRIVSETS_CAP_BIT(CAP_SYS_ADMIN)) != 0 || !can_bind_low())
+			_exit(1);
+		if (jail_attach(jid) != 0)
+			_exit(2);
+		_exit(can_bind_low() ? 3 : 0);
+	}
+	status = -1;
+	(void)waitpid(pid, &status, 0);
+	ATF_CHECK(jail_remove(jid) == 0);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+}
+
+ATF_TC(setcred_groups);
+ATF_TC_HEAD(setcred_groups, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "setcred(2) needs CAP_SETGID for the "
+	    "groups");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(setcred_groups, tc)
+{
+	struct setcred wc = SETCRED_INITIALIZER;
+	pid_t pid;
+
+	wc.sc_gid = TEST_UID;
+	wc.sc_svuid = TEST_UID;
+	pid = fork();
+	if (pid == 0) {
+		if (user_with_caps(PRIVSETS_CAP_BIT(CAP_SETUID)) != 0)
+			_exit(1);
+		if (setcred(SETCREDF_SVUID, &wc, sizeof(wc)) != 0)
+			_exit(2);
+		if (setcred(SETCREDF_GID, &wc, sizeof(wc)) == 0 ||
+		    errno != EPERM)
+			_exit(3);
+		_exit(0);
+	}
+	wait_child(pid);
+
+	pid = fork();
+	if (pid == 0) {
+		if (user_with_caps(PRIVSETS_CAP_BIT(CAP_SETUID) |
+		    PRIVSETS_CAP_BIT(CAP_SETGID)) != 0)
+			_exit(1);
+		_exit(setcred(SETCREDF_GID, &wc, sizeof(wc)) == 0 ? 0 : 2);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(login_class);
+ATF_TC_HEAD(login_class, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "uid 0 without CAP_SYS_ADMIN cannot "
+	    "change its login class");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(login_class, tc)
+{
+	pid_t pid;
+
+	pid = fork();
+	if (pid == 0) {
+		if (setloginclass("daemon") != 0)
+			_exit(1);
+		if (ps_set(0, PRIVSETS_CAP_ALL, 0) != 0)
+			_exit(2);
+		_exit(setloginclass("daemon") == -1 && errno == EPERM ? 0 : 3);
+	}
+	wait_child(pid);
+}
+
+ATF_TC(sebsd_mode);
+ATF_TC_HEAD(sebsd_mode, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets mac_sebsd");
+}
+ATF_TC_BODY(sebsd_mode, tc)
+{
+	uint64_t caps;
+	pid_t pid;
+	int jid;
+
+	jid = jail_setv(JAIL_CREATE, "path", "/", "persist", "true",
+	    "mac.sebsd", "1", NULL);
+	ATF_REQUIRE_MSG(jid > 0, "%s", jail_errmsg);
+	ATF_REQUIRE(jail_remove(jid) == 0);
+
+	pid = fork();
+	if (pid == 0) {
+		caps = PRIVSETS_CAP_ALL & ~PRIVSETS_CAP_BIT(CAP_MAC_ADMIN);
+		if (ps_set(caps, caps, 0) != 0)
+			_exit(1);
+		jid = jail_setv(JAIL_CREATE, "path", "/", "persist", "true",
+		    "mac.sebsd", "1", NULL);
+		if (jid > 0) {
+			jail_remove(jid);
+			_exit(2);
+		}
+		_exit(errno == EPERM ? 0 : 3);
 	}
 	wait_child(pid);
 }
@@ -696,6 +868,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, set_rules);
 	ATF_TP_ADD_TC(tp, bounding);
 	ATF_TP_ADD_TC(tp, keep_caps);
+	ATF_TP_ADD_TC(tp, uid_round_trip);
+	ATF_TP_ADD_TC(tp, suser_disabled);
+	ATF_TP_ADD_TC(tp, setcred_groups);
+	ATF_TP_ADD_TC(tp, login_class);
+	ATF_TP_ADD_TC(tp, sebsd_mode);
 	ATF_TP_ADD_TC(tp, ambient_exec);
 	ATF_TP_ADD_TC(tp, exec_drop);
 	ATF_TP_ADD_TC(tp, setid_ignored);

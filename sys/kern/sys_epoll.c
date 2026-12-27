@@ -184,11 +184,13 @@ epoll_add(struct kqueue *kq, struct file *fp, int fd,
 	error = kqueue_epoll_check_nest(kq, fp, td);
 	if (error != 0)
 		return (error);
+	kq->kq_epoll_fp = fp;
 	for (i = 0; i < nkev; i++) {
 		error = kqueue_epoll_register(kq, &kev[i], td);
 		if (error != 0)
 			break;
 	}
+	kq->kq_epoll_fp = NULL;
 	if (error != 0) {
 		if (i > 0)
 			epoll_delete(kq, fd, td);

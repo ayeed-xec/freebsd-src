@@ -5185,10 +5185,10 @@ vm_map_mremap_range(vm_map_t map, vm_offset_t old_start, vm_size_t old_size,
 {
 	struct vm_map_entry tmpl;
 	vm_map_entry_t entry, first, last;
-	vm_object_t object;
+	vm_object_t object, orig;
 	vm_ooffset_t offset;
 	vm_offset_t addr, mask, new_end, old_end, run_end, start;
-	vm_size_t added, charge, grow, run_size;
+	vm_size_t added, charge, grow, run_size, split;
 	u_int bidx;
 	int cow, error, find_space, rv;
 	bool move, update_anon, wired;
@@ -5326,12 +5326,33 @@ vm_map_mremap_range(vm_map_t map, vm_offset_t old_start, vm_size_t old_size,
 		panic("%s: map %p has no entry at %#jx", __func__, map,
 		    (uintmax_t)(run_end - 1));
 	(void)vm_map_clip_end(map, last, run_end);
+
+	/*
+	 * vm_object_split() adds a swap charge for each entry that gets its
+	 * own object, and cannot fail.  Check the limits for it here.
+	 */
+	split = 0;
+	for (entry = first; entry->start < run_end;
+	    entry = vm_map_entry_succ(entry)) {
+		orig = entry->object.vm_object;
+		if (orig != NULL && (orig->flags & (OBJ_ANON |
+		    OBJ_ONEMAPPING)) == (OBJ_ANON | OBJ_ONEMAPPING) &&
+		    orig->ref_count > 1 && orig->cred != NULL)
+			split += entry->end - entry->start;
+	}
+	if (split != 0 && !swap_reserve(split)) {
+		if (charge != 0)
+			swap_release_by_cred(charge, curthread->td_ucred);
+		return (ENOMEM);
+	}
 	tmpl = *last;
 	new_end = addr + new_size;
 	if ((flags & MREMAP_FIXED) != 0)
 		(void)vm_map_delete(map, addr, new_end);
 	if (run_end < old_end)
 		(void)vm_map_delete(map, run_end, old_end);
+	if (split != 0)
+		swap_release_by_cred(split, curthread->td_ucred);
 
 	/*
 	 * Map the new tail before the move.  If that fails, only a target

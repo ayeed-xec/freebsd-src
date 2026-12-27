@@ -31,6 +31,8 @@ TESTSDIR=	${TESTSBASE}/sys/mac/privsets
 
 ATF_TESTS_C+=	privsets_test
 
+LIBADD=		jail
+
 TEST_METADATA.privsets_test+=	is_exclusive="true"
 
 .include <bsd.test.mk>

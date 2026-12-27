@@ -209,11 +209,11 @@ msgdev_fill(struct msgdev_reader *mr, char *buf, size_t len)
 			 * new line after it.
 			 */
 			if (chunk[i] == '\0' || (skip && chunk[i] == '\n')) {
-				if (skip) {
-					skip = false;
-					mr->mr_seq = seq;
-					mr->mr_skipline = false;
-				}
+				midline = skip = false;
+				n = start + MSGDEV_PRILEN;
+				mr->mr_seq = seq;
+				mr->mr_midline = false;
+				mr->mr_skipline = false;
 				continue;
 			}
 			if (skip)
@@ -245,7 +245,9 @@ full:
 }
 
 /*
- * Return true if a complete line is ready for the reader.
+ * Return true if a complete line is ready for the reader.  Move the read
+ * position past the part that msgbuf_clear() zeroed, so that the next call
+ * does not search it again.
  */
 static bool
 msgdev_ready(struct msgdev_reader *mr)
@@ -268,6 +270,10 @@ msgdev_ready(struct msgdev_reader *mr)
 		for (i = 0; i < got; i++) {
 			if (chunk[i] == '\0') {
 				skip = false;
+				mr->mr_seq = MSGBUF_SEQSUB(msgbufp, next,
+				    (u_int)(got - i - 1));
+				mr->mr_midline = false;
+				mr->mr_skipline = false;
 			} else if (chunk[i] == '\n') {
 				if (!skip)
 					return (true);

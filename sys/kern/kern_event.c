@@ -1706,6 +1706,11 @@ findkn:
 			error = fget(td, kev->ident, &cap_event_rights, &fp);
 		if (error)
 			goto done;
+		/* epoll_ctl(2) checked one file; do not register another. */
+		if (kq->kq_epoll_fp != NULL && fp != kq->kq_epoll_fp) {
+			error = EBADF;
+			goto done;
+		}
 
 		if ((kev->flags & EV_ADD) == EV_ADD && kqueue_expand(kq, fops,
 		    kev->ident, M_NOWAIT) != 0) {
