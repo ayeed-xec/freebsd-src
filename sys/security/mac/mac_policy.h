@@ -144,6 +144,7 @@ typedef int	(*mpo_cred_check_setaudit_t)(struct ucred *cred,
 typedef int	(*mpo_cred_check_setaudit_addr_t)(struct ucred *cred,
 		    struct auditinfo_addr *aia);
 typedef int	(*mpo_cred_check_setauid_t)(struct ucred *cred, uid_t auid);
+typedef void	(*mpo_cred_set_t)(struct ucred *cred);
 typedef void	(*mpo_cred_setcred_enter_t)(void);
 typedef int	(*mpo_cred_check_setcred_t)(u_int flags,
 		    const struct ucred *old_cred, struct ucred *new_cred);
@@ -773,6 +774,7 @@ struct mac_policy_ops {
 	mpo_cred_check_setaudit_t		mpo_cred_check_setaudit;
 	mpo_cred_check_setaudit_addr_t		mpo_cred_check_setaudit_addr;
 	mpo_cred_check_setauid_t		mpo_cred_check_setauid;
+	mpo_cred_set_t				mpo_cred_set;
 	mpo_cred_setcred_enter_t		mpo_cred_setcred_enter;
 	mpo_cred_check_setcred_t		mpo_cred_check_setcred;
 	mpo_cred_setcred_exit_t			mpo_cred_setcred_exit;

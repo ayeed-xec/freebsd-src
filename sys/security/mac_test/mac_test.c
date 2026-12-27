@@ -257,6 +257,15 @@ test_cred_check_setauid(struct ucred *cred, uid_t auid)
 	return (0);
 }
 
+COUNTER_DECL(cred_set);
+static void
+test_cred_set(struct ucred *cred)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	COUNTER_INC(cred_set);
+}
+
 COUNTER_DECL(cred_setcred_enter);
 static void
 test_cred_setcred_enter(void)
@@ -3153,6 +3162,7 @@ static struct mac_policy_ops test_ops =
 	.mpo_cred_check_setaudit = test_cred_check_setaudit,
 	.mpo_cred_check_setaudit_addr = test_cred_check_setaudit_addr,
 	.mpo_cred_check_setauid = test_cred_check_setauid,
+	.mpo_cred_set = test_cred_set,
 	.mpo_cred_setcred_enter = test_cred_setcred_enter,
 	.mpo_cred_check_setcred = test_cred_check_setcred,
 	.mpo_cred_setcred_exit = test_cred_setcred_exit,

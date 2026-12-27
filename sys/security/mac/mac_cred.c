@@ -210,6 +210,17 @@ mac_cred_check_relabel(struct ucred *cred, struct label *newlabel)
 }
 
 /*
+ * Called with the process lock held, before "cred" becomes the credential of
+ * the process.  No other thread uses "cred" yet.
+ */
+void
+mac_cred_set(struct ucred *cred)
+{
+
+	MAC_POLICY_PERFORM_NOSLEEP(cred_set, cred);
+}
+
+/*
  * Entry hook for setcred().
  *
  * Called with no lock held by setcred() so that MAC modules may allocate memory
