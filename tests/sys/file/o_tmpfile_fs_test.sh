@@ -221,6 +221,57 @@ no_inodes_body()
 }
 no_inodes_cleanup() { fs_cleanup; }
 
+atf_test_case nullfs_no_inodes cleanup
+nullfs_no_inodes_head()
+{
+	atf_set "descr" "A closed unnamed file leaves nullfs and the disk"
+	fs_head
+}
+nullfs_no_inodes_body()
+{
+	ufs_mount -O 2 -i 1048576
+	atf_check mkdir upper
+	atf_check mount -t nullfs -o cache "$(pwd)/mnt" "$(pwd)/upper"
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" exhaust \
+	    "$(pwd)/upper" 28
+}
+nullfs_no_inodes_cleanup()
+{
+	umount -f "$(pwd)/upper"
+	fs_cleanup
+}
+
+atf_test_case suj_no_space cleanup
+suj_no_space_head()
+{
+	atf_set "descr" "Make unnamed files while the journal has no space"
+	fs_head
+}
+suj_no_space_body()
+{
+	ufs_mount -O 2 -j
+	atf_check -o save:max_softdeps sysctl -n debug.softdep.max_softdeps
+	max=$(cat max_softdeps)
+	# A limit that stays at 0 suspends the file system for all time.
+	while sysctl debug.softdep.max_softdeps=0; do
+		sysctl "debug.softdep.max_softdeps=$max"
+		sleep 0.02
+	done > /dev/null &
+	low=$(sysctl -n debug.softdep.journal_low)
+	atf_check "$(atf_get_srcdir)/o_tmpfile_helper" repeat "$(pwd)/mnt"
+	kill $!
+	wait
+	atf_check -o ignore sysctl "debug.softdep.max_softdeps=$max"
+	atf_check test "$(sysctl -n debug.softdep.journal_low)" -gt "$low"
+}
+suj_no_space_cleanup()
+{
+	if [ -f max_softdeps ]; then
+		sysctl "debug.softdep.max_softdeps=$(cat max_softdeps)"
+	fi
+	fs_cleanup
+}
+
 atf_test_case inode_quota cleanup
 inode_quota_head() { fs_head; }
 inode_quota_body()
@@ -433,6 +484,8 @@ atf_init_test_cases()
 	atf_add_test_case msdosfs
 	atf_add_test_case readonly
 	atf_add_test_case no_inodes
+	atf_add_test_case nullfs_no_inodes
+	atf_add_test_case suj_no_space
 	atf_add_test_case inode_quota
 	atf_add_test_case crash
 	atf_add_test_case crash_suj
