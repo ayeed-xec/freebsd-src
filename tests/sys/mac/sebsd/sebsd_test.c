@@ -48,6 +48,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <sys/ucred.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -56,6 +57,7 @@
 #include <netlink/netlink_generic.h>
 #include <netlink/netlink_snl.h>
 #include <netlink/netlink_snl_generic.h>
+#include <security/mac_privsets/mac_privsets.h>
 #include <security/mac_sebsd/mac_sebsd.h>
 
 #include <atf-c.h>
@@ -2891,6 +2893,309 @@ ATF_TC_CLEANUP(privileges, tc)
 	cleanup_mounts();
 }
 
+/*
+ * Capabilities.  The policy has no capability class, so it denies all of
+ * them, and with the bit 0x4 it allows them.
+ */
+enum {
+	PC_SETCRED_UID, PC_SETCRED_GID, PC_SETCRED_BOTH, PC_FCHROOT,
+	PC_SYSFLAGS, PC_STICKY, PC_JAIL, PC_PRIVSETS, PC_NUM
+};
+
+/* The capabilities of each operation. */
+static const char *const cap_perms[PC_NUM] = {
+	[PC_SETCRED_UID] = " setuid ",
+	[PC_SETCRED_GID] = " setgid ",
+	[PC_SETCRED_BOTH] = " setgid setuid ",
+	[PC_FCHROOT] = " sys_chroot ",
+	[PC_SYSFLAGS] = " linux_immutable ",
+	[PC_STICKY] = " fowner ",
+	[PC_JAIL] = " sys_admin ",
+	[PC_PRIVSETS] = " setuid ",
+};
+
+static const char *const cap_names[] = { " setuid ", " setgid ",
+    " sys_chroot ", " linux_immutable ", " fowner ", " sys_admin " };
+
+static int cap_fd;
+
+/* A user who is not root, with CAP_SETUID from mac_privsets(4). */
+static int
+cap_setup_privsets(void)
+{
+	struct privsets_args pa;
+
+	memset(&pa, 0, sizeof(pa));
+	pa.pa_sets.ps_securebits = PRIVSETS_SECBIT_KEEP_CAPS;
+	if (mac_syscall(MAC_PRIVSETS_NAME, PRIVSETS_SECUREBITS, &pa) != 0 ||
+	    setresuid(10000, 10000, 10000) != 0)
+		return (1);
+	memset(&pa, 0, sizeof(pa));
+	pa.pa_sets.ps_effective = pa.pa_sets.ps_permitted =
+	    PRIVSETS_CAP_BIT(7);
+	return (mac_syscall(MAC_PRIVSETS_NAME, PRIVSETS_SET, &pa));
+}
+
+static int
+cap_setup(void *arg)
+{
+
+	switch (*(int *)arg) {
+	case PC_FCHROOT:
+		cap_fd = open("/", O_RDONLY | O_DIRECTORY);
+		return (cap_fd < 0);
+	case PC_SYSFLAGS:
+	case PC_STICKY:
+		cap_fd = open(MNT "/f", O_RDWR);
+		return (cap_fd < 0);
+	case PC_PRIVSETS:
+		return (cap_setup_privsets());
+	}
+	return (0);
+}
+
+static int
+cap_run(void *arg)
+{
+	struct setcred wc = SETCRED_INITIALIZER;
+	int error;
+
+	wc.sc_uid = 10000;
+	wc.sc_gid = 10000;
+	error = 0;
+	switch (*(int *)arg) {
+	case PC_SETCRED_UID:
+		error = setcred(SETCREDF_UID, &wc, sizeof(wc));
+		break;
+	case PC_SETCRED_GID:
+		error = setcred(SETCREDF_GID, &wc, sizeof(wc));
+		break;
+	case PC_SETCRED_BOTH:
+		error = setcred(SETCREDF_UID | SETCREDF_GID, &wc, sizeof(wc));
+		break;
+	case PC_FCHROOT:
+		error = fchroot(cap_fd);
+		break;
+	case PC_SYSFLAGS:
+		error = fchflags(cap_fd, SF_ARCHIVED);
+		break;
+	case PC_STICKY:
+		error = fchmod(cap_fd, S_ISVTX | 0644);
+		break;
+	case PC_JAIL:
+		error = jail_setv(JAIL_CREATE, "name", "c", "path", "/",
+		    "persist", "true", NULL) < 0 ? -1 : 0;
+		break;
+	case PC_PRIVSETS:
+		error = setuid(10001);
+		break;
+	}
+	return (error == 0 ? 0 : errno);
+}
+
+/* A user who is not root and has no capability. */
+static int
+cap_user_setup(void *arg __unused)
+{
+
+	return (setuid(10000));
+}
+
+static int
+cap_user_run(void *arg __unused)
+{
+
+	if (open(MNT "/f", O_WRONLY) != -1 || errno != EACCES)
+		return (1);
+	return (setuid(0) == -1 && errno == EPERM ? 0 : 2);
+}
+
+ATF_TC_WITH_CLEANUP(capabilities);
+ATF_TC_HEAD(capabilities, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_privsets");
+}
+ATF_TC_BODY(capabilities, tc)
+{
+	char *recs[NREC];
+	struct snl_state ss;
+	size_t i;
+	pid_t pid;
+	uint16_t family;
+	int found, jid, n, needed, op;
+
+	require_module();
+	load_policy(tc);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE_EQ(0, system("touch " MNT "/f"));
+	ATF_REQUIRE_EQ(0, set_label(MNT "/f", CTX("test_kill_target_t")));
+	jid = make_jail("1");
+	ATF_REQUIRE_MSG(jail_setv(JAIL_UPDATE, "name", "sebsd_test",
+	    "allow.chflags", "true", NULL) == jid, "%s", jail_errmsg);
+
+	for (op = 0; op < PC_NUM; op++) {
+		/* The load clears the grants of the setup. */
+		pid = start_child(jid, CTX("test_valid_t"), cap_setup,
+		    cap_run, &op);
+		load_policy(tc);
+		ATF_REQUIRE(avc_join(&ss, &family));
+		ATF_CHECK_INTEQ_MSG(0, finish_child(pid), "permissive op %d",
+		    op);
+		n = avc_read(&ss, family, recs);
+		for (i = 0; i < nitems(cap_names); i++) {
+			needed = strstr(cap_perms[op], cap_names[i]) != NULL;
+			found = rec_count(recs, n, cap_names[i],
+			    "tclass=capability");
+			ATF_CHECK_MSG(found == needed, "op %d:%srecords: %d",
+			    op, cap_names[i], found);
+		}
+		snl_free(&ss);
+		(void)system("jail -r sebsd_test.c 2>/dev/null");
+		ATF_REQUIRE(chflags(MNT "/f", 0) == 0);
+
+		/* The check of the file comes before the capability. */
+		ATF_CHECK_INTEQ_MSG(op == PC_SYSFLAGS || op == PC_STICKY ?
+		    EACCES : EPERM,
+		    in_domain(jid, CTX("test_valid_t"), true, cap_setup,
+		    cap_run, &op), "enforcing op %d", op);
+
+		load_changed(tc, 0x4, 0, false);
+		if (op != PC_FCHROOT && op != PC_JAIL)
+			ATF_CHECK_INTEQ_MSG(0, in_domain(jid,
+			    CTX("test_valid_t"), true, cap_setup, cap_run,
+			    &op), "enforcing op %d, allowed", op);
+		ATF_REQUIRE(chflags(MNT "/f", 0) == 0);
+		load_policy(tc);
+	}
+
+	/* This user gets the error and no record. */
+	pid = start_child(jid, CTX("test_valid_t"), cap_user_setup,
+	    cap_user_run, NULL);
+	load_policy(tc);
+	ATF_REQUIRE(avc_join(&ss, &family));
+	ATF_CHECK_INTEQ(0, finish_child(pid));
+	n = avc_read(&ss, family, recs);
+	ATF_CHECK_INTEQ(0, rec_count(recs, n, "tclass=capability", "denied"));
+	snl_free(&ss);
+	jail_remove(jid);
+}
+ATF_TC_CLEANUP(capabilities, tc)
+{
+
+	cleanup_mounts();
+}
+
+/* mac_do(4) grants the privilege of setcred(2) to mdo(1). */
+static int
+mdo_setup(void *arg __unused)
+{
+
+	return (setuid(10000));
+}
+
+static int
+mdo_run(void *arg __unused)
+{
+
+	execl("/usr/bin/mdo", "mdo", "-u", "root", "/usr/bin/true", NULL);
+	return (99);
+}
+
+ATF_TC_WITH_CLEANUP(setcred_mdo);
+ATF_TC_HEAD(setcred_mdo, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_do");
+	atf_tc_set_md_var(tc, "require.progs", "/usr/bin/mdo");
+}
+ATF_TC_BODY(setcred_mdo, tc)
+{
+	char *recs[NREC];
+	struct snl_state ss;
+	pid_t pid;
+	uint16_t family;
+	int jid, n;
+
+	require_module();
+	load_policy(tc);
+	jid = make_jail("1");
+	ATF_REQUIRE_MSG(jail_setv(JAIL_UPDATE, "name", "sebsd_test",
+	    "mac.do.rules", "uid=10000>uid=0,gid=any,+gid=any", NULL) == jid,
+	    "%s", jail_errmsg);
+	pid = start_child(jid, CTX("test_valid_t"), mdo_setup, mdo_run, NULL);
+	load_policy(tc);
+	ATF_REQUIRE(avc_join(&ss, &family));
+	ATF_CHECK_INTEQ(0, finish_child(pid));
+	n = avc_read(&ss, family, recs);
+	ATF_CHECK_INTEQ(1, rec_count(recs, n, " setuid ",
+	    "tclass=capability"));
+	snl_free(&ss);
+	jail_remove(jid);
+}
+ATF_TC_CLEANUP(setcred_mdo, tc)
+{
+
+	cleanup_mounts();
+}
+
+/*
+ * A pipe has the label of its creator, here a process outside the jail that
+ * the policy does not let the domain read from.  A named pipe has the label
+ * of its file, whoever opens it first.
+ */
+static int pipe_fds[2];
+
+static int
+fifo_setup(void *arg __unused)
+{
+
+	return ((cap_fd = open(MNT "/p", O_RDWR | O_NONBLOCK)) < 0);
+}
+
+static int
+fifo_run(void *arg __unused)
+{
+	char c;
+
+	if (read(pipe_fds[0], &c, 1) != -1 || errno != EACCES)
+		return (1);
+	if (read(cap_fd, &c, 1) != 1)
+		return (2);
+	return (write(cap_fd, &c, 1) == 1 ? 0 : 3);
+}
+
+ATF_TC_WITH_CLEANUP(named_pipe);
+ATF_TC_HEAD(named_pipe, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(named_pipe, tc)
+{
+	int fd, jid;
+
+	require_module();
+	load_policy(tc);
+	mount_tmpfs("multilabel");
+	ATF_REQUIRE(pipe(pipe_fds) == 0);
+	ATF_REQUIRE(write(pipe_fds[1], "x", 1) == 1);
+	ATF_REQUIRE(mkfifo(MNT "/p", 0600) == 0);
+	ATF_REQUIRE((fd = open(MNT "/p", O_RDWR)) >= 0);
+	ATF_REQUIRE(write(fd, "x", 1) == 1);
+	jid = make_jail("1");
+	ATF_CHECK_INTEQ(0, in_domain(jid, CTX("test_valid_t"), true,
+	    fifo_setup, fifo_run, NULL));
+	jail_remove(jid);
+}
+ATF_TC_CLEANUP(named_pipe, tc)
+{
+
+	cleanup_mounts();
+}
+
 static int
 attr_errors_child(void *arg __unused)
 {
@@ -3084,6 +3389,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, permissive_type);
 	ATF_TP_ADD_TC(tp, shm_write);
 	ATF_TP_ADD_TC(tp, mapping_access);
+	ATF_TP_ADD_TC(tp, capabilities);
+	ATF_TP_ADD_TC(tp, named_pipe);
+	ATF_TP_ADD_TC(tp, setcred_mdo);
 	ATF_TP_ADD_TC(tp, reload_label);
 	ATF_TP_ADD_TC(tp, host_label);
 	ATF_TP_ADD_TC(tp, file_labels);

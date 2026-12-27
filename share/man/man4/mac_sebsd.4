@@ -118,6 +118,7 @@ for example
 .Pp
 Processes, files, devfs entries, sockets, socket peers, pipes and POSIX
 shared memory objects have labels.
+A named pipe has the label of its file.
 The module stores the label of a file in the system extended attribute
 .Dq sebsd
 on a multilabel file system, and changes it only through a relabel, for
@@ -167,9 +168,10 @@ or
 if that memory is the heap or a stack.
 .El
 .Pp
-The module does not know the file of a mapping in these cases, and only
+The module does not know the file of a mapping in these cases.
+Then only
 .Dq process execmem
-applies to execute access:
+applies to execute access, and write access has no check:
 a private mapping that
 .Xr mlock 2
 wired before its first change and that then got write access, the copy that a
@@ -202,6 +204,22 @@ A policy limits the last one with the label of the file.
 .Pp
 The module does not check the search of the directories in a path, or the
 read of a symbolic link.
+.Pp
+A process that gets a
+.Xr priv 9
+privilege, as root or from a policy such as
+.Xr mac_privsets 4 ,
+also needs the permission of the Linux capability for that operation in the
+.Dq capability
+or
+.Dq capability2
+class.
+The module does not check a privilege that other users can have too, for
+example to lock memory, to read the kernel message buffer or to debug an own
+process, or one with no such capability, for example to see the processes of
+other users, to use
+.Xr ktrace 2
+as root or to use the reserved blocks of a file system.
 .Pp
 The module keeps each context that labels an object for the life of the
 system.

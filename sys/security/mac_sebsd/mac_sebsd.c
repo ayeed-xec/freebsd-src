@@ -59,6 +59,8 @@
 #include <sys/proc.h>
 #include <sys/protosw.h>
 #include <sys/sbuf.h>
+#include <sys/selinfo.h>
+#include <sys/pipe.h>		/* Must come after sys/selinfo.h */
 #include <sys/signal.h>
 #include <sys/socket.h>
 #include <sys/socketvar.h>
@@ -738,6 +740,7 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 	case PRIV_CRED_SETEUID:
 	case PRIV_CRED_SETRESUID:
 	case PRIV_CRED_SETREUID:
+	case PRIV_PROC_SETLOGIN:
 		bit = SEBSD_C_SETUID;
 		break;
 	case PRIV_CRED_SETGID:
@@ -752,6 +755,7 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 		break;
 	case PRIV_VFS_WRITE:
 	case PRIV_VFS_EXEC:
+	case PRIV_VFS_READ_DIR:
 		bit = SEBSD_C_DAC_OVERRIDE;
 		break;
 	case PRIV_VFS_READ:
@@ -759,6 +763,8 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 		bit = SEBSD_C_DAC_READ_SEARCH;
 		break;
 	case PRIV_VFS_ADMIN:
+	case PRIV_VFS_LINK:
+	case PRIV_VFS_STICKYFILE:
 		bit = SEBSD_C_FOWNER;
 		break;
 	case PRIV_VFS_RETAINSUGID:
@@ -767,7 +773,11 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 		break;
 	case PRIV_SIGNAL_DIFFCRED:
 	case PRIV_SIGNAL_SUGID:
+	case PRIV_SIGNAL_DIFFJAIL:
 		bit = SEBSD_C_KILL;
+		break;
+	case PRIV_VFS_SYSFLAGS:
+		bit = SEBSD_C_LINUX_IMMUTABLE;
 		break;
 	case PRIV_NETINET_RESERVEDPORT:
 		bit = SEBSD_C_NET_BIND_SERVICE;
@@ -779,6 +789,9 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 	case PRIV_NET_SETIFNAME:
 	case PRIV_NET_SETIFMETRIC:
 	case PRIV_NET_SETIFPHYS:
+	case PRIV_NET_SETIFMAC:
+	case PRIV_NET_SETIFVNET:
+	case PRIV_NET_SETLANPCP:
 	case PRIV_NET_ADDMULTI:
 	case PRIV_NET_DELMULTI:
 	case PRIV_NET_HWIOCTL:
@@ -791,6 +804,17 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 	case PRIV_NET_DELIFADDR:
 	case PRIV_NET_SETIFDESCR:
 	case PRIV_NET_SETIFFIB:
+	case PRIV_NET_BRIDGE:
+	case PRIV_NET_GIF:
+	case PRIV_NET_GRE:
+	case PRIV_NET_LAGG:
+	case PRIV_NET_ME:
+	case PRIV_NET_OVPN:
+	case PRIV_NET_TAP:
+	case PRIV_NET_WG:
+	case PRIV_NET80211_VAP_GETKEY:
+	case PRIV_NET80211_VAP_MANAGE:
+	case PRIV_NETGRAPH_CONTROL:
 	case PRIV_NETINET_ADDRCTRL6:
 	case PRIV_NETINET_ND6:
 	case PRIV_NETINET_SCOPE6:
@@ -801,11 +825,22 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 	case PRIV_NETINET_DUMMYNET:
 	case PRIV_NETINET_IPSEC:
 	case PRIV_NETINET_SETHDROPTS:
+	case PRIV_NETINET_BINDANY:
+	case PRIV_NETINET_CARP:
+	case PRIV_NETINET_DIVERT:
+	case PRIV_NETINET_GETCRED:
 		bit = SEBSD_C_NET_ADMIN;
 		break;
 	case PRIV_NETINET_RAW:
 	case PRIV_NET_RAW:
+	case PRIV_NET_BPF:
+	case PRIV_NETBLUETOOTH_RAW:
 		bit = SEBSD_C_NET_RAW;
+		break;
+	case PRIV_IPC_READ:
+	case PRIV_IPC_WRITE:
+	case PRIV_IPC_ADMIN:
+		bit = SEBSD_C_IPC_OWNER;
 		break;
 	case PRIV_KLD_LOAD:
 	case PRIV_KLD_UNLOAD:
@@ -813,9 +848,11 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 		break;
 	case PRIV_IO:
 	case PRIV_KMEM_WRITE:
+	case PRIV_VMM_PPTDEV:
 		bit = SEBSD_C_SYS_RAWIO;
 		break;
 	case PRIV_VFS_CHROOT:
+	case PRIV_VFS_FCHROOT:
 		bit = SEBSD_C_SYS_CHROOT;
 		break;
 	case PRIV_DEBUG_DIFFCRED:
@@ -835,6 +872,16 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 	case PRIV_VFS_UNMOUNT:
 	case PRIV_SYSCTL_WRITE:
 	case PRIV_SYSCTL_WRITEJAIL:
+	case PRIV_JAIL_ATTACH:
+	case PRIV_JAIL_REMOVE:
+	case PRIV_JAIL_SET:
+	case PRIV_MQ_ADMIN:
+	case PRIV_NFS_DAEMON:
+	case PRIV_NFS_LOCKD:
+	case PRIV_VFS_EXTATTR_SYSTEM:
+	case PRIV_VFS_GETFH:
+	case PRIV_VFS_GETQUOTA:
+	case PRIV_VFS_SETQUOTA:
 		bit = SEBSD_C_SYS_ADMIN;
 		break;
 	case PRIV_REBOOT:
@@ -848,14 +895,17 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 	case PRIV_SCHED_SETPARAM:
 	case PRIV_SCHED_CPUSET:
 	case PRIV_SCHED_IDPRIO:
+	case PRIV_SCHED_DIFFJAIL:
 		bit = SEBSD_C_SYS_NICE;
 		break;
 	case PRIV_PROC_LIMIT:
 	case PRIV_PROC_SETRLIMIT:
+	case PRIV_IPC_MSGSIZE:
 		bit = SEBSD_C_SYS_RESOURCE;
 		break;
 	case PRIV_CLOCK_SETTIME:
 	case PRIV_ADJTIME:
+	case PRIV_NTP_ADJTIME:
 	case PRIV_SETTIMEOFDAY:
 		bit = SEBSD_C_SYS_TIME;
 		break;
@@ -897,11 +947,24 @@ priv_cap(int priv, enum sebsd_kclass *kcp, u_int *bitp)
 
 /*
  * The framework asks before the jail and superuser rules, also for users
- * who are not root.  Check only what those rules would grant, so a process
- * does not reach a capability check for a privilege that it cannot get.
- * A jail does not limit PRIV_VFS_LOOKUP, which has its own handler in
- * priv_check_cred(), and prison_priv_check() must not see it.
+ * who are not root.  Check only what those rules or another policy would
+ * grant, so a process does not reach a capability check for a privilege
+ * that it cannot get.  A jail does not limit PRIV_VFS_LOOKUP, which has its
+ * own handler in priv_check_cred(), and prison_priv_check() must not see it.
+ * Root in a jail gets PRIV_VFS_READ_DIR only from a policy.
  */
+static bool
+priv_granted(struct ucred *cred, int priv)
+{
+
+	if (priv != PRIV_VFS_LOOKUP && prison_priv_check(cred, priv) != 0)
+		return (false);
+	if ((priv == PRIV_PROC_LIMIT ? cred->cr_ruid : cred->cr_uid) == 0 &&
+	    priv != PRIV_VFS_READ_DIR)
+		return (true);
+	return (mac_priv_grant(cred, priv) == 0);
+}
+
 static int
 sebsd_priv_check(struct ucred *cred, int priv)
 {
@@ -909,14 +972,39 @@ sebsd_priv_check(struct ucred *cred, int priv)
 	uint32_t sid;
 	u_int bit;
 
-	if (!subject(cred) || !priv_cap(priv, &kc, &bit))
-		return (0);
-	if ((priv == PRIV_PROC_LIMIT ? cred->cr_ruid : cred->cr_uid) != 0 ||
-	    (priv != PRIV_VFS_LOOKUP && prison_priv_check(cred, priv) != 0))
+	if (!subject(cred) || !priv_cap(priv, &kc, &bit) ||
+	    !priv_granted(cred, priv))
 		return (0);
 	sid = sebsd_cred_sid(cred);
 	return (check_name(sid, sid, kc, SEBSD_KPERM(bit), NULL, 0, false,
 	    EPERM));
+}
+
+/*
+ * setcred(2) has one privilege; the flags tell the capabilities.  This hook
+ * must not ask if a policy grants the privilege, because mac_do(4) can answer
+ * only after all policies ran this hook.  So it also checks a process that
+ * then fails without the privilege.
+ */
+static int
+sebsd_cred_check_setcred(u_int flags, const struct ucred *old,
+    struct ucred *new __unused)
+{
+	struct ucred *cred;
+	uint32_t perms, sid;
+
+	cred = __DECONST(struct ucred *, old);
+	perms = 0;
+	if ((flags & (SETCREDF_UID | SETCREDF_RUID | SETCREDF_SVUID)) != 0)
+		perms |= SEBSD_KPERM(SEBSD_C_SETUID);
+	if ((flags & (SETCREDF_GID | SETCREDF_RGID | SETCREDF_SVGID |
+	    SETCREDF_SUPP_GROUPS)) != 0)
+		perms |= SEBSD_KPERM(SEBSD_C_SETGID);
+	if (perms == 0 || !subject(cred))
+		return (0);
+	sid = sebsd_cred_sid(cred);
+	return (check_name(sid, sid, SEBSD_KC_CAPABILITY, perms, NULL, 0,
+	    false, EPERM));
 }
 
 /* Processes. */
@@ -1901,7 +1989,10 @@ sebsd_socket_check_stat(struct ucred *cred, struct socket *so,
 	return (socheck(cred, so, solabel, SEBSD_SO_GETATTR));
 }
 
-/* Pipes: the label of the creator, class fifo_file. */
+/*
+ * Pipes: the label of the creator, class fifo_file.  A named pipe has the
+ * label of its vnode, which open(2) and fstat(2) check.
+ */
 
 static void
 sebsd_pipe_create(struct ucred *cred, struct pipepair *pp,
@@ -1912,10 +2003,11 @@ sebsd_pipe_create(struct ucred *cred, struct pipepair *pp,
 }
 
 static int
-pcheck(struct ucred *cred, struct label *pplabel, uint32_t perms)
+pcheck(struct ucred *cred, struct pipepair *pp, struct label *pplabel,
+    uint32_t perms)
 {
 
-	if (!subject(cred))
+	if (!subject(cred) || (pp->pp_rpipe.pipe_type & PIPE_TYPE_NAMED) != 0)
 		return (0);
 	return (check(sebsd_cred_sid(cred), SID(pplabel), SEBSD_KC_FIFO_FILE,
 	    perms));
@@ -1926,7 +2018,7 @@ sebsd_pipe_check_read(struct ucred *cred, struct pipepair *pp,
     struct label *pplabel)
 {
 
-	return (pcheck(cred, pplabel, FP(READ)));
+	return (pcheck(cred, pp, pplabel, FP(READ)));
 }
 
 static int
@@ -1934,7 +2026,7 @@ sebsd_pipe_check_write(struct ucred *cred, struct pipepair *pp,
     struct label *pplabel)
 {
 
-	return (pcheck(cred, pplabel, FP(WRITE)));
+	return (pcheck(cred, pp, pplabel, FP(WRITE)));
 }
 
 static int
@@ -1942,7 +2034,7 @@ sebsd_pipe_check_stat(struct ucred *cred, struct pipepair *pp,
     struct label *pplabel)
 {
 
-	return (pcheck(cred, pplabel, FP(GETATTR)));
+	return (pcheck(cred, pp, pplabel, FP(GETATTR)));
 }
 
 /*
@@ -1956,7 +2048,7 @@ sebsd_pipe_check_ioctl(struct ucred *cred, struct pipepair *pp,
 
 	if (cmd == FIONBIO || cmd == FIOASYNC)
 		return (0);
-	return (pcheck(cred, pplabel, FP(IOCTL)));
+	return (pcheck(cred, pp, pplabel, FP(IOCTL)));
 }
 
 /* POSIX shared memory: a file on the tmpfs file system label. */
@@ -2118,6 +2210,7 @@ static struct mac_policy_ops sebsd_ops = {
 	.mpo_priv_check = sebsd_priv_check,
 
 	.mpo_cred_check_relabel = sebsd_cred_check_relabel,
+	.mpo_cred_check_setcred = sebsd_cred_check_setcred,
 	.mpo_cred_copy_label = sebsd_copy_label,
 	.mpo_cred_externalize_label = sebsd_cred_externalize_label,
 	.mpo_cred_init_label = sebsd_init_label,
