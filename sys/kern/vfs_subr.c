@@ -3623,6 +3623,19 @@ vput_final(struct vnode *vp, enum vput_op func)
 	 * perform inactive.
 	 */
 	vp->v_iflag |= VI_OWEINACT;
+
+	/*
+	 * Inactive processing can write to the file system.  Leave it to
+	 * the resume if the file system is suspended.
+	 */
+	if (vp->v_mount != NULL &&
+	    (vp->v_mount->mnt_kern_flag & MNTK_SUSPENDED) != 0) {
+		if (func == VPUT)
+			VOP_UNLOCK(vp);
+		vdefer_inactive(vp);
+		return;
+	}
+
 	want_unlock = false;
 	error = 0;
 	switch (func) {
@@ -3677,7 +3690,11 @@ vput_final(struct vnode *vp, enum vput_op func)
 		}
 		if (func == VUNREF)
 			vp->v_vflag &= ~VV_UNREF;
-		vdropl(vp);
+		/* ufs_inactive() leaves the work if the mount is suspended. */
+		if ((vp->v_iflag & VI_OWEINACT) != 0)
+			vdefer_inactive(vp);
+		else
+			vdropl(vp);
 	} else {
 		vdefer_inactive(vp);
 	}
@@ -4100,7 +4117,9 @@ vdrop_recycle(struct vnode *vp)
 static int
 vinactivef(struct vnode *vp)
 {
+	struct mount *mp;
 	int error;
+	bool owner;
 
 	ASSERT_VOP_ELOCKED(vp, "vinactive");
 	ASSERT_VI_LOCKED(vp, "vinactive");
@@ -4119,9 +4138,24 @@ vinactivef(struct vnode *vp)
 	 * The write-out of the dirty pages is asynchronous.  At the
 	 * point that VOP_INACTIVE() is called, there could still be
 	 * pending I/O and dirty pages in the object.
+	 *
+	 * The pages must stay dirty while the file system is suspended.
+	 * The vnode that owns them is inactivated after the resume.  A
+	 * vnode of a stacked file system only borrows them.
 	 */
-	if ((vp->v_vflag & VV_NOSYNC) == 0)
-		vnode_pager_clean_async(vp);
+	if (vn_need_pageq_flush(vp)) {
+		owner = vp->v_object->handle == vp;
+		if (vn_start_secondary_write(vp, &mp,
+		    owner && VN_IS_DOOMED(vp) ? V_WAIT : V_NOWAIT) == 0) {
+			vnode_pager_clean_async(vp);
+			vn_finished_secondary_write(mp);
+		} else if (owner) {
+			VI_LOCK(vp);
+			vp->v_iflag |= VI_OWEINACT;
+			vp->v_iflag &= ~VI_DOINGINACT;
+			return (0);
+		}
+	}
 
 	error = VOP_INACTIVE(vp);
 	VI_LOCK(vp);
@@ -5096,6 +5130,28 @@ unmount_or_warn(struct mount *mp)
 		else
 			printf("%d)\n", error);
 	}
+}
+
+/*
+ * Thaw all file systems, before the sync and the unmounts of a shutdown.  The
+ * device of one can be a file on another one, so do all of them first.
+ */
+void
+vfs_thawall(void)
+{
+	struct mount *mp;
+
+	/* A mount can leave the list after its thaw, so start again. */
+restart:
+	mtx_lock(&mountlist_mtx);
+	TAILQ_FOREACH(mp, &mountlist, mnt_list) {
+		if ((mp->mnt_kern_flag & MNTK_FROZEN) != 0) {
+			mtx_unlock(&mountlist_mtx);
+			(void)vfs_thaw(mp);
+			goto restart;
+		}
+	}
+	mtx_unlock(&mountlist_mtx);
 }
 
 /*

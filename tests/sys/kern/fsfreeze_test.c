@@ -29,6 +29,7 @@
 #include <sys/filio.h>
 #include <sys/ioctl.h>
 #include <sys/jail.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -51,6 +52,11 @@
 
 #define	MD_UNIT_FILE	"md.unit"
 #define	MNT		"mnt"
+#define	NULLMNT		"null"
+
+/* A child of check_no_wait() writes here after the freeze. */
+static char *map_addr;
+static size_t map_len;
 
 static void
 mount_fs(const char *fstype, const char *from, const char *fspath)
@@ -125,6 +131,7 @@ cleanup_ufs(void)
 		(void)ioctl(fd, FIOTHAW);
 		(void)close(fd);
 	}
+	(void)unmount(NULLMNT, MNT_FORCE);
 	(void)unmount(MNT, MNT_FORCE);
 	fp = fopen(MD_UNIT_FILE, "r");
 	if (fp == NULL)
@@ -272,6 +279,275 @@ ATF_TC_BODY(close_does_not_wait, tc)
 }
 ATF_TC_CLEANUP(close_does_not_wait, tc)
 {
+	cleanup_ufs();
+}
+
+/*
+ * Run a function in a child while the file system is frozen, and check
+ * that the child exits before the thaw.
+ */
+static void
+check_no_wait(void (*func)(void))
+{
+	pid_t pid, wpid;
+	int cpfd[2], i, pfd[2], status;
+	char c;
+
+	ATF_REQUIRE_EQ(0, pipe(pfd));
+	ATF_REQUIRE_EQ(0, pipe(cpfd));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(pfd[0]);
+		(void)close(cpfd[1]);
+		func();
+		if (write(pfd[1], "r", 1) != 1)
+			_exit(1);
+		/* The parent freezes the file system now. */
+		if (read(cpfd[0], &c, 1) != 1)
+			_exit(2);
+		if (map_addr != NULL)
+			memset(map_addr, 'm', map_len);
+		_exit(0);
+	}
+	(void)close(pfd[1]);
+	(void)close(cpfd[0]);
+	ATF_REQUIRE_EQ_MSG(1, read(pfd[0], &c, 1), "the setup failed");
+	ATF_REQUIRE_EQ_MSG(0, request_in_child(FIOFREEZE), "FIOFREEZE failed");
+	ATF_REQUIRE_EQ(1, write(cpfd[1], "c", 1));
+
+	for (i = 0; i < 100; i++) {
+		wpid = waitpid(pid, &status, WNOHANG);
+		if (wpid != 0)
+			break;
+		usleep(100000);
+	}
+	ATF_CHECK_EQ_MSG(pid, wpid, "the exit waited for the thaw");
+	ATF_REQUIRE_EQ_MSG(0, request_in_child(FIOTHAW), "FIOTHAW failed");
+	if (wpid == 0)
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ATF_REQUIRE_EQ(0, close(pfd[0]));
+	ATF_REQUIRE_EQ(0, close(cpfd[1]));
+}
+
+static void
+open_unlinked(void)
+{
+
+	if (open(MNT "/unlinked", O_RDWR | O_CREAT | O_EXCL, 0644) < 0 ||
+	    unlink(MNT "/unlinked") != 0)
+		_exit(3);
+}
+
+ATF_TC_WITH_CLEANUP(close_unlinked);
+ATF_TC_HEAD(close_unlinked, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "The last close of an unlinked file frees it after the thaw");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(close_unlinked, tc)
+{
+	struct statfs after, before;
+	int i;
+
+	setup_ufs();
+	ATF_REQUIRE_EQ(0, statfs(MNT, &before));
+	check_no_wait(open_unlinked);
+	for (i = 0; i < 100; i++) {
+		sync();
+		ATF_REQUIRE_EQ(0, statfs(MNT, &after));
+		if (after.f_ffree == before.f_ffree)
+			break;
+		usleep(100000);
+	}
+	ATF_CHECK_EQ(before.f_ffree, after.f_ffree);
+	ATF_CHECK_EQ_MSG(0, unmount(MNT, 0), "unmount: %s", strerror(errno));
+}
+ATF_TC_CLEANUP(close_unlinked, tc)
+{
+	cleanup_ufs();
+}
+
+#define	MAP_LEN		(8 * 1024 * 1024)
+
+static const char *map_path;
+static bool map_keep;
+
+static void
+dirty_map(void)
+{
+	char *p;
+	int fd;
+
+	fd = open(map_path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || ftruncate(fd, map_len) != 0)
+		_exit(3);
+	p = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (p == MAP_FAILED)
+		_exit(4);
+	memset(p, 'm', map_len);
+	if (map_keep)
+		map_addr = p;
+	else if (munmap(p, map_len) != 0)
+		_exit(5);
+}
+
+static void
+check_map_file(void)
+{
+	char buf[4096];
+	size_t len;
+	ssize_t n;
+	int fd;
+
+	fd = open(MNT "/map", O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	for (len = 0; (n = read(fd, buf, sizeof(buf))) > 0; len += n)
+		ATF_REQUIRE_MSG(buf[0] == 'm' && buf[n - 1] == 'm',
+		    "wrong data at %zu", len);
+	ATF_CHECK_EQ(map_len, len);
+	ATF_REQUIRE_EQ(0, close(fd));
+}
+
+ATF_TC_WITH_CLEANUP(close_dirty_map);
+ATF_TC_HEAD(close_dirty_map, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Mapped files with dirty pages do not block an exit");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(close_dirty_map, tc)
+{
+	int i;
+
+	setup_ufs();
+	ATF_REQUIRE_EQ(0, mkdir(NULLMNT, 0755));
+	mount_fs("nullfs", MNT, NULLMNT);
+	for (i = 0; i < 8; i++) {
+		map_path = (i & 4) != 0 ? NULLMNT "/map" : MNT "/map";
+		map_len = (i & 1) != 0 ? MAP_LEN : (size_t)getpagesize();
+		map_keep = (i & 2) != 0;
+		check_no_wait(dirty_map);
+		check_map_file();
+	}
+	ATF_CHECK_EQ(0, unmount(NULLMNT, 0));
+}
+ATF_TC_CLEANUP(close_dirty_map, tc)
+{
+	cleanup_ufs();
+}
+
+ATF_TC_WITH_CLEANUP(freeze_writes_maps);
+ATF_TC_HEAD(freeze_writes_maps, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A freeze writes the dirty pages of mapped files to the disk");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(freeze_writes_maps, tc)
+{
+	struct statfs sf;
+	char *buf, *p;
+	ssize_t n;
+	int dfd, fd;
+	bool found;
+
+	setup_ufs();
+	fd = open(MNT "/map", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, ftruncate(fd, getpagesize()));
+	p = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+	    0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	/* The block must be on the disk before the page is dirty again. */
+	p[0] = 'x';
+	ATF_REQUIRE_EQ(0, fsync(fd));
+	strlcpy(p, "written by the freeze", getpagesize());
+	ATF_REQUIRE_EQ(0, ioctl(fd, FIOFREEZE));
+
+	ATF_REQUIRE_EQ(0, statfs(MNT, &sf));
+	dfd = open(sf.f_mntfromname, O_RDONLY);
+	ATF_REQUIRE(dfd >= 0);
+	buf = malloc(sf.f_bsize);
+	ATF_REQUIRE(buf != NULL);
+	/* A page starts at a fragment, so look at each one. */
+	found = false;
+	while (!found && (n = read(dfd, buf, sf.f_bsize)) > 0)
+		found = memcmp(buf, "written by the freeze", 21) == 0;
+	ATF_REQUIRE_EQ(0, ioctl(fd, FIOTHAW));
+	ATF_CHECK_MSG(found, "the data is not on the disk");
+	free(buf);
+	ATF_REQUIRE_EQ(0, close(dfd));
+	ATF_REQUIRE_EQ(0, munmap(p, getpagesize()));
+	ATF_REQUIRE_EQ(0, close(fd));
+}
+ATF_TC_CLEANUP(freeze_writes_maps, tc)
+{
+	cleanup_ufs();
+}
+
+ATF_TC_WITH_CLEANUP(stacked_thaw);
+ATF_TC_HEAD(stacked_thaw, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A freeze that waits for a frozen lower file system does not "
+	    "stop the thaw of that one");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(stacked_thaw, tc)
+{
+	pid_t freezer, thawer;
+	int fd, i, status;
+
+	setup_ufs();
+	ATF_REQUIRE_EQ(0, system("truncate -s 16m " MNT "/disk"));
+	ATF_REQUIRE_EQ(0, system("mdconfig -a -t vnode -f " MNT "/disk > "
+	    "upper.unit"));
+	ATF_REQUIRE_EQ(0, system("newfs /dev/$(cat upper.unit) >/dev/null"));
+	ATF_REQUIRE_EQ(0, mkdir("upper", 0755));
+	ATF_REQUIRE_EQ(0, system("mount /dev/$(cat upper.unit) upper"));
+	ATF_REQUIRE_EQ(0, system("sync; echo data > upper/file"));
+	ATF_REQUIRE_EQ(0, request_in_child(FIOFREEZE));
+
+	freezer = fork();
+	ATF_REQUIRE(freezer >= 0);
+	if (freezer == 0) {
+		fd = open("upper", O_RDONLY | O_DIRECTORY);
+		if (fd < 0 || ioctl(fd, FIOFREEZE) != 0 ||
+		    ioctl(fd, FIOTHAW) != 0)
+			_exit(1);
+		_exit(0);
+	}
+	sleep(1);
+	thawer = fork();
+	ATF_REQUIRE(thawer >= 0);
+	if (thawer == 0) {
+		fd = open(MNT, O_RDONLY | O_DIRECTORY);
+		_exit(fd < 0 || ioctl(fd, FIOTHAW) != 0);
+	}
+	for (i = 0; i < 100; i++) {
+		if (waitpid(thawer, &status, WNOHANG) == thawer)
+			break;
+		usleep(100000);
+	}
+	ATF_REQUIRE_MSG(i < 100, "the thaw waits for the other freeze");
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ATF_REQUIRE_EQ(freezer, waitpid(freezer, &status, 0));
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+ATF_TC_CLEANUP(stacked_thaw, tc)
+{
+	int fd;
+
+	/* The unmount writes to the lower file system. */
+	fd = open(MNT, O_RDONLY | O_DIRECTORY);
+	if (fd >= 0) {
+		(void)ioctl(fd, FIOTHAW);
+		(void)close(fd);
+	}
+	(void)system("umount -f upper; mdconfig -d -u $(cat upper.unit)");
 	cleanup_ufs();
 }
 
@@ -502,6 +778,10 @@ ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, freeze_blocks_writer);
 	ATF_TP_ADD_TC(tp, close_does_not_wait);
+	ATF_TP_ADD_TC(tp, close_unlinked);
+	ATF_TP_ADD_TC(tp, close_dirty_map);
+	ATF_TP_ADD_TC(tp, freeze_writes_maps);
+	ATF_TP_ADD_TC(tp, stacked_thaw);
 	ATF_TP_ADD_TC(tp, freeze_ebusy);
 	ATF_TP_ADD_TC(tp, thaw_einval);
 	ATF_TP_ADD_TC(tp, unprivileged_eperm);
