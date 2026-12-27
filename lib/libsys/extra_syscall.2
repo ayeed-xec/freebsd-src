@@ -40,7 +40,11 @@
 None.
 The C library of the program must supply these functions.
 .Sh SYNOPSIS
+.In sys/types.h
+.In sys/extattr.h
 .In sys/extra_syscall.h
+.In fcntl.h
+.In signal.h
 .Ft ssize_t
 .Fn extattr_get_at "int fd" "const char *path" "int flag" "int attrnamespace" "const char *attrname" "void *data" "size_t nbytes"
 .Ft ssize_t
@@ -65,18 +69,29 @@ defines the numbers, for example
 and the structures and flags of the calls.
 A 64-bit program on arm64 or amd64 makes such a call as each other system
 call.
-A 32-bit program, and a program on another architecture, gets
-.Er ENOSYS .
+For a 32-bit program, and on another architecture, the calls fail with
+.Er ENOSYS
+and send the signal
+.Dv SIGSYS ,
+as each unknown number does.
+The
+.Dv PT_SC_REMOTE
+request of
+.Xr ptrace 2
+cannot make these calls.
 .Pp
 A program can also use
-.Xr syscall 2 ,
+.Fn syscall
+or, for
+.Fn mremap ,
+which returns a pointer,
+.Fn __syscall ,
 except for
 .Fn rfork_ids
 and, on arm64,
 .Fn extattr_set_at ,
-which has more arguments than
-.Xr syscall 2
-can pass there.
+which has more arguments than these functions can pass there; see
+.Xr syscall 2 .
 .Xr truss 1
 and
 .Xr kdump 1
@@ -461,6 +476,7 @@ The process has reached the limit on the number of queued signals.
 .Xr ioprio_get 2 ,
 .Xr mname 2 ,
 .Xr mremap 2 ,
+.Xr ptrace 2 ,
 .Xr rfork 2 ,
 .Xr sched_setattr 2 ,
 .Xr sigqueue 2 ,
