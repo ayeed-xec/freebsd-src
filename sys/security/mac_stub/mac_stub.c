@@ -223,6 +223,11 @@ stub_cred_check_setauid(struct ucred *cred, uid_t auid)
 }
 
 static void
+stub_cred_set(struct ucred *cred)
+{
+}
+
+static void
 stub_cred_setcred_enter(void)
 {
 }
@@ -1745,6 +1750,7 @@ static struct mac_policy_ops stub_ops =
 	.mpo_cred_check_setaudit = stub_cred_check_setaudit,
 	.mpo_cred_check_setaudit_addr = stub_cred_check_setaudit_addr,
 	.mpo_cred_check_setauid = stub_cred_check_setauid,
+	.mpo_cred_set = stub_cred_set,
 	.mpo_cred_setcred_enter = stub_cred_setcred_enter,
 	.mpo_cred_check_setcred = stub_cred_check_setcred,
 	.mpo_cred_setcred_exit = stub_cred_setcred_exit,

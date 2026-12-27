@@ -39,7 +39,10 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atf-c.h>
@@ -491,6 +494,59 @@ ATF_TC_BODY(thread_reset, tc)
 	ATF_CHECK_EQ(-5, getpriority(PRIO_THREAD, 0));
 }
 
+static atomic_bool creator_stop;
+static atomic_int kept;
+
+static void *
+child_main(void *arg __unused)
+{
+
+	if ((sched_getscheduler(0) & ~SCHED_RESET_ON_FORK) == SCHED_FIFO)
+		atomic_fetch_add(&kept, 1);
+	return (NULL);
+}
+
+static void *
+creator_main(void *arg __unused)
+{
+	pthread_t thr;
+
+	ATF_REQUIRE_EQ(0, thr_self(&worker_id));
+	pthread_barrier_wait(&barrier);
+	while (!atomic_load(&creator_stop)) {
+		ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, child_main,
+		    NULL));
+		ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+	}
+	return (NULL);
+}
+
+ATF_TC(thread_reset_race);
+ATF_TC_HEAD(thread_reset_race, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "No new thread keeps the policy while the policy and the flag of "
+	    "its creator are removed");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(thread_reset_race, tc)
+{
+	pthread_t thr;
+	time_t end;
+
+	ATF_REQUIRE_EQ(0, pthread_barrier_init(&barrier, NULL, 2));
+	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, creator_main, NULL));
+	pthread_barrier_wait(&barrier);
+	end = time(NULL) + 10;
+	while (time(NULL) < end && atomic_load(&kept) == 0) {
+		set_policy(worker_id, SCHED_FIFO | SCHED_RESET_ON_FORK, 0);
+		set_policy(worker_id, SCHED_OTHER, 0);
+	}
+	atomic_store(&creator_stop, true);
+	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+	ATF_CHECK_EQ(0, atomic_load(&kept));
+}
+
 ATF_TC(thread_explicit);
 ATF_TC_HEAD(thread_explicit, tc)
 {
@@ -599,6 +655,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fork_reset);
 	ATF_TP_ADD_TC(tp, fork_reset_nice);
 	ATF_TP_ADD_TC(tp, thread_reset);
+	ATF_TP_ADD_TC(tp, thread_reset_race);
 	ATF_TP_ADD_TC(tp, thread_explicit);
 	ATF_TP_ADD_TC(tp, no_flag_inherits);
 	ATF_TP_ADD_TC(tp, exec_keeps_flag);

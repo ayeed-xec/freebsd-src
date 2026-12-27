@@ -41,11 +41,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <geom/journal/g_journal.h>
 
 static void exhaust(const char *, int);
+static void repeat(const char *);
 static void quota(const char *);
 static void copy_device(const char *, const char *);
 static void crash_fresh(const char *, const char *, const char *,
@@ -78,6 +80,30 @@ exhaust(const char *path, int expected)
 	for (i = 0; i < n; i++) {
 		if (close(fds[i]) == -1)
 			err(1, "close");
+	}
+}
+
+/*
+ * Make unnamed files for some seconds, in a directory that changes.
+ */
+static void
+repeat(const char *path)
+{
+	time_t end;
+	int fd;
+
+	if (chdir(path) == -1)
+		err(1, "chdir");
+	end = time(NULL) + 5;
+	while (time(NULL) < end) {
+		fd = open("file", O_CREAT | O_RDWR, 0600);
+		if (fd == -1 || close(fd) == -1)
+			err(1, "file");
+		fd = open(".", O_TMPFILE | O_RDWR, 0600);
+		if (fd == -1)
+			err(1, "unnamed file: errno %d", errno);
+		if (close(fd) == -1 || unlink("file") == -1)
+			err(1, "remove");
 	}
 }
 
@@ -240,6 +266,8 @@ main(int argc, char **argv)
 			    fd, expected);
 	} else if (argc == 4 && strcmp(argv[1], "exhaust") == 0) {
 		exhaust(argv[2], atoi(argv[3]));
+	} else if (argc == 3 && strcmp(argv[1], "repeat") == 0) {
+		repeat(argv[2]);
 	} else if (argc == 3 && strcmp(argv[1], "quota") == 0) {
 		quota(argv[2]);
 	} else if (argc == 5 && strcmp(argv[1], "crash") == 0) {
@@ -251,8 +279,8 @@ main(int argc, char **argv)
 	} else if (argc == 6 && strcmp(argv[1], "crashname") == 0) {
 		crash_image(argv[2], argv[3], argv[4], argv[5], false);
 	} else {
-		errx(1, "usage: %s error|exhaust path errno; quota path; "
-		    "crash|crashjournal path device image; "
+		errx(1, "usage: %s error|exhaust path errno; "
+		    "quota|repeat path; crash|crashjournal path device image; "
 		    "crashfresh|crashname path device image name", argv[0]);
 	}
 	return (0);

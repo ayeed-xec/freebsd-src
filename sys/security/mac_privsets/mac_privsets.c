@@ -33,15 +33,16 @@
  * granted the privilege.  Privileges without a capability keep the uid
  * rule.
  *
- * No hook runs after setuid(2) and its relatives, so the label also holds
- * the uids from when the sets were last written, and the uid rules of
- * capabilities(7) are applied from those to the current uids each time the
- * sets are read.
+ * The label also holds the uids from when the sets were last written.  The
+ * uid rules of capabilities(7) are applied from those to the current uids
+ * when a process gets a new credential, and when the sets are read, for a
+ * credential that no process has.
  */
 
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/imgact.h>
+#include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -114,6 +115,7 @@ static const uint8_t privsets_table[_PRIV_HIGHEST] = {
 
 	[PRIV_SIGNAL_DIFFCRED] = C(CAP_KILL),
 	[PRIV_SIGNAL_SUGID] = C(CAP_KILL),
+	[PRIV_SIGNAL_DIFFJAIL] = C(CAP_KILL),
 
 	[PRIV_CRED_SETGID] = C(CAP_SETGID),
 	[PRIV_CRED_SETEGID] = C(CAP_SETGID),
@@ -129,6 +131,7 @@ static const uint8_t privsets_table[_PRIV_HIGHEST] = {
 	[PRIV_PROC_SETLOGIN] = C(CAP_SETUID),
 
 	[PRIV_VFS_SYSFLAGS] = C(CAP_LINUX_IMMUTABLE),
+	[PRIV_VFS_CHFLAGS_DEV] = C(CAP_LINUX_IMMUTABLE),
 
 	[PRIV_NETINET_RESERVEDPORT] = C(CAP_NET_BIND_SERVICE),
 
@@ -167,6 +170,7 @@ static const uint8_t privsets_table[_PRIV_HIGHEST] = {
 	[PRIV_NET80211_VAP_MANAGE] = C(CAP_NET_ADMIN),
 	[PRIV_NET80211_VAP_SETMAC] = C(CAP_NET_ADMIN),
 	[PRIV_NET80211_CREATE_VAP] = C(CAP_NET_ADMIN),
+	[PRIV_NETGRAPH_CONTROL] = C(CAP_NET_ADMIN),
 	[PRIV_NETINET_IPFW] = C(CAP_NET_ADMIN),
 	[PRIV_NETINET_DIVERT] = C(CAP_NET_ADMIN),
 	[PRIV_NETINET_PF] = C(CAP_NET_ADMIN),
@@ -204,6 +208,9 @@ static const uint8_t privsets_table[_PRIV_HIGHEST] = {
 	[PRIV_IO] = C(CAP_SYS_RAWIO),
 	[PRIV_KMEM_WRITE] = C(CAP_SYS_RAWIO),
 	[PRIV_DRIVER] = C(CAP_SYS_RAWIO),
+	[PRIV_CPUCTL_WRMSR] = C(CAP_SYS_RAWIO),
+	[PRIV_CPUCTL_UPDATE] = C(CAP_SYS_RAWIO),
+	[PRIV_VMM_PPTDEV] = C(CAP_SYS_RAWIO),
 
 	[PRIV_VFS_CHROOT] = C(CAP_SYS_CHROOT),
 	[PRIV_VFS_FCHROOT] = C(CAP_SYS_CHROOT),
@@ -254,6 +261,12 @@ static const uint8_t privsets_table[_PRIV_HIGHEST] = {
 	[PRIV_VM_MADV_PROTECT] = C(CAP_SYS_ADMIN),
 	[PRIV_MQ_ADMIN] = C(CAP_SYS_ADMIN),
 	[PRIV_SEM_WRITE] = C(CAP_SYS_ADMIN),
+	[PRIV_PROC_SETLOGINCLASS] = C(CAP_SYS_ADMIN),
+	[PRIV_RCTL_ADD_RULE] = C(CAP_SYS_ADMIN),
+	[PRIV_RCTL_REMOVE_RULE] = C(CAP_SYS_ADMIN),
+	[PRIV_KDB_SET_BACKEND] = C(CAP_SYS_ADMIN),
+	[PRIV_NFS_DAEMON] = C(CAP_SYS_ADMIN),
+	[PRIV_ZFS_POOL_CONFIG] = C(CAP_SYS_ADMIN),
 
 	[PRIV_REBOOT] = C(CAP_SYS_BOOT),
 
@@ -304,6 +317,7 @@ static const uint8_t privsets_table[_PRIV_HIGHEST] = {
 
 	[PRIV_MAC_PARTITION] = C(CAP_MAC_ADMIN),
 	[PRIV_MAC_PRIVS] = C(CAP_MAC_ADMIN),
+	[PRIV_MAC_SEBSD] = C(CAP_MAC_ADMIN),
 
 	[PRIV_MSGBUF] = C(CAP_SYSLOG),
 
@@ -357,7 +371,7 @@ privsets_has_root(uid_t ruid, uid_t euid, uid_t suid)
  * uids of the label to the uids of the credential.
  */
 static void
-privsets_current(struct ucred *cred, struct privsets *ps)
+privsets_current(const struct ucred *cred, struct privsets *ps)
 {
 	const struct privsets_label *pl;
 
@@ -420,6 +434,33 @@ privsets_cred_copy_label(struct label *src, struct label *dest)
 	*SLOT(dest) = *SLOT(src);
 }
 
+static void
+privsets_cred_set(struct ucred *cred)
+{
+	struct privsets ps;
+
+	privsets_current(cred, &ps);
+	privsets_store(cred, &ps);
+}
+
+/*
+ * CAP_SETUID gives PRIV_CRED_SETCRED, but a change of the groups also needs
+ * CAP_SETGID.
+ */
+static int
+privsets_cred_check_setcred(u_int flags, const struct ucred *old,
+    struct ucred *new)
+{
+	struct privsets ps;
+
+	if ((flags & (SETCREDF_GID | SETCREDF_RGID | SETCREDF_SVGID |
+	    SETCREDF_SUPP_GROUPS)) == 0 || !prison_allow(new, PR_ALLOW_SUSER))
+		return (0);
+	privsets_current(old, &ps);
+	return ((ps.ps_effective & CAPBIT(CAP_SETUID)) != 0 &&
+	    (ps.ps_effective & CAPBIT(CAP_SETGID)) == 0 ? EPERM : 0);
+}
+
 static int
 privsets_priv_check(struct ucred *cred, int priv)
 {
@@ -438,7 +479,9 @@ privsets_priv_grant(struct ucred *cred, int priv)
 	struct privsets ps;
 	uint64_t caps;
 
-	if (cred->cr_uid == 0 || (caps = privsets_priv_caps(priv)) == 0)
+	/* Without the superuser policy, uid 0 and the sets give nothing. */
+	if (cred->cr_uid == 0 || (caps = privsets_priv_caps(priv)) == 0 ||
+	    !prison_allow(cred, PR_ALLOW_SUSER))
 		return (EPERM);
 	privsets_current(cred, &ps);
 	return ((ps.ps_effective & caps) != 0 ? 0 : EPERM);
@@ -683,9 +726,11 @@ privsets_syscall(struct thread *td, int call, void *arg)
 }
 
 static struct mac_policy_ops privsets_ops = {
+	.mpo_cred_check_setcred = privsets_cred_check_setcred,
 	.mpo_cred_copy_label = privsets_cred_copy_label,
 	.mpo_cred_destroy_label = privsets_cred_destroy_label,
 	.mpo_cred_init_label = privsets_cred_init_label,
+	.mpo_cred_set = privsets_cred_set,
 	.mpo_priv_check = privsets_priv_check,
 	.mpo_priv_grant = privsets_priv_grant,
 	.mpo_proc_check_debug = privsets_proc_check_debug,

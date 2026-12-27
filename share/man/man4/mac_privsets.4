@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 3, 2026
+.Dd December 27, 2026
 .Dt MAC_PRIVSETS 4
 .Os
 .Sh NAME
@@ -58,6 +58,9 @@ in its effective set.
 A process with another user id gets a mapped privilege if the capability is
 in its effective set.
 A privilege that the policy does not map keeps the rule of the user id.
+Without the superuser policy of the jail
+.Pq Va security.bsd.suser_enabled
+the sets give no privilege.
 The
 .Xr jail 8
 rules apply first, so a jailed process never gets a privilege that its jail
@@ -68,7 +71,7 @@ sets, so a system that does not change the sets keeps the privileges of
 today.
 .Pp
 When a process changes its user ids, the policy applies the user id rules of
-Linux the next time it reads the sets: a move of all ids from 0 clears the
+Linux: a move of all ids from 0 clears the
 permitted set (unless the keep-capabilities bit is set), the effective set and
 the ambient set; a move of the effective id from 0 clears the effective set;
 a move of the effective id to 0 sets the effective set to the permitted set.
@@ -146,8 +149,15 @@ The
 policy first appeared in the freebsd-android-native fork of
 .Fx 15.1 .
 .Sh BUGS
-The user id rules use the user ids of the last write of the sets, not each
-change of the ids between two writes.
+A process with
+.Dv CAP_SETUID
+and without
+.Dv CAP_SETGID
+cannot change its groups with
+.Xr setcred 2 ,
+also if another policy such as
+.Xr mac_do 4
+permits the change.
 .Pp
 Some
 .Xr priv 9

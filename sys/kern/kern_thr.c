@@ -270,6 +270,10 @@ thread_create(struct thread *td, struct rtprio *rtp,
 	newtd->td_ioprio = td->td_ioprio;
 	bcopy(p->p_comm, newtd->td_name, sizeof(newtd->td_name));
 	thread_lock(td);
+	newtd->td_pri_class = td->td_pri_class;
+	newtd->td_base_pri = td->td_base_pri;
+	newtd->td_user_pri = td->td_user_pri;
+	newtd->td_base_user_pri = td->td_base_user_pri;
 	/* let the scheduler know about these things. */
 	sched_fork_thread(td, newtd);
 	thread_unlock(td);

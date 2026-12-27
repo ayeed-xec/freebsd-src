@@ -200,15 +200,26 @@ kern_syncfs(struct thread *td, int fd)
 	vrele(lvp);
 	if (mp == NULL)
 		return (EBADF);
+restart:
 	error = vfs_busy(mp, 0);
-	vfs_rel(mp);
-	if (error != 0)
+	if (error != 0) {
+		vfs_rel(mp);
 		return (error);
+	}
 	if ((mp->mnt_flag & MNT_RDONLY) == 0) {
-		/* vn_start_write() clears the mount pointer on an error. */
+		/*
+		 * An unmount waits for the busy reference, and a suspension
+		 * can wait for the unmount.  So do not hold the reference
+		 * during the wait for the end of a suspension.
+		 */
 		wmp = mp;
-		error = vn_start_write(NULL, &wmp, V_WAIT | V_PCATCH);
-		if (error == 0) {
+		if (vn_start_write(NULL, &wmp, V_NOWAIT) != 0) {
+			vfs_unbusy(mp);
+			error = vn_start_write(NULL, &wmp,
+			    V_XSLEEP | V_PCATCH);
+			if (error == 0)
+				goto restart;
+		} else {
 			save = curthread_pflags_set(TDP_SYNCIO);
 			vfs_periodic(mp, MNT_WAIT);
 			error = VFS_SYNC(mp, MNT_WAIT);
@@ -222,9 +233,12 @@ kern_syncfs(struct thread *td, int fd)
 				error = 0;
 			curthread_pflags_restore(save);
 			vn_finished_write(mp);
+			vfs_unbusy(mp);
 		}
+	} else {
+		vfs_unbusy(mp);
 	}
-	vfs_unbusy(mp);
+	vfs_rel(mp);
 	return (error);
 }
 
@@ -438,13 +452,21 @@ kern_fstatfs(struct thread *td, int fd, struct statfs *buf)
 	error = fget_unlocked_flags(td, fd, &cap_fstatfs_rights, NULL, &fp);
 	if (error != 0)
 		return (error);
+	/*
+	 * finit() stores f_ops last, so the other fields are valid after this
+	 * check.
+	 */
+	if (__predict_false(atomic_load_acq_ptr(
+	    (const uintptr_t *)&fp->f_ops) == (uintptr_t)&badfileops)) {
+		fdrop(fp, td);
+		return (EINVAL);
+	}
 	if (fp->f_type == DTYPE_SHM) {
 		error = shm_statfs(fp, buf, td->td_ucred);
 		fdrop(fp, td);
 		return (error);
 	}
-	/* The checks of getvnode_path(). */
-	if (__predict_false(fp->f_vnode == NULL || fp->f_ops == &badfileops)) {
+	if (__predict_false(fp->f_vnode == NULL)) {
 		fdrop(fp, td);
 		return (EINVAL);
 	}
