@@ -896,6 +896,8 @@
             ..
             portacl
             ..
+            privsets
+            ..
             sebsd
             ..
         ..
@@ -912,6 +914,8 @@
             ..
             wg
             ..
+        ..
+        net80211
         ..
         netgraph
         ..

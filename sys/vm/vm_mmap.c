@@ -207,6 +207,10 @@ vm_mmap_md_prot(vm_map_t map __unused, vm_offset_t start __unused,
 		return (0);
 	error = 0;
 	vm_map_lock_read(map);
+	if (!vm_map_check_boundary(map, start, end)) {
+		vm_map_unlock_read(map);
+		return (EINVAL);
+	}
 	if (!vm_map_lookup_entry(map, start, &entry))
 		entry = vm_map_entry_succ(entry);
 	for (; entry->start < end; entry = vm_map_entry_succ(entry)) {
@@ -949,6 +953,67 @@ kern_madvise(struct thread *td, uintptr_t addr0, size_t len, int behav)
 	 * vm_map_madvise() checks for illegal values of behav.
 	 */
 	return (vm_map_madvise(map, start, end, behav));
+}
+
+#ifndef _SYS_SYSPROTO_H_
+struct mname_args {
+	void *addr;
+	size_t len;
+	const char *name;
+};
+#endif
+
+int
+sys_mname(struct thread *td, struct mname_args *uap)
+{
+
+	return (kern_mname(td, (uintptr_t)uap->addr, uap->len, uap->name));
+}
+
+/* The longest name of anonymous memory with its NUL, as on Linux. */
+#define	MNAME_MAX	80
+
+/*
+ * Name the anonymous memory of a range, or remove its name.  A name is
+ * printable ASCII without '[', ']', '\', '$' and '`', so that it can
+ * show as "[anon:<name>]" in a Linux-format maps file.
+ */
+int
+kern_mname(struct thread *td, uintptr_t addr0, size_t len, const char *uname)
+{
+	char name[MNAME_MAX];
+	struct vm_map_name *vmn;
+	vm_map_t map;
+	vm_offset_t addr, end;
+	size_t i;
+	int error, rv;
+
+	map = &td->td_proc->p_vmspace->vm_map;
+	addr = addr0;
+	if ((addr & PAGE_MASK) != 0 ||
+	    !vm_map_range_valid(map, addr, addr + len))
+		return (EINVAL);
+	end = round_page(addr + len);
+	if (end < addr)
+		return (EINVAL);
+	vmn = NULL;
+	if (uname != NULL) {
+		error = copyinstr(uname, name, sizeof(name), NULL);
+		if (error == ENAMETOOLONG)
+			return (EINVAL);
+		if (error != 0)
+			return (error);
+		for (i = 0; name[i] != '\0'; i++) {
+			if (name[i] < ' ' || name[i] > '~' ||
+			    strchr("[]\\$`", name[i]) != NULL)
+				return (EINVAL);
+		}
+		if (name[0] != '\0')
+			vmn = vm_map_name_alloc(name);
+	}
+	rv = vm_map_set_name(map, addr, end, vmn);
+	vm_map_name_release(vmn);
+	return (vm_mmap_to_errno(rv));
 }
 
 #ifndef _SYS_SYSPROTO_H_

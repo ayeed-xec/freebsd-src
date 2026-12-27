@@ -26,6 +26,7 @@
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
+#include <sys/sched.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
@@ -40,6 +41,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1613,6 +1615,35 @@ ATF_TC_CLEANUP(swapoff_failure, tc)
 }
 
 
+ATF_TC_WITH_CLEANUP(sched_setattr_success);
+ATF_TC_HEAD(sched_setattr_success, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "sched_setattr(2) is audited as sched_setscheduler(2)");
+}
+
+ATF_TC_BODY(sched_setattr_success, tc)
+{
+	struct sched_attr attr;
+	FILE *pipefd;
+
+	pid = getpid();
+	memset(&attr, 0, sizeof(attr));
+	attr.size = sizeof(attr);
+	attr.sched_policy = SCHED_OTHER;
+	snprintf(adregex, sizeof(adregex), "setscheduler.*%d.*return,success",
+	    pid);
+	pipefd = setup(fds, auclass);
+	ATF_REQUIRE_EQ(0, sched_setattr(0, &attr, 0));
+	check_audit(fds, adregex, pipefd);
+}
+
+ATF_TC_CLEANUP(sched_setattr_success, tc)
+{
+	cleanup();
+}
+
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, settimeofday_success);
@@ -1687,6 +1718,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, nmount_failure);
 	ATF_TP_ADD_TC(tp, swapon_failure);
 	ATF_TP_ADD_TC(tp, swapoff_failure);
+	ATF_TP_ADD_TC(tp, sched_setattr_success);
 
 	return (atf_no_error());
 }

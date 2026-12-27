@@ -328,6 +328,7 @@ MAN=	aac.4 \
 	mac_partition.4 \
 	mac_portacl.4 \
 	mac_priority.4 \
+	mac_privsets.4 \
 	mac_sebsd.4 \
 	mac_seeotheruids.4 \
 	mac_stub.4 \
@@ -506,6 +507,7 @@ MAN=	aac.4 \
 	random.4 \
 	rctl.4 \
 	re.4 \
+	rfkill.4 \
 	rgephy.4 \
 	rights.4 \
 	rl.4 \

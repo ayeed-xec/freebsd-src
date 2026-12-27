@@ -1,0 +1,155 @@
+.\"
+.\" Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd November 3, 2026
+.Dt MAC_PRIVSETS 4
+.Os
+.Sh NAME
+.Nm mac_privsets
+.Nd "capability sets on the privileges of the kernel"
+.Sh SYNOPSIS
+To load the policy at boot, add this line to
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+mac_privsets_load="YES"
+.Ed
+.Pp
+To compile the policy into the kernel, add these lines to the kernel
+configuration file:
+.Bd -ragged -offset indent
+.Cd "options MAC"
+.Cd "options MAC_PRIVSETS"
+.Ed
+.Sh DESCRIPTION
+The
+.Nm
+policy gives each credential the five capability sets of Linux:
+effective, permitted, inheritable, bounding and ambient, with one bit for
+each Linux capability number, and the securebits word.
+The policy maps most
+.Xr priv 9
+privileges to one capability.
+.Pp
+A process with user id 0 gets a mapped privilege only if the capability is
+in its effective set.
+A process with another user id gets a mapped privilege if the capability is
+in its effective set.
+A privilege that the policy does not map keeps the rule of the user id.
+The
+.Xr jail 8
+rules apply first, so a jailed process never gets a privilege that its jail
+does not allow.
+.Pp
+A credential of user id 0 starts with full effective, permitted and bounding
+sets, so a system that does not change the sets keeps the privileges of
+today.
+.Pp
+When a process changes its user ids, the policy applies the user id rules of
+Linux the next time it reads the sets: a move of all ids from 0 clears the
+permitted set (unless the keep-capabilities bit is set), the effective set and
+the ambient set; a move of the effective id from 0 clears the effective set;
+a move of the effective id to 0 sets the effective set to the permitted set.
+.Pp
+At
+.Xr execve 2
+the policy computes the new sets with the Linux rules, with no file
+capabilities: a program that runs with user id 0 has full file sets.
+An exec that changes the sets is a credential change, so the new image is
+marked set-id, as for a set-user-ID program.
+The sets also change when the kernel ignores the set-id bits of the program:
+on a file system that is mounted
+.Cm nosuid ,
+for a traced process, in capability mode, and after
+.Dv PROC_NO_NEW_PRIVS_CTL .
+Except on a
+.Cm nosuid
+file system, such an exec never adds a capability to the permitted set.
+.Pp
+A process can debug another process only if its permitted set contains the
+permitted set of that process, or if it has
+.Dv CAP_SYS_PTRACE
+in its effective set.
+The other rules of
+.Xr ptrace 2
+stay.
+.Ss Interface
+The sets are read and written with
+.Xr mac_syscall 2
+and the policy name
+.Dq mac_privsets ,
+with a
+.Vt "struct privsets_args"
+of
+.In security/mac_privsets/mac_privsets.h .
+The calls are
+.Dv PRIVSETS_GET ,
+.Dv PRIVSETS_SET ,
+.Dv PRIVSETS_BOUND_DROP ,
+.Dv PRIVSETS_AMBIENT
+and
+.Dv PRIVSETS_SECUREBITS ,
+with the rules of the Linux
+.Fn capget ,
+.Fn capset
+and
+.Fn prctl
+calls.
+The sets belong to the process, not to each thread.
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+An unknown call, a capability above
+.Dv PRIVSETS_CAP_LAST ,
+an unknown securebits bit, or a spare field that is not 0.
+.It Bq Er EPERM
+The change is not allowed: a new bit in the permitted set, an effective bit
+that is not permitted, an inheritable or ambient bit that the rules do not
+allow, a locked securebits bit, or a change that needs
+.Dv CAP_SETPCAP .
+.It Bq Er ESRCH
+.Dv PRIVSETS_GET
+of a process that does not exist.
+.El
+.Sh SEE ALSO
+.Xr mac 3 ,
+.Xr mac 4 ,
+.Xr mac_ntpd 4 ,
+.Xr jail 8 ,
+.Xr mac 9 ,
+.Xr priv 9
+.Sh HISTORY
+The
+.Nm
+policy first appeared in the freebsd-android-native fork of
+.Fx 15.1 .
+.Sh BUGS
+The user id rules use the user ids of the last write of the sets, not each
+change of the ids between two writes.
+.Pp
+Some
+.Xr priv 9
+privileges are wider or narrower than the Linux capability that they map
+to.

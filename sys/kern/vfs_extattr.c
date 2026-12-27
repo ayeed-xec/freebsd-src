@@ -942,7 +942,6 @@ sys_extattr_get_at(struct thread *td, struct extattr_get_at_args *uap)
 	error = copyinstr(uap->attrname, attrname, sizeof(attrname), NULL);
 	if (error != 0)
 		return (error);
-	AUDIT_ARG_FD(uap->fd);
 	AUDIT_ARG_VALUE(uap->attrnamespace);
 	AUDIT_ARG_TEXT(attrname);
 	if (uap->nbytes != 0 && uap->data == NULL)
@@ -984,7 +983,6 @@ sys_extattr_set_at(struct thread *td, struct extattr_set_at_args *uap)
 	error = copyinstr(uap->attrname, attrname, sizeof(attrname), NULL);
 	if (error != 0)
 		return (error);
-	AUDIT_ARG_FD(uap->fd);
 	AUDIT_ARG_VALUE(uap->attrnamespace);
 	AUDIT_ARG_TEXT(attrname);
 
@@ -1127,7 +1125,6 @@ sys_extattr_list_at(struct thread *td, struct extattr_list_at_args *uap)
 	cap_rights_t rights;
 	int error;
 
-	AUDIT_ARG_FD(uap->fd);
 	error = extattr_at_lookup(td, uap->fd, uap->path, uap->flag,
 	    cap_rights_init_one(&rights, CAP_EXTATTR_LIST), &vp);
 	if (error != 0)

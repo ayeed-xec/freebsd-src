@@ -69,7 +69,6 @@
 #include <sys/rwlock.h>
 #include <sys/sleepqueue.h>
 #include <sys/stat.h>
-#include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/unistd.h>
 #include <sys/user.h>
@@ -497,6 +496,7 @@ restart:
 			fmode &= ~O_CREAT;
 		}
 	} else {
+		fmode &= ~O_CREAT;
 		ndp->ni_cnd.cn_nameiop = LOOKUP;
 		ndp->ni_cnd.cn_flags = open2nameif(fmode, vn_open_flags,
 		    ndp->ni_cnd.cn_flags);
@@ -1632,7 +1632,7 @@ vn_io_fault1(struct vnode *vp, struct uio *uio, struct vn_io_fault_args *args,
 	vm_page_t *prev_td_ma;
 	vm_prot_t prot;
 	vm_offset_t addr, end;
-	size_t len, resid;
+	size_t len;
 	ssize_t adv;
 	int error, cnt, saveheld, prev_td_ma_cnt;
 
@@ -1654,7 +1654,6 @@ vn_io_fault1(struct vnode *vp, struct uio *uio, struct vn_io_fault_args *args,
 	 * point using UIO_NOCOPY below.
 	 */
 	uio_clone = cloneuio(uio);
-	resid = uio->uio_resid;
 
 	short_uio.uio_segflg = UIO_USERSPACE;
 	short_uio.uio_rw = uio->uio_rw;
@@ -1664,9 +1663,15 @@ vn_io_fault1(struct vnode *vp, struct uio *uio, struct vn_io_fault_args *args,
 	if (error != EFAULT)
 		goto out;
 
+	/*
+	 * Advance clone to the redo point.
+	 */
 	atomic_add_long(&vn_io_faults_cnt, 1);
 	uio_clone->uio_segflg = UIO_NOCOPY;
-	uiomove(NULL, resid - uio->uio_resid, uio_clone);
+	while (uio_clone->uio_resid > uio->uio_resid) {
+		len = MIN(uio_clone->uio_resid - uio->uio_resid, INT_MAX);
+		uiomove(NULL, len, uio_clone);
+	}
 	uio_clone->uio_segflg = uio->uio_segflg;
 
 	saveheld = curthread_pflags_set(TDP_UIOHELD);
@@ -1730,6 +1735,7 @@ vn_io_fault1(struct vnode *vp, struct uio *uio, struct vn_io_fault_args *args,
 	curthread_pflags_restore(saveheld);
 out:
 	freeuio(uio_clone);
+	MPASS(uio->uio_resid >= 0);
 	return (error);
 }
 
@@ -2464,6 +2470,12 @@ vfs_write_suspend(struct mount *mp, int flags)
 		MNT_IUNLOCK(mp);
 		return (EALREADY);
 	}
+	if ((flags & VS_NOWAIT) != 0 &&
+	    (mp->mnt_kern_flag & MNTK_SUSPEND) != 0) {
+		vfs_op_exit_locked(mp);
+		MNT_IUNLOCK(mp);
+		return (EBUSY);
+	}
 	while (mp->mnt_kern_flag & MNTK_SUSPEND)
 		msleep(&mp->mnt_flag, MNT_MTX(mp), PRI_MAX_KERN, "wsuspfs", 0);
 
@@ -2507,7 +2519,7 @@ vfs_write_resume(struct mount *mp, int flags)
 	if ((mp->mnt_kern_flag & MNTK_SUSPEND) != 0) {
 		KASSERT(mp->mnt_susp_owner == curthread, ("mnt_susp_owner"));
 		mp->mnt_kern_flag &= ~(MNTK_SUSPEND | MNTK_SUSPEND2 |
-				       MNTK_SUSPENDED);
+				       MNTK_SUSPENDED | MNTK_FROZEN);
 		mp->mnt_susp_owner = NULL;
 		wakeup(&mp->mnt_writeopcount);
 		wakeup(&mp->mnt_flag);
@@ -2564,37 +2576,39 @@ vfs_write_suspend_umnt(struct mount *mp)
 }
 
 /*
- * Serializes FIOFREEZE and FIOTHAW.  A frozen mount stays suspended
- * until it is thawed or forcibly unmounted; the suspension is not tied
- * to the thread, the file or the process that asked for it.
+ * A frozen mount stays suspended until it is thawed or forcibly
+ * unmounted; the suspension is not tied to the thread, the file or the
+ * process that asked for it.
+ *
+ * Hold no lock over the I/O here and in vfs_thaw().  The device of the
+ * file system can be a file on another frozen one, and then the I/O waits
+ * for the thaw of that one.
  */
-static struct sx vfs_freeze_lock;
-SX_SYSINIT(vfs_freeze, &vfs_freeze_lock, "vfsfrz");
-
 static int
 vfs_freeze(struct mount *mp)
 {
+	struct mount *wmp;
 	int error;
 
-	sx_xlock(&vfs_freeze_lock);
-	MNT_ILOCK(mp);
-	if ((mp->mnt_kern_flag & (MNTK_FROZEN | MNTK_SUSPEND)) != 0)
-		error = EBUSY;
-	else if ((mp->mnt_flag & MNT_LOCAL) == 0)
-		error = EOPNOTSUPP;
-	else
-		error = 0;
-	MNT_IUNLOCK(mp);
-	if (error != 0)
-		goto out;
-	if (vfs_busy(mp, MBF_NOWAIT) != 0) {
-		error = EBUSY;
-		goto out;
+	if ((mp->mnt_flag & MNT_LOCAL) == 0)
+		return (EOPNOTSUPP);
+	if (vfs_busy(mp, MBF_NOWAIT) != 0)
+		return (EBUSY);
+
+	/* VFS_SYNC(9) does not write the dirty pages of mapped files. */
+	wmp = mp;
+	if (vn_start_write(NULL, &wmp, V_NOWAIT) != 0) {
+		vfs_unbusy(mp);
+		return (EBUSY);
 	}
-	error = vfs_write_suspend(mp, VS_SKIP_UNMOUNT);
+	if ((mp->mnt_flag & MNT_RDONLY) == 0)
+		vfs_periodic(mp, MNT_WAIT);
+	vn_finished_write(mp);
+
+	error = vfs_write_suspend(mp, VS_SKIP_UNMOUNT | VS_NOWAIT);
 	if (error != 0) {
 		vfs_unbusy(mp);
-		goto out;
+		return (error);
 	}
 
 	/*
@@ -2607,8 +2621,7 @@ vfs_freeze(struct mount *mp)
 		MNT_IUNLOCK(mp);
 		vfs_write_resume(mp, 0);
 		vfs_unbusy(mp);
-		error = EOPNOTSUPP;
-		goto out;
+		return (EOPNOTSUPP);
 	}
 	mp->mnt_kern_flag |= MNTK_FROZEN;
 	/* The suspending thread may exit before the thaw. */
@@ -2616,28 +2629,24 @@ vfs_freeze(struct mount *mp)
 	/* Let the V_NOWAITFROZEN sleepers in vn_start_write() return. */
 	wakeup(&mp->mnt_flag);
 	MNT_IUNLOCK(mp);
-out:
-	sx_xunlock(&vfs_freeze_lock);
-	return (error);
+	return (0);
 }
 
 int
 vfs_thaw(struct mount *mp)
 {
 
-	sx_xlock(&vfs_freeze_lock);
 	MNT_ILOCK(mp);
 	if ((mp->mnt_kern_flag & MNTK_FROZEN) == 0) {
 		MNT_IUNLOCK(mp);
-		sx_xunlock(&vfs_freeze_lock);
 		return (EINVAL);
 	}
+	/* Only one thread thaws.  The others can wait for the resume. */
 	mp->mnt_kern_flag &= ~MNTK_FROZEN;
 	mp->mnt_susp_owner = curthread;
 	MNT_IUNLOCK(mp);
 	vfs_write_resume(mp, 0);
 	vfs_unbusy(mp);
-	sx_xunlock(&vfs_freeze_lock);
 	return (0);
 }
 

@@ -114,6 +114,33 @@ ufs_gjournal_orphan(struct vnode *vp)
 	ufs_gjournal_modref(vp, 1);
 }
 
+/*
+ * An O_TMPFILE inode has no name from its start.  Count it as unreferenced
+ * at once, as ufs_gjournal_orphan() counts a file that loses its last name
+ * while it is open; ufs_gjournal_close() drops the count when it goes.
+ */
+void
+ufs_gjournal_tmpfile(struct vnode *vp)
+{
+
+	if (vp->v_mount->mnt_gjprovider == NULL)
+		return;
+	vp->v_vflag |= VV_DELETED;
+	ufs_gjournal_modref(vp, 1);
+}
+
+/* linkat(2) gave an O_TMPFILE inode a name. */
+void
+ufs_gjournal_named(struct vnode *vp)
+{
+
+	if (vp->v_mount->mnt_gjprovider == NULL ||
+	    (vp->v_vflag & VV_DELETED) == 0)
+		return;
+	vp->v_vflag &= ~VV_DELETED;
+	ufs_gjournal_modref(vp, -1);
+}
+
 void
 ufs_gjournal_close(struct vnode *vp)
 {

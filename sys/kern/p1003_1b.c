@@ -55,6 +55,8 @@
 #include <sys/syslog.h>
 #include <sys/sysproto.h>
 
+#include <security/audit/audit.h>
+
 MALLOC_DEFINE(M_P31B, "p1003.1b", "Posix 1003.1B");
 
 /* The system calls return ENOSYS if an entry is called that is not run-time
@@ -539,6 +541,7 @@ sys_sched_setattr(struct thread *td, struct sched_setattr_args *uap)
 	targettd = tdfind_tidpid(uap->pid);
 	if (targettd == NULL)
 		return (ESRCH);
+	AUDIT_ARG_PROCESS(targettd->td_proc);
 	error = sched_setattr_td(td, targettd, &attr);
 	PROC_UNLOCK(targettd->td_proc);
 	return (error);

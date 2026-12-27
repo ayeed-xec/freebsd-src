@@ -24,6 +24,8 @@ LIBADD.epoll_test+=	pthread
 ATF_TESTS_C+=	extattr_at_test
 ATF_TESTS_C+=	exterr_test
 ATF_TESTS_C+=	fdgrowtable_test
+ATF_TESTS_C+=	fork_calls_test
+LIBADD.fork_calls_test+=	pthread
 ATF_TESTS_C+=	fsfreeze_test
 ATF_TESTS_C+=	getdirentries_test
 ATF_TESTS_C+=	jail_lookup_root
@@ -46,6 +48,7 @@ ATF_TESTS_C+=	pivot_root_test
 LIBADD.pivot_root_test+=	jail
 ATF_TESTS_C+=	prace
 ATF_TESTS_C+=	prio_thread_test
+ATF_TESTS_C+=	proc_dumpable_test
 ATF_TESTS_C+=	procdesc
 ATF_TESTS_C+=	ptrace_test
 TEST_METADATA.ptrace_test+=		timeout="15"
@@ -81,6 +84,7 @@ LIBADD.thr_sigqueueinfo_test+=	pthread
 ATF_TESTS_C+=	timerfd
 LIBADD.timerfd+=	pthread
 ATF_TESTS_C+=	tty_pts
+ATF_TESTS_C+=	umtx_ro_wait_test
 ATF_TESTS_C+=	unix_dgram
 ATF_TESTS_C+=	unix_passfd_dgram
 TEST_METADATA.unix_passfd_dgram+=	is_exclusive="true"
@@ -89,7 +93,8 @@ TEST_METADATA.unix_passfd_stream+=	is_exclusive="true"
 ATF_TESTS_C+=	unix_seqpacket_test
 TEST_METADATA.unix_seqpacket_test+=	timeout="15"
 ATF_TESTS_C+=	unix_seqpacket_atomic_test
-LIBADD.unix_seqpacket_atomic_test+=	pthread
+TEST_METADATA.unix_seqpacket_atomic_test+=	is_exclusive="true"
+LIBADD.unix_seqpacket_atomic_test+=	memstat pthread
 ATF_TESTS_C+=	unix_stream
 ATF_TESTS_C+=	waitpid_nohang
 ATF_TESTS_C+=	pdeathsig
