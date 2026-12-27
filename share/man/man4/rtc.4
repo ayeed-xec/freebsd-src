@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 31, 2026
+.Dd December 26, 2026
 .Dt RTC 4
 .Os
 .Sh NAME
@@ -163,6 +163,11 @@ A process in a jail has this privilege only when the jail has
 was called when
 .Va machdep.disable_rtc_set
 is set.
+.It Bq Er EPERM
+.Dv RTCIOCSETTIME
+was called when the
+.Xr securelevel 7
+is greater than 1.
 .It Bq Er EINVAL
 The time given to
 .Dv RTCIOCSETTIME ,
