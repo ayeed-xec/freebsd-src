@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 31, 2026
+.Dd December 26, 2026
 .Dt IOPRIO_GET 2
 .Os
 .Sh NAME
@@ -70,6 +70,7 @@ The scheduler sends these requests in its usual order.
 Idle.
 The scheduler sends these requests only when no other read or write
 is queued or in flight.
+A request that waited for more than 5 seconds is handled as best effort.
 .It Dv IOPRIO_CLASS_NONE
 No class.
 The thread is best effort, at the level
