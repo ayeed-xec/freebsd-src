@@ -71,6 +71,8 @@ static struct ControlFeatures featurelist[] = {
 	    "amd64: Limit user virtual addresses to 48 bits" },
 	{ "la57",	NT_FREEBSD_FCTL_LA57,
 	    "amd64: Allow the use of 57-bit virtual addresses when available" },
+	{ "androidsvc",	NT_FREEBSD_FCTL_ANDROID_SVC,
+	    "arm64: Use the Android convention for svc #0" },
 };
 
 static struct option long_opts[] = {
