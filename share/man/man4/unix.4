@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 24, 2026
+.Dd December 26, 2026
 .Dt UNIX 4
 .Os
 .Sh NAME
@@ -415,6 +415,11 @@ gives
 If the receive buffer has no room for the record, a blocking send waits and
 a non-blocking send gives
 .Er EAGAIN .
+After that,
+.Xr poll 2
+and
+.Xr kevent 2
+report the socket as writable only when a record of the same size fits.
 An output operation with no data and no control messages sends nothing.
 .It
 An input operation returns data of one record only and sets
