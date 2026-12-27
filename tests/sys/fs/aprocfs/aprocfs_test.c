@@ -967,6 +967,77 @@ ATF_TC_BODY(maps_large, tc)
 	close(fd);
 }
 
+/* Make 8 map entries below the address end; return the lowest address. */
+static char *
+map_below(char *end)
+{
+	char *base;
+	size_t pgsz;
+	int i;
+
+	pgsz = getpagesize();
+	ATF_REQUIRE((uintptr_t)end > 16 * pgsz);
+	base = end - 16 * pgsz;
+	for (i = 0; i < 16; i += 2)
+		ATF_REQUIRE(mmap(base + i * pgsz, pgsz, PROT_READ, MAP_ANON |
+		    MAP_PRIVATE | MAP_FIXED | MAP_EXCL, -1, 0) != MAP_FAILED);
+	return (base);
+}
+
+APROCFS_TC(maps_parts, "a map change between two reads gives no line again");
+ATF_TC_BODY(maps_parts, tc)
+{
+	static char buf[1024 * 1024];
+	struct iovec iov[2];
+	struct mapline ml;
+	unsigned long last;
+	char *line, *low, *next;
+	size_t len;
+	ssize_t n;
+	int fd;
+
+	mount_aprocfs();
+	read_node(MNT "/self/maps", buf, sizeof(buf));
+	low = (char *)strtoul(buf, NULL, 16);
+	fd = open(MNT "/self/maps", O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	/* Stop in a line, also with an error, then put new lines before it. */
+	ATF_REQUIRE_EQ(100, read(fd, buf, 100));
+	iov[0].iov_base = buf + 100;
+	iov[0].iov_len = 100;
+	iov[1].iov_base = NULL;
+	iov[1].iov_len = 100;
+	ATF_REQUIRE_ERRNO(EFAULT, readv(fd, iov, 2) == -1);
+	len = lseek(fd, 0, SEEK_CUR);
+	ATF_REQUIRE_EQ(200, len);
+	low = map_below(low);
+	for (; (n = read(fd, buf + len, 100)) > 0; len += n)
+		ATF_REQUIRE(len + 200 < sizeof(buf));
+	ATF_REQUIRE_EQ(0, n);
+	buf[len] = '\0';
+	last = 0;
+	for (line = buf; *line != '\0'; line = next) {
+		next = strchr(line, '\n');
+		ATF_REQUIRE(next != NULL);
+		*next++ = '\0';
+		parse_mapline(line, &ml);
+		ATF_CHECK_MSG(ml.start >= last, "%s starts below %lx", line,
+		    last);
+		last = ml.end;
+	}
+	/* The stack and the shared page are at the end. */
+	ATF_CHECK_MSG(last > (unsigned long)&ml, "the last end is %lx", last);
+
+	/* New lines before the end of the file are not after it. */
+	low = map_below(low);
+	ATF_CHECK_EQ(0, read(fd, buf, sizeof(buf)));
+	/* A read from the start gives them. */
+	ATF_REQUIRE_EQ(0, lseek(fd, 0, SEEK_SET));
+	ATF_REQUIRE_EQ(100, read(fd, buf, 100));
+	ATF_CHECK_EQ((unsigned long)low, strtoul(buf, NULL, 16));
+	close(fd);
+}
+
 APROCFS_TC(maps_name, "maps shows a name of mname(2) as [anon:name]");
 ATF_TC_BODY(maps_name, tc)
 {
@@ -3081,6 +3152,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, maps);
 	ATF_TP_ADD_TC(tp, maps_large);
 	ATF_TP_ADD_TC(tp, maps_name);
+	ATF_TP_ADD_TC(tp, maps_parts);
 	ATF_TP_ADD_TC(tp, cmdline);
 	ATF_TP_ADD_TC(tp, comm);
 	ATF_TP_ADD_TC(tp, exe);

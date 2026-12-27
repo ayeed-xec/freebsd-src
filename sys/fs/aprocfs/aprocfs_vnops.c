@@ -312,9 +312,12 @@ static int	aprocfs_id(const char *name, size_t len, int *idp);
 static int	aprocfs_if_cb(if_t ifp, void *arg);
 static bool	aprocfs_isbin(enum aprocfs_type type);
 static bool	aprocfs_lookup_unlocked(enum aprocfs_type type);
+static void	aprocfs_mapspos_free(struct aprocfs_mapspos *pos);
 static void	aprocfs_parent(const struct aprocfs_key *key,
 		    struct aprocfs_key *pkey);
 static int	aprocfs_read_bin(struct vnode *vp, struct uio *uio,
+		    struct ucred *cred);
+static int	aprocfs_read_maps(struct vnode *vp, struct uio *uio,
 		    struct ucred *cred);
 static int	aprocfs_readdir_fill(struct thread *td,
 		    const struct aprocfs_key *key, struct aprocfs_dirctx *dc);
@@ -1071,6 +1074,8 @@ aprocfs_read(struct vop_read_args *ap)
 		return (0);
 	if (aprocfs_isbin(VTOAPN(vp)->an_key.ak_type))
 		return (aprocfs_read_bin(vp, uio, ap->a_cred));
+	if (VTOAPN(vp)->an_key.ak_type == APROCFS_MAPS)
+		return (aprocfs_read_maps(vp, uio, ap->a_cred));
 	key = VTOAPN(vp)->an_key;
 	rc.rc_uio = uio;
 	rc.rc_skip = uio->uio_offset;
@@ -1143,6 +1148,67 @@ aprocfs_read_bin(struct vnode *vp, struct uio *uio, struct ucred *cred)
 	}
 	free(buf, M_APROCFS);
 	vn_lock(vp, locked | LK_RETRY);
+	vdrop(vp);
+	return (error);
+}
+
+static void
+aprocfs_mapspos_free(struct aprocfs_mapspos *pos)
+{
+
+	if (pos == NULL)
+		return;
+	sbuf_delete(pos->mp_line);
+	crfree(pos->mp_cred);
+	free(pos, M_APROCFS);
+}
+
+/*
+ * Read maps.  A read at the offset where the last read stopped, with the same
+ * credential, continues at the address where that read stopped.  Other reads
+ * get the text at their offset.  The vnode keeps the place of the last read
+ * only, for all open files.
+ */
+static int
+aprocfs_read_maps(struct vnode *vp, struct uio *uio, struct ucred *cred)
+{
+	struct aprocfs_key key;
+	struct aprocfs_mapspos *old, *pos;
+	struct aprocfs_node *an;
+	int error, locked;
+
+	an = VTOAPN(vp);
+	key = an->an_key;
+	VI_LOCK(vp);
+	pos = an->an_mapspos;
+	if (pos != NULL && pos->mp_off == uio->uio_offset &&
+	    pos->mp_cred == cred)
+		an->an_mapspos = NULL;
+	else
+		pos = NULL;
+	VI_UNLOCK(vp);
+
+	locked = VOP_ISLOCKED(vp);
+	vhold(vp);
+	VOP_UNLOCK(vp);
+	if (pos == NULL) {
+		pos = malloc(sizeof(*pos), M_APROCFS, M_WAITOK | M_ZERO);
+		pos->mp_cred = crhold(cred);
+		pos->mp_line = sbuf_new_auto();
+		pos->mp_skip = uio->uio_offset;
+	}
+	error = aprocfs_maps(curthread, &key, pos, uio);
+	pos->mp_off = uio->uio_offset;
+	vn_lock(vp, locked | LK_RETRY);
+	/* A read that did not reach its offset has no place. */
+	if (pos->mp_skip == 0 && !VN_IS_DOOMED(vp)) {
+		VI_LOCK(vp);
+		old = an->an_mapspos;
+		an->an_mapspos = pos;
+		VI_UNLOCK(vp);
+		pos = old;
+	}
+	aprocfs_mapspos_free(pos);
 	vdrop(vp);
 	return (error);
 }
@@ -1406,7 +1472,7 @@ aprocfs_pathconf(struct vop_pathconf_args *ap)
 	}
 }
 
-/* Nothing is kept in a vnode; drop it as soon as nobody uses it. */
+/* Drop a vnode as soon as nobody uses it. */
 static int
 aprocfs_inactive(struct vop_inactive_args *ap)
 {
@@ -1422,6 +1488,7 @@ aprocfs_reclaim(struct vop_reclaim_args *ap)
 
 	vp = ap->a_vp;
 	vfs_hash_remove(vp);
+	aprocfs_mapspos_free(VTOAPN(vp)->an_mapspos);
 	free(vp->v_data, M_APROCFS);
 	vp->v_data = NULL;
 	return (0);
