@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 31, 2026
+.Dd December 27, 2026
 .Dt PIVOT_ROOT 2
 .Os
 .Sh NAME
@@ -118,6 +118,13 @@ argument is not a directory.
 .It Bq Er ENAMETOOLONG
 The new host path of the jail is longer than
 .Dv MAXPATHLEN .
+.It Bq Er EACCES
+The caller may not search
+.Fa new_root ,
+or a
+.Xr mac 4
+policy refuses it as the root directory, as for
+.Xr chroot 2 .
 .It Bq Er ENOENT , EACCES , ELOOP , EFAULT
 The lookup of
 .Fa new_root
