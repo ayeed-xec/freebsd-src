@@ -328,12 +328,16 @@ restart:
 		NDREINIT(ndp);
 		goto restart;
 	}
+	/*
+	 * A file system can need the nameidata of the componentname, see
+	 * softdep_prelink().
+	 */
 	cn = ndp->ni_cnd;
-	cn.cn_nameiop = CREATE;
-	cn.cn_flags = ISLASTCN;
-	cn.cn_nameptr = __DECONST(char *, "");
-	cn.cn_namelen = 0;
-	cn.cn_cred = cred;
+	ndp->ni_cnd.cn_nameiop = CREATE;
+	ndp->ni_cnd.cn_flags = ISLASTCN;
+	ndp->ni_cnd.cn_nameptr = __DECONST(char *, "");
+	ndp->ni_cnd.cn_namelen = 0;
+	ndp->ni_cnd.cn_cred = cred;
 	VATTR_NULL(&va);
 	va.va_type = VREG;
 	va.va_mode = cmode;
@@ -341,10 +345,11 @@ restart:
 		va.va_vaflags |= VA_EXCLUSIVE;
 	vp = NULL;
 #ifdef MAC
-	error = mac_vnode_check_create(cred, dvp, &cn, &va);
+	error = mac_vnode_check_create(cred, dvp, &ndp->ni_cnd, &va);
 	if (error == 0)
 #endif
-		error = VOP_TMPFILE(dvp, &vp, &cn, &va);
+		error = VOP_TMPFILE(dvp, &vp, &ndp->ni_cnd, &va);
+	ndp->ni_cnd = cn;
 	VOP_VPUT_PAIR(dvp, error == 0 ? &vp : NULL, false);
 	if (error == 0 && path != NULL && !VN_IS_DOOMED(vp)) {
 		ASSERT_VOP_ELOCKED(vp, "vn_open_tmpfile");
@@ -356,8 +361,13 @@ restart:
 	free(pathbuf, M_TEMP);
 	vn_finished_write(mp);
 	ndp->ni_vp = vp;
-	if (error != 0)
+	if (error != 0) {
 		NDFREE_PNBUF(ndp);
+		if (error == ERELOOKUP) {
+			NDREINIT(ndp);
+			goto restart;
+		}
+	}
 	return (error);
 out:
 	free(pathbuf, M_TEMP);
