@@ -43,26 +43,28 @@ if [ ! -s "$2" ]; then
 	echo "style check passed: no C change"
 	exit 0
 fi
-# checkstyle9.pl takes an added line that starts with "++ " for the name of the
+# checkstyle9.pl takes an added line of "++" and white space for the name of the
 # next file, and then does not read the rest.
 if ! awk '/^diff --git / { header = 1 }
 	/^@@ / { header = 0 }
-	!header && /^\+\+\+[ \t]/ { print "cannot check: " $0; bad = 1 }
+	!header && /^\+\+\+[ \t\f\v\r]/ { print "cannot check: " $0; bad = 1 }
 	END { exit bad }' "$2"; then
 	exit 1
 fi
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
+# With --quiet, --terse prints the "total:" line also for a clean patch.
 rc=0
-perl "$1" --terse --strict --color=never --patch "$2" > "$out" 2>&1 || rc=$?
-if [ "$rc" -eq 0 ]; then
-	echo "style check passed"
-	exit 0
-fi
+perl "$1" --terse --quiet --strict --color=never --patch "$2" \
+    > "$out" 2>&1 || rc=$?
 if ! grep -q '^total: ' "$out"; then
 	cat "$out"
 	echo "checkstyle9.pl failed" >&2
 	exit 2
+fi
+if [ "$rc" -eq 0 ]; then
+	echo "style check passed"
+	exit 0
 fi
 # A finding is "patch:line of the patch: ERROR: message".
 awk -v patch="$2" '
