@@ -62,6 +62,5 @@ CFLAGS+=	-I${OPENBSMDIR}
 LDADD+=	${LIBAUDITD}
 
 CFLAGS.process-control.c+=	-I${SRCTOP}/tests
-LIBADD.process-control+=	jail
 
 .include <bsd.test.mk>

@@ -3542,11 +3542,5 @@
 		    u_int flags
 		);
 	}
-619	AUE_PIVOT_ROOT	STD {
-		int pivot_root(
-		    _In_z_ const char *new_root,
-		    _In_z_ const char *put_old
-		);
-	}
 
 ; vim: syntax=off
