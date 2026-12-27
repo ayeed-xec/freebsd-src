@@ -417,7 +417,8 @@ argument is a capability without the
 right.
 .It Bq Er EINTR
 A signal was delivered while the call waited for a suspended
-file system.
+NFS file system.
+On other file systems, a signal does not end this wait.
 .It Bq Er EIO
 An I/O error occurred while the file system was written.
 .El
