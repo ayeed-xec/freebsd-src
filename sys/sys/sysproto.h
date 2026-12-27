@@ -1926,95 +1926,6 @@ struct renameat2_args {
 	char new_l_[PADL_(const char *)]; const char * new; char new_r_[PADR_(const char *)];
 	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
 };
-struct syncfs_args {
-	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
-};
-struct thr_sigqueueinfo_args {
-	char pid_l_[PADL_(pid_t)]; pid_t pid; char pid_r_[PADR_(pid_t)];
-	char id_l_[PADL_(long)]; long id; char id_r_[PADR_(long)];
-	char sig_l_[PADL_(int)]; int sig; char sig_r_[PADR_(int)];
-	char info_l_[PADL_(const struct __siginfo *)]; const struct __siginfo * info; char info_r_[PADR_(const struct __siginfo *)];
-};
-struct thr_get_name_args {
-	char id_l_[PADL_(long)]; long id; char id_r_[PADR_(long)];
-	char name_l_[PADL_(char *)]; char * name; char name_r_[PADR_(char *)];
-	char len_l_[PADL_(size_t)]; size_t len; char len_r_[PADR_(size_t)];
-};
-struct mremap_args {
-	char old_address_l_[PADL_(void *)]; void * old_address; char old_address_r_[PADR_(void *)];
-	char old_size_l_[PADL_(size_t)]; size_t old_size; char old_size_r_[PADR_(size_t)];
-	char new_size_l_[PADL_(size_t)]; size_t new_size; char new_size_r_[PADR_(size_t)];
-	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
-	char new_address_l_[PADL_(void *)]; void * new_address; char new_address_r_[PADR_(void *)];
-};
-struct rfork_ids_args {
-	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
-	char ids_l_[PADL_(struct rfork_ids *)]; struct rfork_ids * ids; char ids_r_[PADR_(struct rfork_ids *)];
-};
-struct mname_args {
-	char addr_l_[PADL_(void *)]; void * addr; char addr_r_[PADR_(void *)];
-	char len_l_[PADL_(size_t)]; size_t len; char len_r_[PADR_(size_t)];
-	char name_l_[PADL_(const char *)]; const char * name; char name_r_[PADR_(const char *)];
-};
-struct epoll_ctl_args {
-	char epfd_l_[PADL_(int)]; int epfd; char epfd_r_[PADR_(int)];
-	char op_l_[PADL_(int)]; int op; char op_r_[PADR_(int)];
-	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
-	char event_l_[PADL_(struct epoll_event *)]; struct epoll_event * event; char event_r_[PADR_(struct epoll_event *)];
-};
-struct epoll_pwait2_args {
-	char epfd_l_[PADL_(int)]; int epfd; char epfd_r_[PADR_(int)];
-	char events_l_[PADL_(struct epoll_event *)]; struct epoll_event * events; char events_r_[PADR_(struct epoll_event *)];
-	char maxevents_l_[PADL_(int)]; int maxevents; char maxevents_r_[PADR_(int)];
-	char timeout_l_[PADL_(const struct timespec *)]; const struct timespec * timeout; char timeout_r_[PADR_(const struct timespec *)];
-	char sigmask_l_[PADL_(const sigset_t *)]; const sigset_t * sigmask; char sigmask_r_[PADR_(const sigset_t *)];
-};
-struct extattr_get_at_args {
-	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
-	char path_l_[PADL_(const char *)]; const char * path; char path_r_[PADR_(const char *)];
-	char flag_l_[PADL_(int)]; int flag; char flag_r_[PADR_(int)];
-	char attrnamespace_l_[PADL_(int)]; int attrnamespace; char attrnamespace_r_[PADR_(int)];
-	char attrname_l_[PADL_(const char *)]; const char * attrname; char attrname_r_[PADR_(const char *)];
-	char data_l_[PADL_(void *)]; void * data; char data_r_[PADR_(void *)];
-	char nbytes_l_[PADL_(size_t)]; size_t nbytes; char nbytes_r_[PADR_(size_t)];
-};
-struct extattr_set_at_args {
-	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
-	char path_l_[PADL_(const char *)]; const char * path; char path_r_[PADR_(const char *)];
-	char flag_l_[PADL_(int)]; int flag; char flag_r_[PADR_(int)];
-	char attrnamespace_l_[PADL_(int)]; int attrnamespace; char attrnamespace_r_[PADR_(int)];
-	char attrname_l_[PADL_(const char *)]; const char * attrname; char attrname_r_[PADR_(const char *)];
-	char data_l_[PADL_(const void *)]; const void * data; char data_r_[PADR_(const void *)];
-	char nbytes_l_[PADL_(size_t)]; size_t nbytes; char nbytes_r_[PADR_(size_t)];
-	char options_l_[PADL_(int)]; int options; char options_r_[PADR_(int)];
-};
-struct extattr_list_at_args {
-	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
-	char path_l_[PADL_(const char *)]; const char * path; char path_r_[PADR_(const char *)];
-	char flag_l_[PADL_(int)]; int flag; char flag_r_[PADR_(int)];
-	char data_l_[PADL_(void *)]; void * data; char data_r_[PADR_(void *)];
-	char nbytes_l_[PADL_(size_t)]; size_t nbytes; char nbytes_r_[PADR_(size_t)];
-};
-struct ioprio_get_args {
-	char which_l_[PADL_(int)]; int which; char which_r_[PADR_(int)];
-	char who_l_[PADL_(int)]; int who; char who_r_[PADR_(int)];
-};
-struct ioprio_set_args {
-	char which_l_[PADL_(int)]; int which; char which_r_[PADR_(int)];
-	char who_l_[PADL_(int)]; int who; char who_r_[PADR_(int)];
-	char ioprio_l_[PADL_(int)]; int ioprio; char ioprio_r_[PADR_(int)];
-};
-struct sched_setattr_args {
-	char pid_l_[PADL_(pid_t)]; pid_t pid; char pid_r_[PADR_(pid_t)];
-	char attr_l_[PADL_(struct sched_attr *)]; struct sched_attr * attr; char attr_r_[PADR_(struct sched_attr *)];
-	char flags_l_[PADL_(u_int)]; u_int flags; char flags_r_[PADR_(u_int)];
-};
-struct sched_getattr_args {
-	char pid_l_[PADL_(pid_t)]; pid_t pid; char pid_r_[PADR_(pid_t)];
-	char attr_l_[PADL_(struct sched_attr *)]; struct sched_attr * attr; char attr_r_[PADR_(struct sched_attr *)];
-	char size_l_[PADL_(u_int)]; u_int size; char size_r_[PADR_(u_int)];
-	char flags_l_[PADL_(u_int)]; u_int flags; char flags_r_[PADR_(u_int)];
-};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2424,21 +2335,6 @@ int	sys_jail_remove_jd(struct thread *, struct jail_remove_jd_args *);
 int	sys_pdrfork(struct thread *, struct pdrfork_args *);
 int	sys_pdwait(struct thread *, struct pdwait_args *);
 int	sys_renameat2(struct thread *, struct renameat2_args *);
-int	sys_syncfs(struct thread *, struct syncfs_args *);
-int	sys_thr_sigqueueinfo(struct thread *, struct thr_sigqueueinfo_args *);
-int	sys_thr_get_name(struct thread *, struct thr_get_name_args *);
-int	sys_mremap(struct thread *, struct mremap_args *);
-int	sys_rfork_ids(struct thread *, struct rfork_ids_args *);
-int	sys_mname(struct thread *, struct mname_args *);
-int	sys_epoll_ctl(struct thread *, struct epoll_ctl_args *);
-int	sys_epoll_pwait2(struct thread *, struct epoll_pwait2_args *);
-int	sys_extattr_get_at(struct thread *, struct extattr_get_at_args *);
-int	sys_extattr_set_at(struct thread *, struct extattr_set_at_args *);
-int	sys_extattr_list_at(struct thread *, struct extattr_list_at_args *);
-int	sys_ioprio_get(struct thread *, struct ioprio_get_args *);
-int	sys_ioprio_set(struct thread *, struct ioprio_set_args *);
-int	sys_sched_setattr(struct thread *, struct sched_setattr_args *);
-int	sys_sched_getattr(struct thread *, struct sched_getattr_args *);
 
 #ifdef COMPAT_43
 
@@ -3440,21 +3336,6 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_pdrfork	AUE_PDRFORK
 #define	SYS_AUE_pdwait	AUE_PDWAIT
 #define	SYS_AUE_renameat2	AUE_RENAMEAT
-#define	SYS_AUE_syncfs	AUE_FSYNC
-#define	SYS_AUE_thr_sigqueueinfo	AUE_THR_KILL2
-#define	SYS_AUE_thr_get_name	AUE_NULL
-#define	SYS_AUE_mremap	AUE_NULL
-#define	SYS_AUE_rfork_ids	AUE_RFORK
-#define	SYS_AUE_mname	AUE_NULL
-#define	SYS_AUE_epoll_ctl	AUE_KEVENT
-#define	SYS_AUE_epoll_pwait2	AUE_KEVENT
-#define	SYS_AUE_extattr_get_at	AUE_EXTATTR_GET_FILE
-#define	SYS_AUE_extattr_set_at	AUE_EXTATTR_SET_FILE
-#define	SYS_AUE_extattr_list_at	AUE_EXTATTR_LIST_FILE
-#define	SYS_AUE_ioprio_get	AUE_NULL
-#define	SYS_AUE_ioprio_set	AUE_SETPRIORITY
-#define	SYS_AUE_sched_setattr	AUE_SCHED_SETSCHEDULER
-#define	SYS_AUE_sched_getattr	AUE_NULL
 
 #undef PAD_
 #undef PADL_
