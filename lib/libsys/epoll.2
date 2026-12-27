@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 18, 2026
+.Dd December 28, 2026
 .Dt EPOLL 2
 .Os
 .Sh NAME
@@ -278,7 +278,9 @@ system call fails if:
 .Fa epfd
 or
 .Fa fd
-is not a valid file descriptor.
+is not a valid file descriptor, or another thread replaced the file of
+.Fa fd
+during the call.
 .It Bq Er EEXIST
 .Fa op
 is
