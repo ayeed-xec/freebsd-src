@@ -3346,6 +3346,19 @@ kern_pivot_root(struct thread *td, const char *unew, const char *uold)
 		goto out;
 	}
 
+	/* The same access checks as in chroot(2). */
+	error = vn_lock(nvp, LK_SHARED);
+	if (error != 0)
+		goto out;
+	error = change_dir(nvp, td);
+#ifdef MAC
+	if (error == 0)
+		error = mac_vnode_check_chroot(td->td_ucred, nvp);
+#endif
+	VOP_UNLOCK(nvp);
+	if (error != 0)
+		goto out;
+
 	/* put_old must be under new_root, and not new_root itself. */
 	error = vn_fullpath(nvp, &nbuf, &nfree);
 	if (error != 0)
