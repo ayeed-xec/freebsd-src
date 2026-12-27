@@ -41,6 +41,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
@@ -549,6 +550,72 @@ ATF_TC_BODY(nested, tc)
 	    &ev) == -1);
 }
 
+/*
+ * Many paths through a few instances: the check of the nesting must not walk
+ * each path.  kevent(2) makes the layers, because it checks no nesting.
+ */
+ATF_TC_WITHOUT_HEAD(nested_many_paths);
+ATF_TC_BODY(nested_many_paths, tc)
+{
+	struct epoll_event ev;
+	struct kevent kev;
+	int64_t start;
+	int ep, i, j, k, kqs[6][60];
+
+	for (i = 0; i < 6; i++) {
+		for (j = 0; j < 60; j++) {
+			kqs[i][j] = kqueue();
+			ATF_REQUIRE(kqs[i][j] >= 0);
+			for (k = 0; i > 0 && k < 60; k++) {
+				EV_SET(&kev, kqs[i - 1][k], EVFILT_READ,
+				    EV_ADD, 0, 0, NULL);
+				ATF_REQUIRE_EQ(0, kevent(kqs[i][j], &kev, 1,
+				    NULL, 0, NULL));
+			}
+		}
+	}
+	ep = epoll_create1(0);
+	ATF_REQUIRE(ep >= 0);
+	memset(&ev, 0, sizeof(ev));
+	ev.events = EPOLLIN;
+
+	/* A chain of 5 instances is allowed, a longer one is not. */
+	start = now_ms();
+	ATF_REQUIRE_EQ(0, epoll_ctl(ep, EPOLL_CTL_ADD, kqs[3][0], &ev));
+	ATF_REQUIRE_ERRNO(ELOOP, epoll_ctl(ep, EPOLL_CTL_ADD, kqs[5][0],
+	    &ev) == -1);
+	ATF_REQUIRE_MSG(now_ms() - start < 1000, "epoll_ctl took %jd ms",
+	    (intmax_t)(now_ms() - start));
+}
+
+ATF_TC_WITHOUT_HEAD(event_padding);
+ATF_TC_BODY(event_padding, tc)
+{
+	struct epoll_event evs[8];
+	unsigned char *p;
+	size_t off;
+	int ep, i, j, pfd[2];
+
+	ep = epoll_create1(0);
+	ATF_REQUIRE(ep >= 0);
+	for (i = 0; i < 8; i++) {
+		ATF_REQUIRE(pipe(pfd) == 0);
+		add_fd(ep, pfd[1], EPOLLOUT, i);
+	}
+	for (i = 0; i < 100; i++) {
+		memset(evs, 0xa5, sizeof(evs));
+		ATF_REQUIRE_EQ(8, wait_events(ep, evs, 8, 0));
+		for (j = 0; j < 8; j++) {
+			p = (unsigned char *)&evs[j];
+			for (off = sizeof(evs[j].events);
+			    off < offsetof(struct epoll_event, data); off++)
+				ATF_REQUIRE_EQ_MSG(0, p[off],
+				    "byte %zu of event %d is %#x", off, j,
+				    p[off]);
+		}
+	}
+}
+
 ATF_TC_WITHOUT_HEAD(close_ends_registration);
 ATF_TC_BODY(close_ends_registration, tc)
 {
@@ -664,6 +731,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, timeouts);
 	ATF_TP_ADD_TC(tp, signals);
 	ATF_TP_ADD_TC(tp, nested);
+	ATF_TP_ADD_TC(tp, nested_many_paths);
+	ATF_TP_ADD_TC(tp, event_padding);
 	ATF_TP_ADD_TC(tp, close_ends_registration);
 	ATF_TP_ADD_TC(tp, fork_copy);
 	ATF_TP_ADD_TC(tp, eventfd_wake);
