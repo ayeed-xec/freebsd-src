@@ -123,8 +123,6 @@ static void	filecaps_free_finish(u_long *ioctls);
 
 static struct pwd *pwd_alloc(void);
 
-__read_mostly u_int pwd_pivots;	/* runs of pwd_pivot() */
-
 /*
  * Each process has:
  *
@@ -4509,95 +4507,6 @@ pwd_set_rootvnode(void)
 }
 
 /*
- * Give the processes of prison `pr' whose current, root, jail or alternate
- * root directory is `olddp' the directory `newdp' in its place, for
- * pivot_root(2) and jail_attach(2).  Child prisons do not change.  The
- * caller holds allproc_lock and allprison_lock.
- *
- * A child of fork(2) can be on the list without the directories of its
- * parent.  pwd_fork_pivot() corrects that child.
- */
-void
-pwd_pivot(struct prison *pr, struct vnode *olddp, struct vnode *newdp)
-{
-	struct pwddesc *pdp;
-	struct pwd *newpwd, *oldpwd;
-	struct proc *p;
-
-	sx_assert(&allproc_lock, SA_LOCKED);
-	sx_assert(&allprison_lock, SA_XLOCKED);
-	atomic_add_int(&pwd_pivots, 1);
-	newpwd = pwd_alloc();
-	LIST_FOREACH(p, &pr->pr_proclist, p_jaillist) {
-		PROC_LOCK(p);
-		pdp = pdhold(p);
-		PROC_UNLOCK(p);
-		if (pdp == NULL)
-			continue;
-		PWDDESC_XLOCK(pdp);
-		oldpwd = PWDDESC_XLOCKED_LOAD_PWD(pdp);
-		if (oldpwd == NULL ||
-		    (oldpwd->pwd_cdir != olddp &&
-		    oldpwd->pwd_rdir != olddp &&
-		    oldpwd->pwd_jdir != olddp &&
-		    oldpwd->pwd_adir != olddp)) {
-			PWDDESC_XUNLOCK(pdp);
-			pddrop(pdp);
-			continue;
-		}
-		if (oldpwd->pwd_cdir == olddp) {
-			vrefact(newdp);
-			newpwd->pwd_cdir = newdp;
-		}
-		if (oldpwd->pwd_rdir == olddp) {
-			vrefact(newdp);
-			newpwd->pwd_rdir = newdp;
-		}
-		if (oldpwd->pwd_jdir == olddp) {
-			vrefact(newdp);
-			newpwd->pwd_jdir = newdp;
-		}
-		if (oldpwd->pwd_adir == olddp) {
-			vrefact(newdp);
-			newpwd->pwd_adir = newdp;
-		}
-		pwd_fill(oldpwd, newpwd);
-		pwd_set(pdp, newpwd);
-		PWDDESC_XUNLOCK(pdp);
-		pwd_drop(oldpwd);
-		pddrop(pdp);
-		newpwd = pwd_alloc();
-	}
-	pwd_drop(newpwd);
-}
-
-/*
- * Copy the directories of the parent `td' again to the new process `p2' if
- * pwd_pivot() ran since the caller read `pivots', which it did before `p2'
- * was on the list of its prison.  The child does not run yet.
- */
-void
-pwd_fork_pivot(struct thread *td, struct proc *p2, u_int pivots)
-{
-	struct pwddesc *pdp;
-	struct pwd *newpwd, *oldpwd;
-
-	pdp = p2->p_pd;
-	if (__predict_true(atomic_load_int(&pwd_pivots) == pivots) ||
-	    pdp == td->td_proc->p_pd)
-		return;
-	/* Wait for a pwd_pivot() or mountcheckdirs() that still runs. */
-	sx_xlock(&allprison_lock);
-	newpwd = pwd_hold(td);
-	PWDDESC_XLOCK(pdp);
-	oldpwd = PWDDESC_XLOCKED_LOAD_PWD(pdp);
-	pwd_set(pdp, newpwd);
-	PWDDESC_XUNLOCK(pdp);
-	sx_xunlock(&allprison_lock);
-	pwd_drop(oldpwd);
-}
-
-/*
  * Scan all active processes and prisons to see if any of them have a current
  * or root directory of `olddp'. If so, replace them with the new mount point.
  */
@@ -4614,9 +4523,7 @@ mountcheckdirs(struct vnode *olddp, struct vnode *newdp)
 		return;
 	nrele = 0;
 	newpwd = pwd_alloc();
-	/* pivot_root(2) must see the processes and the prisons in one state. */
 	sx_slock(&allproc_lock);
-	sx_slock(&allprison_lock);
 	FOREACH_PROC_IN_SYSTEM(p) {
 		PROC_LOCK(p);
 		pdp = pdhold(p);
@@ -4657,6 +4564,8 @@ mountcheckdirs(struct vnode *olddp, struct vnode *newdp)
 		pddrop(pdp);
 		newpwd = pwd_alloc();
 	}
+	sx_sunlock(&allproc_lock);
+	pwd_drop(newpwd);
 	if (rootvnode == olddp) {
 		vrefact(newdp);
 		rootvnode = newdp;
@@ -4669,6 +4578,7 @@ mountcheckdirs(struct vnode *olddp, struct vnode *newdp)
 		nrele++;
 	}
 	mtx_unlock(&prison0.pr_mtx);
+	sx_slock(&allprison_lock);
 	TAILQ_FOREACH(pr, &allprison, pr_list) {
 		mtx_lock(&pr->pr_mtx);
 		if (pr->pr_root == olddp) {
@@ -4679,8 +4589,6 @@ mountcheckdirs(struct vnode *olddp, struct vnode *newdp)
 		mtx_unlock(&pr->pr_mtx);
 	}
 	sx_sunlock(&allprison_lock);
-	sx_sunlock(&allproc_lock);
-	pwd_drop(newpwd);
 	while (nrele--)
 		vrele(olddp);
 }

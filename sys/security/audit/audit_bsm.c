@@ -1181,12 +1181,6 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		UPATH2_TOKENS;
 		break;
 
-	case AUE_PIVOT_ROOT:
-		UPATH1_VNODE1_TOKENS;
-		UPATH2_TOKENS;
-		VNODE2_TOKENS;
-		break;
-
 	case AUE_LOADSHFILE:
 		ADDR_TOKEN(4, "base addr");
 		UPATH1_VNODE1_TOKENS;

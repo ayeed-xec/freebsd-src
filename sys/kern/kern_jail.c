@@ -3020,7 +3020,7 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 	}
 	refcount_acquire(&pr->pr_uref);
 	drflags |= PD_DEUREF;
-	/* pivot_root(2) can change the root when the prison is not locked. */
+	/* mount(2) can change the root when the prison is not locked. */
 	rvp = pr->pr_root;
 	vrefact(rvp);
 	mtx_unlock(&pr->pr_mtx);
@@ -3078,15 +3078,6 @@ do_jail_attach(struct thread *td, struct prison *pr, int drflags)
 	crfree(newcred);
 #endif
 	prison_proc_relink(oldcred->cr_prison, pr, p);
-	/*
-	 * A change of the root before the relink did not find this process.
-	 */
-	sx_slock(&allproc_lock);
-	sx_xlock(&allprison_lock);
-	if (pr->pr_root != rvp)
-		pwd_pivot(pr, rvp, pr->pr_root);
-	sx_xunlock(&allprison_lock);
-	sx_sunlock(&allproc_lock);
 	vrele(rvp);
 	prison_deref(oldcred->cr_prison, drflags);
 	crfree(oldcred);
@@ -3418,26 +3409,6 @@ prison_kill_processes_cb(struct proc *p, void *arg __unused)
 {
 
 	kern_psignal(p, SIGKILL);
-}
-
-/*
- * Make `newdp', with the host path `path', the root of prison `pr', for
- * pivot_root(2).  The caller holds allprison_lock exclusively, which
- * jail_get(2) and the other writers of pr_path hold too.
- */
-void
-prison_pivot(struct prison *pr, struct vnode *newdp, const char *path)
-{
-	struct vnode *olddp;
-
-	sx_assert(&allprison_lock, SA_XLOCKED);
-	vrefact(newdp);
-	mtx_lock(&pr->pr_mtx);
-	olddp = pr->pr_root;
-	pr->pr_root = newdp;
-	strlcpy(pr->pr_path, path, sizeof(pr->pr_path));
-	mtx_unlock(&pr->pr_mtx);
-	vrele(olddp);
 }
 
 /*

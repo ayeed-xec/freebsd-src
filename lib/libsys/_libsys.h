@@ -491,7 +491,6 @@ typedef int (__sys_ioprio_get_t)(int, int);
 typedef int (__sys_ioprio_set_t)(int, int, int);
 typedef int (__sys_sched_setattr_t)(pid_t, struct sched_attr *, u_int);
 typedef int (__sys_sched_getattr_t)(pid_t, struct sched_attr *, u_int, u_int);
-typedef int (__sys_pivot_root_t)(const char *, const char *);
 
 _Noreturn void __sys__exit(int rval);
 int __sys_fork(void);
@@ -916,7 +915,6 @@ int __sys_ioprio_get(int which, int who);
 int __sys_ioprio_set(int which, int who, int ioprio);
 int __sys_sched_setattr(pid_t pid, struct sched_attr * attr, u_int flags);
 int __sys_sched_getattr(pid_t pid, struct sched_attr * attr, u_int size, u_int flags);
-int __sys_pivot_root(const char * new_root, const char * put_old);
 __END_DECLS
 
 #endif /* __LIBSYS_H_ */

@@ -2594,10 +2594,6 @@ test_vnode_check_chdir(struct ucred *cred, struct vnode *dvp,
 	return (0);
 }
 
-static int	chroot_deny_pid;
-SYSCTL_INT(_security_mac_test, OID_AUTO, chroot_deny_pid, CTLFLAG_RW,
-    &chroot_deny_pid, 0, "Process that vnode_check_chroot refuses");
-
 COUNTER_DECL(vnode_check_chroot);
 static int
 test_vnode_check_chroot(struct ucred *cred, struct vnode *dvp,
@@ -2608,8 +2604,6 @@ test_vnode_check_chroot(struct ucred *cred, struct vnode *dvp,
 	LABEL_CHECK(dvplabel, MAGIC_VNODE);
 	COUNTER_INC(vnode_check_chroot);
 
-	if (chroot_deny_pid != 0 && curproc->p_pid == chroot_deny_pid)
-		return (EACCES);
 	return (0);
 }
 
