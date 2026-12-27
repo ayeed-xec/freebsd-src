@@ -789,6 +789,8 @@ in_pcbbindif_ctl(struct inpcb *inp, struct sockopt *sopt)
 	}
 	INP_WLOCK(inp);
 	inp->inp_bindif = bindif;
+	/* The cached neighbor can be on the old interface. */
+	RO_INVALIDATE_CACHE(&inp->inp_route);
 	INP_WUNLOCK(inp);
 	return (0);
 }
@@ -1212,6 +1214,9 @@ in_pcbconnect(struct inpcb *inp, struct sockaddr_in *sin, struct ucred *cred)
 		error = in_pcbladdr(inp, &faddr, &laddr, cred);
 		if (error)
 			return (error);
+		/* Only an unconnected send can have no local address. */
+		if (in_nullhost(laddr))
+			return (EADDRNOTAVAIL);
 	} else
 		laddr = inp->inp_laddr;
 
@@ -2507,6 +2512,8 @@ in_pcblookup_hash_locked(struct inpcbinfo *pcbinfo, struct in_addr faddr,
 	if ((lookupflags & INPLOOKUP_WILDCARD) != 0) {
 		inp = in_pcblookup_lbgroup(pcbinfo, &faddr, fport,
 		    &laddr, lport, numa_domain, fib);
+		if (inp != NULL && !in_pcbbindif_match(inp, bindif))
+			inp = NULL;
 		if (inp == NULL) {
 			inp = in_pcblookup_hash_wild_locked(pcbinfo, laddr,
 			    lport, fib, bindif);

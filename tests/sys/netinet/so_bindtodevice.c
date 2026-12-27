@@ -31,12 +31,17 @@
  *
  *	so_bindtodevice options IFNAME
  *		the set, get and error rules of the option
- *	so_bindtodevice recv IFNAME PORT COUNT TIMEOUT
- *		print the source of each UDP datagram, at most COUNT
+ *	so_bindtodevice recv IFNAME PORT COUNT TIMEOUT [lb]
+ *		print the source of each UDP datagram, at most COUNT; "lb"
+ *		uses SO_REUSEPORT_LB
  *	so_bindtodevice send IFNAME ADDR PORT [broadcast | dontroute]
  *		send one UDP datagram
  *	so_bindtodevice send6 IFNAME ADDR PORT
  *		send one UDP datagram over IPv6
+ *	so_bindtodevice unbind6 IFNAME ADDR PORT
+ *		send on IFNAME, remove the binding and send 20 datagrams
+ *	so_bindtodevice connect IFNAME ADDR PORT
+ *		connect a UDP socket
  *	so_bindtodevice reuse IFNAME ADDR
  *		make the interface again and check that the binding is gone
  *	so_bindtodevice ping IFNAME ADDR
@@ -162,7 +167,7 @@ do_options(const char *ifname)
 }
 
 static int
-do_recv(const char *ifname, int port, int count, int timeout)
+do_recv(const char *ifname, int port, int count, int timeout, int opt)
 {
 	struct sockaddr_in sin;
 	struct pollfd pfd;
@@ -174,8 +179,8 @@ do_recv(const char *ifname, int port, int count, int timeout)
 	if (s < 0)
 		err(1, "socket");
 	on = 1;
-	if (setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) != 0)
-		err(1, "SO_REUSEPORT");
+	if (setsockopt(s, SOL_SOCKET, opt, &on, sizeof(on)) != 0)
+		err(1, "option %#x", opt);
 	bind_dev(s, ifname);
 	sin_init(&sin, NULL, port);
 	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) != 0)
@@ -235,6 +240,55 @@ do_send6(const char *ifname, const char *addr, int port)
 	if (sendto(s, "x", 1, 0, (struct sockaddr *)&sin6,
 	    sizeof(sin6)) != 1)
 		err(1, "sendto");
+	return (0);
+}
+
+static int
+do_unbind6(const char *ifname, const char *addr, int port)
+{
+	struct sockaddr_in6 sin6;
+	int i, s;
+
+	s = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (s < 0)
+		err(1, "socket");
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_len = sizeof(sin6);
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_port = htons(port);
+	if (inet_pton(AF_INET6, addr, &sin6.sin6_addr) != 1)
+		errx(1, "bad address %s", addr);
+	if (connect(s, (struct sockaddr *)&sin6, sizeof(sin6)) != 0)
+		err(1, "connect");
+	bind_dev(s, ifname);
+	/* The address resolution must end before the second datagram. */
+	for (i = 0; i < 2; i++) {
+		if (send(s, "x", 1, 0) != 1)
+			err(1, "send");
+		usleep(300000);
+	}
+	if (setsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, "", 0) != 0)
+		err(1, "remove");
+	for (i = 0; i < 20; i++) {
+		if (send(s, "y", 1, 0) != 1)
+			err(1, "send");
+	}
+	return (0);
+}
+
+static int
+do_connect(const char *ifname, const char *addr, int port)
+{
+	struct sockaddr_in sin;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		err(1, "socket");
+	bind_dev(s, ifname);
+	sin_init(&sin, addr, port);
+	if (connect(s, (struct sockaddr *)&sin, sizeof(sin)) != 0)
+		err(1, "connect");
 	return (0);
 }
 
@@ -333,15 +387,20 @@ main(int argc, char **argv)
 {
 	if (argc == 3 && strcmp(argv[1], "options") == 0)
 		return (do_options(argv[2]));
-	if (argc == 6 && strcmp(argv[1], "recv") == 0)
+	if ((argc == 6 || argc == 7) && strcmp(argv[1], "recv") == 0)
 		return (do_recv(argv[2], atoi(argv[3]), atoi(argv[4]),
-		    atoi(argv[5])));
+		    atoi(argv[5]), argc == 6 ? SO_REUSEPORT :
+		    SO_REUSEPORT_LB));
 	if ((argc == 5 || argc == 6) && strcmp(argv[1], "send") == 0)
 		return (do_send(argv[2], argv[3], atoi(argv[4]),
 		    argc == 5 ? 0 : strcmp(argv[5], "broadcast") == 0 ?
 		    SO_BROADCAST : SO_DONTROUTE));
 	if (argc == 5 && strcmp(argv[1], "send6") == 0)
 		return (do_send6(argv[2], argv[3], atoi(argv[4])));
+	if (argc == 5 && strcmp(argv[1], "unbind6") == 0)
+		return (do_unbind6(argv[2], argv[3], atoi(argv[4])));
+	if (argc == 5 && strcmp(argv[1], "connect") == 0)
+		return (do_connect(argv[2], argv[3], atoi(argv[4])));
 	if (argc == 4 && strcmp(argv[1], "reuse") == 0)
 		return (do_reuse(argv[2], argv[3]));
 	if (argc == 4 && strcmp(argv[1], "ping") == 0)
@@ -350,5 +409,5 @@ main(int argc, char **argv)
 		return (do_listen(argv[2], atoi(argv[3]), atoi(argv[4])));
 	errx(1,
 	    "usage: so_bindtodevice "
-	    "options|recv|send|send6|reuse|ping|listen ...");
+	    "options|recv|send|send6|unbind6|connect|reuse|ping|listen ...");
 }

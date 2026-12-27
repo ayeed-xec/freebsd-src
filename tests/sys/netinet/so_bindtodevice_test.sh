@@ -108,6 +108,13 @@ udp_input_body()
 	wait
 	atf_check -o inline:"ready\nfrom 198.51.100.2\nfrom 203.0.113.2\n" \
 	    cat b
+
+	# A member of a load balancing group gets only its interface.
+	start h lb recv ${X}a 4446 2 3 lb
+	jexec p $H send - 203.0.113.1 4446
+	jexec p $H send - 198.51.100.1 4446
+	wait
+	atf_check -o inline:"ready\nfrom 198.51.100.2\n" cat lb
 }
 udp_input_cleanup()
 {
@@ -192,6 +199,30 @@ udp_received()
 	jexec $1 netstat -s -p udp | awk '/datagrams? received/ { print $1 }'
 }
 
+packets_in()
+{
+	jexec $1 netstat -I $2 -n -f link | awk 'NR == 2 { print $5 }'
+}
+
+atf_test_case no_address cleanup
+no_address_head()
+{
+	atf_set descr "A connected socket needs a local address"
+	atf_set require.user root
+}
+no_address_body()
+{
+	setup
+	jexec h ifconfig ${Y}a inet 203.0.113.1 delete
+	atf_check -o ignore jexec h sysctl net.inet.ip.connect_inaddr_wild=1
+	atf_check -s exit:1 -e match:"Can't assign requested address" \
+	    jexec h $H connect ${Y}a 255.255.255.255 7777
+}
+no_address_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_test_case onlink cleanup
 onlink_head()
 {
@@ -226,6 +257,13 @@ onlink_body()
 	sleep 1
 	atf_check_equal $((n + 1)) $(udp_received p)
 	atf_check -o match:"2001:db8:3::9.*${Y}a" jexec h ndp -an
+
+	# Without the binding, a connected socket goes back to the route on X.
+	n=$(packets_in p ${X}b)
+	atf_check jexec h $H unbind6 ${Y}a 2001:db8:3::9 5555
+	sleep 1
+	[ $(($(packets_in p ${X}b) - n)) -ge 20 ] ||
+	    atf_fail "the datagrams did not go to ${X}a"
 }
 onlink_cleanup()
 {
@@ -299,6 +337,7 @@ atf_init_test_cases()
 	atf_add_test_case output
 	atf_add_test_case broadcast
 	atf_add_test_case output6
+	atf_add_test_case no_address
 	atf_add_test_case onlink
 	atf_add_test_case gateway6
 	atf_add_test_case reuse

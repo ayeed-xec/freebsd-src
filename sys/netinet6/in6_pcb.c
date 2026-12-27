@@ -1170,6 +1170,8 @@ in6_pcblookup_hash_locked_if(struct inpcbinfo *pcbinfo,
 	if ((lookupflags & INPLOOKUP_WILDCARD) != 0) {
 		inp = in6_pcblookup_lbgroup(pcbinfo, faddr, fport, laddr,
 		    lport, numa_domain, fib);
+		if (inp != NULL && !in_pcbbindif_match(inp, bindif))
+			inp = NULL;
 		if (inp == NULL) {
 			inp = in6_pcblookup_hash_wild_locked(pcbinfo,
 			    laddr, lport, fib, bindif);
