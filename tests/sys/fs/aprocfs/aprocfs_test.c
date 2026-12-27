@@ -1812,6 +1812,31 @@ ATF_TC_BODY(mounts, tc)
 	    "child status %#x", status);
 }
 
+APROCFS_TC(mount_source, "mounts shows the source of the mount");
+ATF_TC_BODY(mount_source, tc)
+{
+	char buf[65536], cwd[PATH_MAX], want[PATH_MAX + 64];
+	struct iovec *iov;
+	int iovlen;
+
+	ATF_REQUIRE_EQ(0, mkdir(MNT, 0755));
+	iov = NULL;
+	iovlen = 0;
+	build_iovec(&iov, &iovlen, __DECONST(char *, "fstype"),
+	    __DECONST(char *, "aprocfs"), (size_t)-1);
+	build_iovec(&iov, &iovlen, __DECONST(char *, "fspath"),
+	    __DECONST(char *, MNT), (size_t)-1);
+	build_iovec(&iov, &iovlen, __DECONST(char *, "from"),
+	    __DECONST(char *, "proc"), (size_t)-1);
+	ATF_REQUIRE_EQ_MSG(0, nmount(iov, iovlen, 0), "nmount: %s",
+	    strerror(errno));
+	free_iovec(&iov, &iovlen);
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	read_node(MNT "/self/mounts", buf, sizeof(buf));
+	snprintf(want, sizeof(want), "proc %s/" MNT " aprocfs rw 0 0\n", cwd);
+	ATF_CHECK_MSG(strstr(buf, want) != NULL, "no line %s", want);
+}
+
 APROCFS_TC(fsync, "fsync(2) and fdatasync(2) give EINVAL");
 ATF_TC_BODY(fsync, tc)
 {
@@ -3074,6 +3099,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_route);
 	ATF_TP_ADD_TC(tp, if_inet6);
 	ATF_TP_ADD_TC(tp, mounts);
+	ATF_TP_ADD_TC(tp, mount_source);
 	ATF_TP_ADD_TC(tp, fsync);
 	ATF_TP_ADD_TC(tp, readonly);
 	ATF_TP_ADD_TC(tp, jail);
