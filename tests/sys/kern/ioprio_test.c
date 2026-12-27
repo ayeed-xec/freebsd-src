@@ -153,6 +153,7 @@ ATF_TC_BODY(thread_ids, tc)
 	struct waiter w;
 	pthread_t th;
 	long tid;
+	int i;
 	char c;
 
 	ATF_REQUIRE(pipe(w.go) == 0 && pipe(w.ready) == 0);
@@ -168,6 +169,9 @@ ATF_TC_BODY(thread_ids, tc)
 	ATF_CHECK_EQ(ioprio_get(IOPRIO_WHO_PROCESS, tid), V(IDLE, 2));
 	ATF_REQUIRE(write(w.go[1], "x", 1) == 1);
 	ATF_REQUIRE(pthread_join(th, NULL) == 0);
+	/* The join can return just before the kernel removes the thread id. */
+	for (i = 0; i < 500 && ioprio_get(IOPRIO_WHO_PROCESS, tid) != -1; i++)
+		usleep(10000);
 	ATF_CHECK_ERRNO(ESRCH, ioprio_get(IOPRIO_WHO_PROCESS, tid) == -1);
 }
 
