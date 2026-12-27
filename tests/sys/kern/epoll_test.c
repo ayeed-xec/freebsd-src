@@ -41,6 +41,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -639,6 +640,75 @@ ATF_TC_BODY(close_ends_registration, tc)
 	ATF_REQUIRE_EQ(0, wait_events(ep, &ev, 1, 0));
 }
 
+struct swap {
+	int		fd;
+	int		file;
+	atomic_int	round;
+	atomic_int	done;
+};
+
+static void *
+swap_main(void *arg)
+{
+	struct swap *s;
+	int i;
+
+	s = arg;
+	for (i = 1;; i++) {
+		while (atomic_load(&s->round) != i) {
+			if (atomic_load(&s->round) < 0)
+				return (NULL);
+		}
+		(void)dup2(s->file, s->fd);
+		atomic_store(&s->done, i);
+	}
+}
+
+/*
+ * Another thread puts a regular file on the descriptor during the call.  The
+ * call must refuse the file, or watch the socket that was there before, and
+ * that registration ends with the change.  No registration is left after both.
+ */
+ATF_TC_WITHOUT_HEAD(ctl_changed_fd);
+ATF_TC_BODY(ctl_changed_fd, tc)
+{
+	struct epoll_event ev;
+	struct swap s;
+	pthread_t thr;
+	int64_t end;
+	int ep, i, p[2];
+	volatile int spin;
+
+	ep = epoll_create1(0);
+	ATF_REQUIRE(ep >= 0);
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, p) == 0);
+	s.file = open("file", O_RDWR | O_CREAT, 0600);
+	ATF_REQUIRE(s.file >= 0);
+	s.fd = dup(p[0]);
+	ATF_REQUIRE(s.fd >= 0);
+	atomic_init(&s.round, 0);
+	atomic_init(&s.done, 0);
+	ATF_REQUIRE(pthread_create(&thr, NULL, swap_main, &s) == 0);
+
+	memset(&ev, 0, sizeof(ev));
+	ev.events = EPOLLIN | EPOLLOUT;
+	end = now_ms() + 5000;
+	for (i = 1; now_ms() < end; i++) {
+		ATF_REQUIRE(dup2(p[0], s.fd) == s.fd);
+		atomic_store(&s.round, i);
+		for (spin = i % 1024; spin > 0; spin--)
+			;
+		(void)epoll_ctl(ep, EPOLL_CTL_ADD, s.fd, &ev);
+		while (atomic_load(&s.done) != i)
+			;
+		ATF_REQUIRE_MSG(epoll_ctl(ep, EPOLL_CTL_DEL, s.fd, NULL) == -1,
+		    "a regular file was registered in round %d", i);
+		ATF_REQUIRE_EQ(ENOENT, errno);
+	}
+	atomic_store(&s.round, -1);
+	ATF_REQUIRE(pthread_join(thr, NULL) == 0);
+}
+
 ATF_TC_WITHOUT_HEAD(fork_copy);
 ATF_TC_BODY(fork_copy, tc)
 {
@@ -734,6 +804,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, nested_many_paths);
 	ATF_TP_ADD_TC(tp, event_padding);
 	ATF_TP_ADD_TC(tp, close_ends_registration);
+	ATF_TP_ADD_TC(tp, ctl_changed_fd);
 	ATF_TP_ADD_TC(tp, fork_copy);
 	ATF_TP_ADD_TC(tp, eventfd_wake);
 	ATF_TP_ADD_TC(tp, kqueue_unchanged);
