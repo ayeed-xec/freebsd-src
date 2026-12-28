@@ -38,6 +38,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/shm.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/syscall.h>
@@ -553,6 +554,34 @@ ATF_TC_BODY(dontunmap_shared, tc)
 	ATF_CHECK(p[0] == 7);
 }
 
+/* The mapping that stays can join the one that moved. */
+ATF_TC_WITHOUT_HEAD(dontunmap_joined);
+ATF_TC_BODY(dontunmap_joined, tc)
+{
+	char *p, *q;
+	size_t i, pg;
+
+	pg = pagesize();
+	p = map_anon(2 * pg, PROT_READ | PROT_WRITE, MAP_SHARED);
+	fill(p, 2 * pg, 60);
+	q = map_anon(5 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+	fill(q, 5 * pg, 70);
+
+	/* The second page of the object, and then the first one. */
+	ATF_REQUIRE(mremap(p + pg, 0, pg, FIXED, q + 2 * pg) == q + 2 * pg);
+	ATF_REQUIRE(mremap(p, 0, pg, FIXED, q + 3 * pg) == q + 3 * pg);
+	ATF_REQUIRE(mremap(q + 2 * pg, 2 * pg, 2 * pg,
+	    DONTUNMAP | MREMAP_FIXED, q) == q);
+	for (i = 0; i < 5; i++)
+		ATF_REQUIRE_EQ_MSG(0, touch_signal(q + i * pg), "page %zu", i);
+	fill(p, 2 * pg, 60);
+	ATF_CHECK(check(q, pg, 61));
+	ATF_CHECK(check(q + pg, pg, 60));
+	ATF_CHECK(check(q + 2 * pg, pg, 61));
+	ATF_CHECK(check(q + 3 * pg, pg, 60));
+	ATF_CHECK(check(q + 4 * pg, pg, 74));
+}
+
 ATF_TC_WITHOUT_HEAD(copy_shared_anon);
 ATF_TC_BODY(copy_shared_anon, tc)
 {
@@ -584,6 +613,296 @@ ATF_TC_BODY(copy_shared_anon, tc)
 	ATF_REQUIRE(mremap(p, 0, 4 * pg, FIXED, p + pg) == p + pg);
 	ATF_CHECK(check(p, pg, 115));
 	ATF_CHECK(check(p + pg, 4 * pg, 115));
+}
+
+/*
+ * Map "gap" pages past the end of an object of one page, and new memory
+ * behind them.  With "copy", processes also make private copies.
+ */
+static void
+map_behind(size_t gap, bool copy)
+{
+	char *p, *q;
+	size_t end, i, pg;
+	pid_t pid;
+	int status;
+
+	if (setuid(TEST_UID) != 0)
+		_exit(1);
+	pg = pagesize();
+	end = (1 + gap) * pg;
+	p = mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1,
+	    0);
+	if (p == MAP_FAILED)
+		_exit(2);
+	p[0] = 1;
+	q = mremap(p, 0, end + pg, MAYMOVE);
+	if (q == MAP_FAILED || munmap(p, pg) != 0)
+		_exit(3);
+	pid = -1;
+	if (copy) {
+		if (minherit(q, end, INHERIT_COPY) != 0 || (pid = fork()) == -1)
+			_exit(4);
+		q[0] = pid == 0 ? 2 : 3;
+	}
+	if (mmap(q + end, pg, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_SHARED | MAP_FIXED, -1, 0) != q + end)
+		_exit(5);
+	q[end] = 4;
+	if (pid == 0)
+		_exit(q[0] == 2 ? 0 : 6);
+	if (pid != -1 && (waitpid(pid, &status, 0) != pid || status != 0))
+		_exit(7);
+	if (q[0] != (copy ? 3 : 1))
+		_exit(8);
+	for (i = 1; !copy && i <= gap; i++)
+		if (touch_signal(q + i * pg) != SIGBUS)
+			_exit(9);
+	_exit(0);
+}
+
+ATF_TC(copy_past_end);
+ATF_TC_HEAD(copy_past_end, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A copy past the end of the memory keeps the swap charge");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(copy_past_end, tc)
+{
+	static const size_t gaps[] = { 2, 5 };
+	rlim_t after, before;
+	pid_t meter, pid;
+	int i, status, sv[2];
+	char c;
+
+	/*
+	 * A process that forks changes its own swap charge, so another
+	 * process reads the charge of the user, before and after.
+	 */
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	meter = fork();
+	ATF_REQUIRE(meter >= 0);
+	if (meter == 0) {
+		(void)close(sv[0]);
+		if (setuid(TEST_UID) != 0 || read(sv[1], &c, 1) != 1 ||
+		    getrlimitusage(RLIMIT_SWAP, 0, &before) != 0 ||
+		    write(sv[1], &c, 1) != 1 || read(sv[1], &c, 1) != 1 ||
+		    getrlimitusage(RLIMIT_SWAP, 0, &after) != 0)
+			_exit(1);
+		_exit(before == after ? 0 : 2);
+	}
+	ATF_REQUIRE(close(sv[1]) == 0);
+	ATF_REQUIRE(write(sv[0], "", 1) == 1);
+	ATF_REQUIRE(read(sv[0], &c, 1) == 1);
+	for (i = 0; i < 80; i++) {
+		pid = fork();
+		ATF_REQUIRE(pid >= 0);
+		if (pid == 0)
+			map_behind(gaps[i % 2], i % 4 >= 2);
+		ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+		if (status != 0)
+			break;
+	}
+	ATF_CHECK_MSG(status == 0, "process %d: status %#x", i, status);
+	ATF_REQUIRE(write(sv[0], "", 1) == 1);
+	ATF_REQUIRE(waitpid(meter, &status, 0) == meter);
+	ATF_CHECK_MSG(status == 0, "swap charge: status %#x", status);
+}
+
+/*
+ * A child has shared memory, and the parent maps other memory behind it
+ * later.  The copy of the child has the shared memory only.
+ */
+static void
+copy_neighbor_flags(int flags)
+{
+	char *p, *q, *r;
+	size_t pg;
+	pid_t pid;
+	int status, sv[2];
+	char c;
+
+	pg = pagesize();
+	p = map_with_room(pg, pg);
+	ATF_REQUIRE(mmap(p, pg, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_FIXED | flags, -1, 0) == p);
+	ATF_REQUIRE(minherit(p, pg, INHERIT_SHARE) == 0);
+	p[0] = 1;
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(sv[0]);
+		if (read(sv[1], &c, 1) != 1)
+			_exit(1);
+		q = mremap(p, 0, 2 * pg, MAYMOVE);
+		if (q == MAP_FAILED || q[0] != 1)
+			_exit(2);
+		_exit(touch_signal(q + pg) == SIGBUS ? 0 : 3);
+	}
+	r = mmap(p + pg, pg, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_FIXED | flags, -1, 0);
+	ATF_REQUIRE(r == p + pg);
+	r[0] = 7;
+	ATF_REQUIRE(write(sv[0], "", 1) == 1);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK_MSG(status == 0, "flags %#x: child status %#x", flags,
+	    status);
+	ATF_CHECK_MSG(r[0] == 7, "flags %#x: the child wrote %d", flags, r[0]);
+	ATF_REQUIRE(close(sv[0]) == 0);
+	ATF_REQUIRE(close(sv[1]) == 0);
+}
+
+ATF_TC_WITHOUT_HEAD(copy_neighbor);
+ATF_TC_BODY(copy_neighbor, tc)
+{
+
+	copy_neighbor_flags(MAP_SHARED);
+	copy_neighbor_flags(MAP_PRIVATE);
+}
+
+ATF_TC_WITHOUT_HEAD(copy_private_neighbor);
+ATF_TC_BODY(copy_private_neighbor, tc)
+{
+	char *p, *q;
+	size_t pg;
+	pid_t pid;
+	int status;
+
+	pg = pagesize();
+	p = map_anon(2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+	fill(p, 2 * pg, 50);
+	ATF_REQUIRE(minherit(p, pg, INHERIT_SHARE) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (minherit(p, 2 * pg, INHERIT_SHARE) != 0)
+			_exit(1);
+		q = mremap(p, 0, 2 * pg, MAYMOVE);
+		if (q == MAP_FAILED || q[0] != 50)
+			_exit(2);
+		_exit(touch_signal(q + pg) == SIGBUS ? 0 : 3);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK_MSG(status == 0, "child status %#x", status);
+	ATF_CHECK(check(p, 2 * pg, 50));
+}
+
+/* Check a copy: "valid" pages from "seed" on, and SIGBUS for the others. */
+static void
+check_copy(char *q, size_t valid, size_t pages, int seed)
+{
+	size_t i, pg;
+
+	pg = pagesize();
+	ATF_REQUIRE_MSG(q != MAP_FAILED, "mremap: %s", strerror(errno));
+	ATF_CHECK(check(q, valid * pg, seed));
+	for (i = 0; i < pages; i++)
+		ATF_CHECK_EQ_MSG(i < valid ? 0 : SIGBUS,
+		    touch_signal(q + i * pg), "page %zu", i);
+	ATF_REQUIRE(munmap(q, pages * pg) == 0);
+}
+
+ATF_TC_WITHOUT_HEAD(copy_parts);
+ATF_TC_BODY(copy_parts, tc)
+{
+	char *p, *q;
+	size_t pg;
+	pid_t pid;
+
+	pg = pagesize();
+
+	/* From the third page, and over a range that is in use. */
+	p = map_anon(4 * pg, PROT_READ | PROT_WRITE, MAP_SHARED);
+	fill(p, 4 * pg, 30);
+	check_copy(mremap(p + 2 * pg, 0, 4 * pg, MAYMOVE), 2, 4, 32);
+	fill(p, 4 * pg, 30);
+	q = map_anon(6 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+	ATF_CHECK(mremap(p + pg, 0, 6 * pg, FIXED, q) == q);
+	check_copy(q, 3, 6, 31);
+
+	/* Without the first page, and then without the third one. */
+	fill(p, 4 * pg, 30);
+	ATF_REQUIRE(munmap(p, pg) == 0);
+	check_copy(mremap(p + pg, 0, 4 * pg, MAYMOVE), 3, 4, 31);
+	fill(p + pg, 3 * pg, 31);
+	ATF_REQUIRE(munmap(p + 2 * pg, pg) == 0);
+	check_copy(mremap(p + pg, 0, 3 * pg, MAYMOVE), 1, 3, 31);
+	ATF_CHECK(check(p + 3 * pg, pg, 33));
+
+	/* Two parts with other advice, and two with other protections. */
+	p = map_anon(4 * pg, PROT_READ | PROT_WRITE, MAP_SHARED);
+	fill(p, 4 * pg, 40);
+	ATF_REQUIRE(madvise(p + 2 * pg, 2 * pg, MADV_NOCORE) == 0);
+	check_copy(mremap(p, 0, 5 * pg, MAYMOVE), 4, 5, 40);
+	fill(p, 4 * pg, 40);
+	ATF_REQUIRE(mprotect(p + 3 * pg, pg, PROT_READ) == 0);
+	check_copy(mremap(p, 0, 4 * pg, MAYMOVE), 3, 4, 40);
+
+	/* Memory that a fork made copy-on-write is not shared. */
+	p = map_anon(pg, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+	p[0] = 1;
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(0);
+	p[0] = 2;
+	ATF_REQUIRE(waitpid(pid, NULL, 0) == pid);
+	ATF_REQUIRE(minherit(p, pg, INHERIT_SHARE) == 0);
+	ATF_CHECK_ERRNO(EINVAL, mremap(p, 0, 2 * pg, MAYMOVE) == MAP_FAILED);
+}
+
+ATF_TC_WITHOUT_HEAD(copy_empty);
+ATF_TC_BODY(copy_empty, tc)
+{
+	struct rlimit rl;
+	char *p, *q;
+	size_t pg;
+	pid_t pid;
+	int status;
+
+	pg = pagesize();
+	p = map_anon(pg, PROT_READ | PROT_WRITE, MAP_SHARED);
+	p[0] = 1;
+	q = mremap(p, 0, 4 * pg, MAYMOVE);
+	ATF_REQUIRE_MSG(q != MAP_FAILED, "mremap: %s", strerror(errno));
+
+	/* The pages without memory stay so after mprotect(2) and fork(2). */
+	ATF_REQUIRE(mprotect(q, 4 * pg, PROT_READ) == 0);
+	ATF_REQUIRE(mprotect(q, 4 * pg, PROT_READ | PROT_WRITE) == 0);
+	ATF_CHECK_EQ(SIGBUS, touch_signal(q + pg));
+	ATF_REQUIRE(minherit(q, 4 * pg, INHERIT_COPY) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(q[0] == 1 && *(volatile char *)(q + pg) == 0 ? 0 : 1);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGBUS);
+
+	/* They cannot be locked, and a core dump does not fail. */
+	q = mremap(p, 0, 4 * pg, MAYMOVE);
+	ATF_REQUIRE(q != MAP_FAILED);
+	ATF_CHECK_ERRNO(ENOMEM, mlock(q + pg, 3 * pg) != 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		abort();
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+
+	/* They count for the limit of the address space. */
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		rl.rlim_cur = rl.rlim_max = 1024 * pg;
+		if (setrlimit(RLIMIT_VMEM, &rl) != 0)
+			_exit(1);
+		_exit(mremap(p, 0, 1025 * pg, MAYMOVE) == MAP_FAILED &&
+		    errno == ENOMEM ? 0 : 2);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK_EQ(0, status);
 }
 
 ATF_TC_WITHOUT_HEAD(copy_shm);
@@ -1195,7 +1514,13 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fixed);
 	ATF_TP_ADD_TC(tp, dontunmap_private);
 	ATF_TP_ADD_TC(tp, dontunmap_shared);
+	ATF_TP_ADD_TC(tp, dontunmap_joined);
 	ATF_TP_ADD_TC(tp, copy_shared_anon);
+	ATF_TP_ADD_TC(tp, copy_neighbor);
+	ATF_TP_ADD_TC(tp, copy_private_neighbor);
+	ATF_TP_ADD_TC(tp, copy_past_end);
+	ATF_TP_ADD_TC(tp, copy_parts);
+	ATF_TP_ADD_TC(tp, copy_empty);
 	ATF_TP_ADD_TC(tp, copy_shm);
 	ATF_TP_ADD_TC(tp, file_shared);
 	ATF_TP_ADD_TC(tp, file_private);

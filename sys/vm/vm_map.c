@@ -5097,16 +5097,22 @@ vm_map_mremap_rewire(vm_map_t map, vm_offset_t start, vm_offset_t end,
 /*
  * mremap(2) with an old size of 0: map "new_size" bytes of the object of a
  * shared mapping a second time, from the offset of "old_start".
+ *
+ * vm_object_coalesce() can put the memory of other mappings into the same
+ * anonymous object, so of such an object map only what the old mapping has.
+ * An empty object, which is not anonymous and so never grows, backs the rest.
+ * A fault there finds no page, as past the end of a shared memory object.
  */
 static int
 vm_map_mremap_copy(vm_map_t map, vm_offset_t old_start, vm_size_t new_size,
     int flags, vm_offset_t *addrp)
 {
 	struct vm_map_entry tmpl;
-	vm_map_entry_t entry;
-	vm_object_t object;
+	vm_map_entry_t entry, last, next;
+	vm_object_t empty, object;
 	vm_ooffset_t offset;
 	vm_offset_t addr, mask;
+	vm_size_t size;
 	u_int bidx;
 	int error, find_space, rv;
 	bool update_anon;
@@ -5159,8 +5165,22 @@ vm_map_mremap_copy(vm_map_t map, vm_offset_t old_start, vm_size_t new_size,
 	 * does not free pages that the new mapping uses.
 	 */
 	tmpl = *entry;
+	size = new_size;
 	vm_object_reference(object);
 	if ((object->flags & OBJ_ANON) != 0) {
+		for (last = entry; last->end - old_start < new_size;
+		    last = next) {
+			next = vm_map_entry_succ(last);
+			if (next->start != last->end ||
+			    next->object.vm_object != object ||
+			    next->offset != last->offset +
+			    (last->end - last->start) ||
+			    next->protection != entry->protection ||
+			    next->max_protection != entry->max_protection ||
+			    !vm_map_entry_shared(next))
+				break;
+		}
+		size = MIN(new_size, last->end - old_start);
 		VM_OBJECT_WLOCK(object);
 		vm_object_clear_flag(object, OBJ_ONEMAPPING);
 		VM_OBJECT_WUNLOCK(object);
@@ -5168,8 +5188,16 @@ vm_map_mremap_copy(vm_map_t map, vm_offset_t old_start, vm_size_t new_size,
 	if ((flags & MREMAP_FIXED) != 0)
 		(void)vm_map_delete(map, addr, addr + new_size);
 	rv = vm_map_mremap_insert(map, &tmpl, object, offset, addr,
-	    addr + new_size);
+	    addr + size);
 	KASSERT(rv == KERN_SUCCESS, ("%s: insert failed %d", __func__, rv));
+	if (size < new_size) {
+		empty = vm_pager_allocate(OBJT_SWAP, NULL, 0, VM_PROT_DEFAULT,
+		    0, NULL);
+		rv = vm_map_mremap_insert(map, &tmpl, empty, 0, addr + size,
+		    addr + new_size);
+		KASSERT(rv == KERN_SUCCESS, ("%s: insert failed %d", __func__,
+		    rv));
+	}
 	*addrp = addr;
 	return (0);
 }
@@ -5186,8 +5214,8 @@ vm_map_mremap_range(vm_map_t map, vm_offset_t old_start, vm_size_t old_size,
 	vm_map_entry_t entry, first, last;
 	vm_object_t object, orig;
 	vm_ooffset_t offset;
-	vm_offset_t addr, mask, new_end, old_end, run_end, start;
-	vm_size_t added, charge, grow, run_size, split;
+	vm_offset_t addr, mask, new_end, old_end, run_end, start, va;
+	vm_size_t added, charge, grow, run_size, size, split;
 	u_int bidx;
 	int cow, error, find_space, rv;
 	bool move, update_anon, wired;
@@ -5379,23 +5407,25 @@ vm_map_mremap_range(vm_map_t map, vm_offset_t old_start, vm_size_t old_size,
 		map->anon_loc = addr;
 
 	if ((flags & MREMAP_DONTUNMAP) != 0) {
-		if (!vm_map_lookup_entry(map, addr, &entry))
-			panic("%s: map %p has no entry at %#jx", __func__, map,
-			    (uintmax_t)addr);
-		for (; entry->start < addr + old_size;
-		    entry = vm_map_entry_succ(entry)) {
+		/* An insert can merge the entries at both ends of its range. */
+		for (va = addr; va < addr + old_size; va += size) {
+			if (!vm_map_lookup_entry(map, va, &entry))
+				panic("%s: map %p has no entry at %#jx",
+				    __func__, map, (uintmax_t)va);
 			tmpl = *entry;
-			start = entry->start - addr + old_start;
+			size = MIN(entry->end, addr + old_size) - va;
+			start = va - addr + old_start;
 			if (vm_map_entry_shared(entry)) {
 				vm_object_reference(entry->object.vm_object);
 				rv = vm_map_mremap_insert(map, &tmpl,
-				    entry->object.vm_object, entry->offset,
-				    start, start + (entry->end - entry->start));
+				    entry->object.vm_object,
+				    entry->offset + (va - entry->start),
+				    start, start + size);
 				KASSERT(rv == KERN_SUCCESS,
 				    ("%s: insert failed %d", __func__, rv));
 			} else {
 				vm_map_mremap_zero(map, &tmpl, start,
-				    start + (entry->end - entry->start));
+				    start + size);
 			}
 		}
 	}
