@@ -915,8 +915,6 @@
             wg
             ..
         ..
-        net80211
-        ..
         netgraph
         ..
         netinet
