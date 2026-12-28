@@ -734,7 +734,8 @@ in_pcbbindif_ifp(uint32_t bindif)
 	struct ifnet *ifp;
 
 	ifp = ifnet_byindex(bindif & 0xffff);
-	if (ifp != NULL && in_pcbbindif_id(ifp) != bindif)
+	if (ifp != NULL && (in_pcbbindif_id(ifp) != bindif ||
+	    (if_getflags(ifp) & IFF_DYING) != 0))
 		ifp = NULL;
 	return (ifp);
 }

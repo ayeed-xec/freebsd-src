@@ -444,6 +444,7 @@ if_link_ifnet(struct ifnet *ifp)
 	MPASS(ifp->if_vnet == curvnet);
 	MPASS(ifindex_table[ifp->if_index].ife_ifnet == ifp);
 
+	ifp->if_flags &= ~IFF_DYING;
 	CK_STAILQ_INSERT_TAIL(&V_ifnet, ifp, if_link);
 #ifdef VIMAGE
 	curvnet->vnet_ifcnt++;
@@ -1288,7 +1289,9 @@ if_vmove(struct ifnet *ifp, struct vnet *new_vnet)
 	/*
 	 * Detach from current vnet, but preserve LLADDR info, do not
 	 * mark as dead etc. so that the ifnet can be reattached later.
+	 * if_link_ifnet() clears IFF_DYING.
 	 */
+	ifp->if_flags |= IFF_DYING;
 	if_detach_internal(ifp, true);
 
 	/*

@@ -477,6 +477,34 @@ tcp_mtu6_cleanup()
 	vnet_cleanup
 }
 
+atf_test_case move cleanup
+move_head()
+{
+	atf_set descr "A bound socket sends on an interface after a move"
+	atf_set require.user root
+}
+move_body()
+{
+	setup
+	atf_check ifconfig ${X}a -vnet h
+	atf_check -o match:"${X}a: flags" ifconfig ${X}a
+	atf_check ifconfig ${X}a vnet h
+	jexec h ifconfig ${X}a 198.51.100.1/24 up
+	jexec h ifconfig ${X}a inet6 2001:db8:1::1/64 no_dad
+	start p r recv - 4444 1 3
+	atf_check jexec h $H send ${X}a 198.51.100.2 4444
+	wait
+	atf_check -o inline:"ready\nfrom 198.51.100.1\n" cat r
+	start p r6 recv - 4445 1 3 lb6
+	atf_check jexec h $H send6 ${X}a 2001:db8:1::2 4445
+	wait
+	atf_check -o inline:"ready\nfrom 2001:db8:1::1\n" cat r6
+}
+move_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case options
@@ -494,4 +522,5 @@ atf_init_test_cases()
 	atf_add_test_case tcp_mtu
 	atf_add_test_case tcp_mss
 	atf_add_test_case tcp_mtu6
+	atf_add_test_case move
 }
