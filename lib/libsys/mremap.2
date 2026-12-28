@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 19, 2026
+.Dd December 28, 2026
 .Dt MREMAP 2
 .Os
 .Sh NAME
@@ -124,6 +124,12 @@ maps.
 The old mapping does not change.
 This needs
 .Dv MREMAP_MAYMOVE .
+For anonymous memory, the second mapping has only the pages of the object
+that the process has mapped from
+.Fa old_address
+on without a gap, as shared memory with the same protection.
+A reference to a page past them raises
+.Dv SIGBUS .
 .Pp
 The call does not change executable mappings, stacks that grow down and
 their guard pages, guards made with
@@ -230,6 +236,11 @@ system call first appeared in the freebsd-android-native fork of
 .Fx 15.1 .
 .Sh BUGS
 The call does not move executable mappings.
+A second mapping of anonymous memory does not have the pages that the process
+unmapped from the old mapping before.
+If that second mapping is larger than the old one, a later call for all of it
+fails with
+.Er EFAULT .
 A private file mapping that has a private copy of a page cannot grow.
 A moved page is mapped again at its first reference, not at the move.
 The
