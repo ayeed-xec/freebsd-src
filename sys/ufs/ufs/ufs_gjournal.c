@@ -154,6 +154,4 @@ ufs_gjournal_close(struct vnode *vp)
 	if (ip->i_nlink > 0)
 		return;
 	ufs_gjournal_modref(vp, -1);
-	/* ufs_inactive() can come here again after a suspension. */
-	vp->v_vflag &= ~VV_DELETED;
 }

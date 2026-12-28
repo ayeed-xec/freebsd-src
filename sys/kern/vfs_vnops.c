@@ -129,7 +129,6 @@ const struct fileops vnops = {
 
 const u_int io_hold_cnt = 16;
 static int vn_open_tmpfile(struct nameidata *, int, int, u_int, struct ucred *);
-static int vn_freeze(struct vnode *, u_long, struct ucred *);
 
 MALLOC_DEFINE(M_TMPFILE, "tmpfile", "unnamed file directory paths");
 
@@ -723,12 +722,7 @@ vn_close1(struct vnode *vp, int flags, struct ucred *file_cred,
 	lock_flags = vp->v_type != VFIFO && MNT_EXTENDED_SHARED(vp->v_mount) ?
 	    LK_SHARED : LK_EXCLUSIVE;
 
-	/*
-	 * A close does not write to a frozen file system, and the thread
-	 * that froze it must be able to exit, so do not wait for the thaw.
-	 */
-	if (vn_start_write(vp, &mp, V_WAIT | V_NOWAITFROZEN) != 0)
-		mp = NULL;
+	vn_start_write(vp, &mp, V_WAIT);
 	vn_lock(vp, lock_flags | LK_RETRY);
 	AUDIT_ARG_VNODE1(vp);
 	if ((flags & (FWRITE | FOPENFAILED)) == FWRITE) {
@@ -2042,9 +2036,6 @@ vn_ioctl(struct file *fp, u_long com, void *data, struct ucred *active_cred,
 		case FIONBIO:
 		case FIOASYNC:
 			return (0);
-		case FIOFREEZE:
-		case FIOTHAW:
-			return (vn_freeze(vp, com, active_cred));
 		default:
 			return (VOP_IOCTL(vp, com, data, fp->f_flag,
 			    active_cred, td));
@@ -2271,9 +2262,7 @@ vn_start_write_refed(struct mount *mp, int flags)
 		}
 		mflags |= PRI_MAX_KERN;
 		while ((mp->mnt_kern_flag & MNTK_SUSPEND) != 0) {
-			if ((flags & V_NOWAIT) != 0 ||
-			    ((flags & V_NOWAITFROZEN) != 0 &&
-			    (mp->mnt_kern_flag & MNTK_FROZEN) != 0)) {
+			if ((flags & V_NOWAIT) != 0) {
 				error = EWOULDBLOCK;
 				goto unlock;
 			}
@@ -2329,7 +2318,7 @@ vn_start_write(struct vnode *vp, struct mount **mpp, int flags)
 		vfs_ref(mp);
 
 	error = vn_start_write_refed(mp, flags);
-	if (error != 0 && (flags & (V_NOWAIT | V_NOWAITFROZEN)) == 0)
+	if (error != 0 && (flags & V_NOWAIT) == 0)
 		*mpp = NULL;
 	return (error);
 }
@@ -2480,12 +2469,6 @@ vfs_write_suspend(struct mount *mp, int flags)
 		MNT_IUNLOCK(mp);
 		return (EALREADY);
 	}
-	if ((flags & VS_NOWAIT) != 0 &&
-	    (mp->mnt_kern_flag & MNTK_SUSPEND) != 0) {
-		vfs_op_exit_locked(mp);
-		MNT_IUNLOCK(mp);
-		return (EBUSY);
-	}
 	while (mp->mnt_kern_flag & MNTK_SUSPEND)
 		msleep(&mp->mnt_flag, MNT_MTX(mp), PRI_MAX_KERN, "wsuspfs", 0);
 
@@ -2529,7 +2512,7 @@ vfs_write_resume(struct mount *mp, int flags)
 	if ((mp->mnt_kern_flag & MNTK_SUSPEND) != 0) {
 		KASSERT(mp->mnt_susp_owner == curthread, ("mnt_susp_owner"));
 		mp->mnt_kern_flag &= ~(MNTK_SUSPEND | MNTK_SUSPEND2 |
-				       MNTK_SUSPENDED | MNTK_FROZEN);
+				       MNTK_SUSPENDED);
 		mp->mnt_susp_owner = NULL;
 		wakeup(&mp->mnt_writeopcount);
 		wakeup(&mp->mnt_flag);
@@ -2583,107 +2566,6 @@ vfs_write_suspend_umnt(struct mount *mp)
 	MNT_IUNLOCK(mp);
 	curthread->td_pflags |= TDP_IGNSUSP;
 	return (0);
-}
-
-/*
- * A frozen mount stays suspended until it is thawed or forcibly
- * unmounted; the suspension is not tied to the thread, the file or the
- * process that asked for it.
- *
- * Hold no lock over the I/O here and in vfs_thaw().  The device of the
- * file system can be a file on another frozen one, and then the I/O waits
- * for the thaw of that one.
- */
-static int
-vfs_freeze(struct mount *mp)
-{
-	struct mount *wmp;
-	int error;
-
-	if ((mp->mnt_flag & MNT_LOCAL) == 0)
-		return (EOPNOTSUPP);
-	if (vfs_busy(mp, MBF_NOWAIT) != 0)
-		return (EBUSY);
-
-	/* VFS_SYNC(9) does not write the dirty pages of mapped files. */
-	wmp = mp;
-	if (vn_start_write(NULL, &wmp, V_NOWAIT) != 0) {
-		vfs_unbusy(mp);
-		return (EBUSY);
-	}
-	if ((mp->mnt_flag & MNT_RDONLY) == 0)
-		vfs_periodic(mp, MNT_WAIT);
-	vn_finished_write(mp);
-
-	error = vfs_write_suspend(mp, VS_SKIP_UNMOUNT | VS_NOWAIT);
-	if (error != 0) {
-		vfs_unbusy(mp);
-		return (error);
-	}
-
-	/*
-	 * Only a file system that stops its own writes in VFS_SYNC(9)
-	 * with MNT_SUSPEND sets MNTK_SUSPENDED.  Others would still
-	 * modify the disk, so do not report them as frozen.
-	 */
-	MNT_ILOCK(mp);
-	if ((mp->mnt_kern_flag & MNTK_SUSPENDED) == 0) {
-		MNT_IUNLOCK(mp);
-		vfs_write_resume(mp, 0);
-		vfs_unbusy(mp);
-		return (EOPNOTSUPP);
-	}
-	mp->mnt_kern_flag |= MNTK_FROZEN;
-	/* The suspending thread may exit before the thaw. */
-	mp->mnt_susp_owner = NULL;
-	/* Let the V_NOWAITFROZEN sleepers in vn_start_write() return. */
-	wakeup(&mp->mnt_flag);
-	MNT_IUNLOCK(mp);
-	return (0);
-}
-
-int
-vfs_thaw(struct mount *mp)
-{
-
-	MNT_ILOCK(mp);
-	if ((mp->mnt_kern_flag & MNTK_FROZEN) == 0) {
-		MNT_IUNLOCK(mp);
-		return (EINVAL);
-	}
-	/* Only one thread thaws.  The others can wait for the resume. */
-	mp->mnt_kern_flag &= ~MNTK_FROZEN;
-	mp->mnt_susp_owner = curthread;
-	MNT_IUNLOCK(mp);
-	vfs_write_resume(mp, 0);
-	vfs_unbusy(mp);
-	return (0);
-}
-
-static int
-vn_freeze(struct vnode *vp, u_long com, struct ucred *cred)
-{
-	struct mount *mp;
-	int error;
-
-	/*
-	 * A jail could freeze a file system that the host and other
-	 * jails share.
-	 */
-	if (jailed(cred))
-		return (EPERM);
-	error = priv_check_cred(cred, PRIV_VFS_MOUNT);
-	if (error != 0)
-		return (error);
-	mp = vfs_ref_from_vp(vp);
-	if (mp == NULL)
-		return (EBADF);
-	if (com == FIOFREEZE)
-		error = vfs_freeze(mp);
-	else
-		error = vfs_thaw(mp);
-	vfs_rel(mp);
-	return (error);
 }
 
 /*
