@@ -1545,11 +1545,6 @@ kern_mknodat(struct thread *td, int fd, const char *path, enum uio_seg pathseg,
 	case S_IFWHT:
 		error = priv_check(td, PRIV_VFS_MKNOD_WHT);
 		break;
-	case 0:
-	case S_IFREG:
-	case S_IFSOCK:
-		error = 0;
-		break;
 	case S_IFIFO:
 		if (dev == 0)
 			return (kern_mkfifoat(td, fd, path, pathseg, mode));
@@ -1584,34 +1579,15 @@ restart:
 		VATTR_NULL(&vattr);
 		vattr.va_mode = (mode & ALLPERMS) &
 		    ~td->td_proc->p_pd->pd_cmask;
+		vattr.va_rdev = dev;
 		whiteout = 0;
 
 		switch (mode & S_IFMT) {
 		case S_IFCHR:
 			vattr.va_type = VCHR;
-			vattr.va_rdev = dev;
 			break;
 		case S_IFBLK:
 			vattr.va_type = VBLK;
-			vattr.va_rdev = dev;
-			break;
-		case 0:
-		case S_IFREG:
-			/*
-			 * As for open(2) with O_CREAT | O_EXCL, an unprivileged
-			 * user may make an empty file, without the sticky bit.
-			 */
-			vattr.va_type = VREG;
-			vattr.va_mode &= ~S_ISTXT;
-			vattr.va_vaflags |= VA_EXCLUSIVE;
-			break;
-		case S_IFSOCK:
-			/*
-			 * A socket node with no socket bound to it, as bind(2)
-			 * leaves one after the socket is closed.
-			 */
-			vattr.va_type = VSOCK;
-			vattr.va_mode &= ~S_ISTXT;
 			break;
 		case S_IFWHT:
 			whiteout = 1;
@@ -1635,9 +1611,6 @@ restart:
 	if (error == 0) {
 		if (whiteout)
 			error = VOP_WHITEOUT(nd.ni_dvp, &nd.ni_cnd, CREATE);
-		else if (vattr.va_type == VREG || vattr.va_type == VSOCK)
-			error = VOP_CREATE(nd.ni_dvp, &nd.ni_vp, &nd.ni_cnd,
-			    &vattr);
 		else {
 			error = VOP_MKNOD(nd.ni_dvp, &nd.ni_vp,
 						&nd.ni_cnd, &vattr);
