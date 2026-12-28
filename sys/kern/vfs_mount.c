@@ -2208,18 +2208,6 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 		return (error);
 	}
 
-	/*
-	 * A frozen mount stays suspended until it is thawed.  A forced
-	 * unmount, as done at shutdown, thaws it.
-	 */
-	if ((mp->mnt_kern_flag & MNTK_FROZEN) != 0) {
-		if ((flags & MNT_FORCE) == 0) {
-			vfs_rel(mp);
-			return (EBUSY);
-		}
-		(void)vfs_thaw(mp);
-	}
-
 	if (recursive_forced_unmount && ((flags & MNT_FORCE) != 0))
 		flags |= MNT_RECURSE;
 
@@ -2309,20 +2297,7 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 
 	vfs_op_enter(mp);
 
-	/*
-	 * A freeze can start after the check above.  Do not wait for its
-	 * thaw with the covered vnode locked: a thaw by path needs that
-	 * lock.
-	 */
-	if (vn_start_write(NULL, &mp, V_WAIT | V_NOWAITFROZEN) != 0) {
-		vfs_op_exit(mp);
-		if (coveredvp != NULL) {
-			VOP_UNLOCK(coveredvp);
-			vdrop(coveredvp);
-		}
-		vfs_rel(mp);
-		return (EBUSY);
-	}
+	vn_start_write(NULL, &mp, V_WAIT);
 	MNT_ILOCK(mp);
 	if ((mp->mnt_kern_flag & MNTK_UNMOUNT) != 0 ||
 	    (mp->mnt_flag & MNT_UPDATE) != 0 ||
