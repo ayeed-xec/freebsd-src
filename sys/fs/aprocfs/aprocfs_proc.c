@@ -115,7 +115,8 @@ struct aprocfs_tdpick {
 };
 
 struct aprocfs_mapsctx {
-	struct sbuf		*mc_out;
+	struct aprocfs_mapspos	*mc_pos;
+	struct uio		*mc_uio;
 	vm_offset_t		 mc_shp;
 };
 
@@ -135,8 +136,6 @@ static int	aprocfs_do_fd(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_fdinfo(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
-static int	aprocfs_do_maps(struct thread *td,
-		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_mounts(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_netlink(struct thread *td,
@@ -149,6 +148,7 @@ static int	aprocfs_do_status(struct thread *td,
 		    const struct aprocfs_key *key, struct sbuf *sb);
 static int	aprocfs_do_version(struct thread *td, struct sbuf *sb);
 static int	aprocfs_maps_drain(void *arg, const char *data, int len);
+static int	aprocfs_maps_give(struct aprocfs_mapsctx *mc);
 static void	aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 		    const struct kinfo_vmentry *kve);
 static void	aprocfs_mntfield(struct sbuf *sb, const char *s);
@@ -214,8 +214,6 @@ aprocfs_fill(struct thread *td, const struct aprocfs_key *key,
 		return (aprocfs_do_cmdline(td, key, sb));
 	case APROCFS_COMM:
 		return (aprocfs_do_comm(td, key, sb));
-	case APROCFS_MAPS:
-		return (aprocfs_do_maps(td, key, sb));
 	case APROCFS_STAT:
 		return (aprocfs_do_stat(td, key, sb));
 	case APROCFS_STATUS:
@@ -421,6 +419,7 @@ aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
     struct sbuf *sb)
 {
 	struct mount *mp, *nmp;
+	struct sbuf *out;
 	struct statfs *sp;
 	struct ucred *cred;
 	struct proc *p;
@@ -431,6 +430,8 @@ aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
 		return (error);
 	cred = crhold(p->p_ucred);
 	PROC_UNLOCK(p);
+	/* A write to sb can wait for the reader: not with a mount busy. */
+	out = sbuf_new_auto();
 	sp = malloc(sizeof(*sp), M_APROCFS, M_WAITOK);
 	mtx_lock(&mountlist_mtx);
 	for (mp = TAILQ_FIRST(&mountlist); mp != NULL; mp = nmp) {
@@ -451,21 +452,21 @@ aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
 		}
 		*sp = mp->mnt_stat;
 		prison_enforce_statfs(cred, mp, sp);
-		aprocfs_mntfield(sb, sp->f_mntfromname);
-		sbuf_putc(sb, ' ');
-		aprocfs_mntfield(sb, sp->f_mntonname);
-		sbuf_putc(sb, ' ');
-		aprocfs_mntfield(sb, sp->f_fstypename);
-		sbuf_cat(sb, (sp->f_flags & MNT_RDONLY) != 0 ? " ro" : " rw");
+		aprocfs_mntfield(out, sp->f_mntfromname);
+		sbuf_putc(out, ' ');
+		aprocfs_mntfield(out, sp->f_mntonname);
+		sbuf_putc(out, ' ');
+		aprocfs_mntfield(out, sp->f_fstypename);
+		sbuf_cat(out, (sp->f_flags & MNT_RDONLY) != 0 ? " ro" : " rw");
 		if ((sp->f_flags & MNT_NOSUID) != 0)
-			sbuf_cat(sb, ",nosuid");
+			sbuf_cat(out, ",nosuid");
 		if ((sp->f_flags & MNT_NOEXEC) != 0)
-			sbuf_cat(sb, ",noexec");
+			sbuf_cat(out, ",noexec");
 		if ((sp->f_flags & MNT_SYNCHRONOUS) != 0)
-			sbuf_cat(sb, ",sync");
+			sbuf_cat(out, ",sync");
 		if ((sp->f_flags & MNT_NOATIME) != 0)
-			sbuf_cat(sb, ",noatime");
-		sbuf_cat(sb, " 0 0\n");
+			sbuf_cat(out, ",noatime");
+		sbuf_cat(out, " 0 0\n");
 		mtx_lock(&mountlist_mtx);
 		nmp = TAILQ_NEXT(mp, mnt_list);
 		vfs_unbusy(mp);
@@ -473,7 +474,11 @@ aprocfs_do_mounts(struct thread *td, const struct aprocfs_key *key,
 	mtx_unlock(&mountlist_mtx);
 	free(sp, M_APROCFS);
 	crfree(cred);
-	return (0);
+	error = sbuf_finish(out);
+	if (error == 0)
+		sbuf_cat(sb, sbuf_data(out));
+	sbuf_delete(out);
+	return (error);
 }
 
 /* A field of mounts, with the octal escapes that getmntent(3) undoes. */
@@ -1434,7 +1439,7 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 	u_int devmaj, devmin;
 	bool cow, named, shared;
 
-	sb = mc->mc_out;
+	sb = mc->mc_pos->mp_line;
 	name = "";
 	cow = (kve->kve_flags & KVME_FLAG_COW) != 0;
 	named = false;
@@ -1509,28 +1514,75 @@ aprocfs_maps_line(struct aprocfs_mapsctx *mc,
 	sbuf_putc(sb, '\n');
 }
 
+/* Give the rest of the last line to the reader. */
+static int
+aprocfs_maps_give(struct aprocfs_mapsctx *mc)
+{
+	struct aprocfs_mapspos *pos;
+	size_t len, n;
+	ssize_t resid;
+	int error;
+
+	pos = mc->mc_pos;
+	len = sbuf_len(pos->mp_line) - pos->mp_done;
+	n = MIN(len, pos->mp_skip);
+	pos->mp_done += n;
+	pos->mp_skip -= n;
+	n = MIN(len - n, mc->mc_uio->uio_resid);
+	if (n > 0) {
+		resid = mc->mc_uio->uio_resid;
+		error = uiomove(sbuf_data(pos->mp_line) + pos->mp_done,
+		    (int)n, mc->mc_uio);
+		pos->mp_done += resid - mc->mc_uio->uio_resid;
+		if (error != 0)
+			return (error);
+	}
+	return (mc->mc_uio->uio_resid == 0 ? ENOBUFS : 0);
+}
+
 /*
  * kern_proc_vmmap_out() writes one kinfo_vmentry for each map entry, with
  * the map unlocked, into a buffer of one record.  Each drain is one record;
- * turn it into a line.  Stop when the reader has all that it asked for.
+ * turn it into a line, without the part of the address space that the reader
+ * has.  Stop when the reader has all that it asked for.
  */
 static int
 aprocfs_maps_drain(void *arg, const char *data, int len)
 {
 	struct aprocfs_mapsctx *mc;
+	struct aprocfs_mapspos *pos;
+	struct kinfo_vmentry *kve;
+	int error;
 
 	mc = arg;
+	pos = mc->mc_pos;
 	KASSERT(len == sizeof(struct kinfo_vmentry),
 	    ("aprocfs: partial kinfo_vmentry record of %d bytes", len));
-	aprocfs_maps_line(mc, (const struct kinfo_vmentry *)(const void *)data);
-	if (sbuf_error(mc->mc_out) != 0)
-		return (-sbuf_error(mc->mc_out));
-	return (len);
+	error = aprocfs_maps_give(mc);
+	if (error != 0)
+		return (-error);
+	kve = __DECONST(struct kinfo_vmentry *, (const void *)data);
+	if (kve->kve_end <= pos->mp_next)
+		return (len);
+	if (kve->kve_start < pos->mp_next) {
+		kve->kve_offset += pos->mp_next - kve->kve_start;
+		kve->kve_start = pos->mp_next;
+	}
+	sbuf_clear(pos->mp_line);
+	aprocfs_maps_line(mc, kve);
+	error = sbuf_finish(pos->mp_line);
+	if (error != 0)
+		return (-error);
+	pos->mp_done = 0;
+	pos->mp_next = kve->kve_end;
+	error = aprocfs_maps_give(mc);
+	return (error != 0 ? -error : len);
 }
 
-static int
-aprocfs_do_maps(struct thread *td, const struct aprocfs_key *key,
-    struct sbuf *sb)
+/* Read maps from the place pos. */
+int
+aprocfs_maps(struct thread *td, const struct aprocfs_key *key,
+    struct aprocfs_mapspos *pos, struct uio *uio)
 {
 	struct aprocfs_mapsctx mc;
 	struct sbuf rec;
@@ -1550,7 +1602,8 @@ aprocfs_do_maps(struct thread *td, const struct aprocfs_key *key,
 		free(buf, M_APROCFS);
 		return (0);
 	}
-	mc.mc_out = sb;
+	mc.mc_pos = pos;
+	mc.mc_uio = uio;
 	mc.mc_shp = (p->p_sysent->sv_flags & SV_SHP) != 0 ?
 	    p->p_vmspace->vm_shp_base : 0;
 	sbuf_new(&rec, buf, sizeof(struct kinfo_vmentry) + 1, SBUF_FIXEDLEN);
@@ -1559,5 +1612,7 @@ aprocfs_do_maps(struct thread *td, const struct aprocfs_key *key,
 	error2 = sbuf_finish(&rec);
 	sbuf_delete(&rec);
 	free(buf, M_APROCFS);
-	return (error != 0 ? error : error2);
+	if (error2 == ENOBUFS)
+		return (0);	/* The reader has all that it asked for. */
+	return (error2 != 0 ? error2 : error);
 }

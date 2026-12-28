@@ -68,6 +68,8 @@ static int
 aprocfs_mount(struct mount *mp)
 {
 	struct aprocfs_mount *amp;
+	const char *from;
+	int error;
 	bool pagemap;
 
 	if ((mp->mnt_flag & (MNT_UPDATE | MNT_ROOTFS)) != 0)
@@ -87,7 +89,9 @@ aprocfs_mount(struct mount *mp)
 	mp->mnt_kern_flag |= MNTK_LOOKUP_SHARED | MNTK_EXTENDED_SHARED;
 	MNT_IUNLOCK(mp);
 	vfs_getnewfsid(mp);
-	vfs_mountedfrom(mp, mp->mnt_vfc->vfc_name);
+	from = vfs_getopts(mp->mnt_optnew, "from", &error);
+	vfs_mountedfrom(mp, error == 0 && from[0] != '\0' ? from :
+	    mp->mnt_vfc->vfc_name);
 	return (0);
 }
 

@@ -38,8 +38,9 @@ MALLOC_DECLARE(M_APROCFS);
 /*
  * Node types.  The vnode of a node is identified by its key: the type, the
  * process, the thread, the descriptor, the flags and the interface or the
- * device.  No other state is kept; each operation looks the process or the
- * device up again.  The asysfs nodes use the same code.
+ * device.  Only maps keeps other state, struct aprocfs_mapspos; each operation
+ * looks the process or the device up again.  The asysfs nodes use the same
+ * code.
  */
 enum aprocfs_type {
 	APROCFS_NONE = 0,
@@ -167,8 +168,22 @@ struct aprocfs_key {
 	u_int			ak_id;		/* an interface or a device */
 };
 
+/*
+ * The place in a maps file where a read stopped.  The map can change before
+ * the next read, so that read cannot find its place by the offset alone.
+ */
+struct aprocfs_mapspos {
+	struct ucred	*mp_cred;	/* of the open file */
+	struct sbuf	*mp_line;	/* the last line */
+	size_t		 mp_done;	/* bytes of it that the reader has */
+	off_t		 mp_off;	/* the offset after the read */
+	off_t		 mp_skip;	/* bytes to skip */
+	vm_offset_t	 mp_next;	/* the end of the last entry */
+};
+
 struct aprocfs_node {
 	struct aprocfs_key	an_key;
+	struct aprocfs_mapspos	*an_mapspos;	/* the vnode interlock */
 };
 
 #define	VTOAPN(vp)	((struct aprocfs_node *)(vp)->v_data)
@@ -234,6 +249,8 @@ int	aprocfs_kpage_open(struct mount *mp);
 int	aprocfs_kpage_start(struct aprocfs_bin *ab);
 int	aprocfs_link(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
+int	aprocfs_maps(struct thread *td, const struct aprocfs_key *key,
+	    struct aprocfs_mapspos *pos, struct uio *uio);
 int	aprocfs_netfill(struct thread *td, const struct aprocfs_key *key,
 	    struct sbuf *sb);
 void	aprocfs_pagemap_end(struct thread *td, struct aprocfs_bin *ab);
