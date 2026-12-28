@@ -1797,7 +1797,7 @@ ieee80211_tdls_oper_request(struct ieee80211_vif *vif, uint8_t *addr,
 static __inline void
 wiphy_rfkill_set_hw_state(struct wiphy *wiphy, bool state)
 {
-	linuxkpi_wiphy_rfkill_set_hw_state(wiphy, state);
+	TODO();
 }
 
 static __inline void

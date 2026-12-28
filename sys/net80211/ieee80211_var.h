@@ -381,8 +381,7 @@ struct ieee80211com {
 	void			(*ic_update_chw)(struct ieee80211com *);
 
 	const struct debugnet80211_methods	*ic_debugnet_meth;
-	struct rfkill		*ic_rfkill;	/* radio switch, rfkill(4) */
-	uint64_t		ic_spare[6];
+	uint64_t		ic_spare[7];
 };
 
 struct ieee80211_aclator;
