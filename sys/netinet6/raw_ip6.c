@@ -712,6 +712,7 @@ rip6_detach(struct socket *so)
 	if (ip6_mrouter_done != NULL)
 		ip6_mrouter_done(so);
 	/* xxx: RSVP */
+	icmp_dgram_freeid(inp);
 	INP_WLOCK(inp);
 	free(inp->in6p_icmp6filt, M_PCB);
 	in_pcbfree(inp);
@@ -910,7 +911,9 @@ static int
 icmp6_dgram_bind(struct socket *so, struct sockaddr *nam, struct thread *td)
 {
 	struct sockaddr_in6 *addr = (struct sockaddr_in6 *)nam;
+	struct inpcb *inp = sotoinpcb(so);
 	struct sockaddr_in6 sin6;
+	struct in6_addr laddr = inp->in6p_laddr;
 	int error;
 
 	if (nam->sa_len != sizeof(sin6))
@@ -918,8 +921,14 @@ icmp6_dgram_bind(struct socket *so, struct sockaddr *nam, struct thread *td)
 	sin6 = *addr;
 	sin6.sin6_port = 0;
 	error = rip6_bind(so, (struct sockaddr *)&sin6, td);
-	if (error == 0)
-		error = icmp_dgram_setid(sotoinpcb(so), addr->sin6_port);
+	if (error == 0) {
+		error = icmp_dgram_setid(inp, addr->sin6_port);
+		if (error != 0) {
+			INP_WLOCK(inp);
+			inp->in6p_laddr = laddr;
+			INP_WUNLOCK(inp);
+		}
+	}
 	return (error);
 }
 

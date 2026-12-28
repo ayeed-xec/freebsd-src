@@ -26,8 +26,11 @@
  */
 
 #include <sys/param.h>
+#include <sys/jail.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 #include <netinet/in.h>
@@ -35,12 +38,16 @@
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
 #include <netinet/icmp6.h>
+#include <arpa/inet.h>
 
 #include <atf-c.h>
 #include <errno.h>
 #include <poll.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* A user and a group that no other process of the test system has. */
@@ -208,6 +215,7 @@ ATF_TC_BODY(rules, tc)
 {
 	struct sockaddr_in sin;
 	struct icmp icp;
+	socklen_t len;
 	uint16_t id;
 	int on, s, t;
 
@@ -250,6 +258,96 @@ ATF_TC_BODY(rules, tc)
 	ATF_REQUIRE(t >= 0);
 	ATF_CHECK_ERRNO(EADDRINUSE, bind(t, (struct sockaddr *)&sin,
 	    sizeof(sin)) == -1);
+
+	/* The failed call leaves the address as it was. */
+	len = sizeof(sin);
+	ATF_REQUIRE(getsockname(t, (struct sockaddr *)&sin, &len) == 0);
+	ATF_CHECK_EQ(sin.sin_addr.s_addr, htonl(INADDR_ANY));
+
+	/* A close frees the identifier. */
+	close(s);
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = htons(4321);
+	ATF_CHECK(bind(t, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+}
+
+/* Bind 1000 sockets to free identifiers and return the time in ns. */
+static int64_t
+bind_time(void)
+{
+	struct sockaddr_in sin;
+	struct timespec end, start;
+	int i, s;
+
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	ATF_REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	for (i = 0; i < 1000; i++) {
+		s = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+		ATF_REQUIRE_MSG(s >= 0, "socket: %s", strerror(errno));
+		ATF_REQUIRE(bind(s, (struct sockaddr *)&sin,
+		    sizeof(sin)) == 0);
+	}
+	ATF_REQUIRE(clock_gettime(CLOCK_MONOTONIC, &end) == 0);
+	return ((end.tv_sec - start.tv_sec) * 1000000000LL +
+	    end.tv_nsec - start.tv_nsec);
+}
+
+ATF_TC(identifiers);
+ATF_TC_HEAD(identifiers, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Each of many sockets gets an "
+	    "identifier in the same time");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(identifiers, tc)
+{
+	struct rlimit rl;
+	int64_t first, last, t;
+	int i;
+
+	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+	rl.rlim_cur = rl.rlim_max;
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &rl) == 0);
+	/* The kernel can lower the limit without an error. */
+	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+	if (rl.rlim_cur < 13000)
+		atf_tc_skip("the test needs 13000 descriptors");
+	/* The best of three does not depend on other work of the system. */
+	first = last = INT64_MAX;
+	for (i = 0; i < 3; i++) {
+		t = bind_time();
+		first = MIN(first, t);
+	}
+	for (i = 0; i < 6; i++)
+		(void)bind_time();
+	for (i = 0; i < 3; i++) {
+		t = bind_time();
+		last = MIN(last, t);
+	}
+	ATF_CHECK_MSG(last < 5 * first, "first %jd ns, last %jd ns",
+	    (intmax_t)first, (intmax_t)last);
+}
+
+/* Send an echo request with the identifier "id" to an IPv6 address. */
+static bool
+send6(int s, const struct in6_addr *addr, uint16_t id)
+{
+	struct sockaddr_in6 sin6;
+	struct icmp6_hdr icmp6;
+
+	memset(&icmp6, 0, sizeof(icmp6));
+	icmp6.icmp6_type = ICMP6_ECHO_REQUEST;
+	icmp6.icmp6_id = id;
+	icmp6.icmp6_seq = htons(9);
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_len = sizeof(sin6);
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_addr = *addr;
+	return (sendto(s, &icmp6, sizeof(icmp6), 0, (struct sockaddr *)&sin6,
+	    sizeof(sin6)) == sizeof(icmp6));
 }
 
 ATF_TC(echo6);
@@ -259,8 +357,7 @@ ATF_TC_HEAD(echo6, tc)
 }
 ATF_TC_BODY(echo6, tc)
 {
-	struct sockaddr_in6 sin6;
-	struct icmp6_hdr icmp6, *rp;
+	struct icmp6_hdr *rp;
 	struct pollfd pfd;
 	char buf[128];
 	ssize_t n;
@@ -268,15 +365,7 @@ ATF_TC_BODY(echo6, tc)
 
 	s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6);
 	ATF_REQUIRE(s >= 0);
-	memset(&icmp6, 0, sizeof(icmp6));
-	icmp6.icmp6_type = ICMP6_ECHO_REQUEST;
-	icmp6.icmp6_seq = htons(9);
-	memset(&sin6, 0, sizeof(sin6));
-	sin6.sin6_len = sizeof(sin6);
-	sin6.sin6_family = AF_INET6;
-	sin6.sin6_addr = in6addr_loopback;
-	ATF_REQUIRE(sendto(s, &icmp6, sizeof(icmp6), 0,
-	    (struct sockaddr *)&sin6, sizeof(sin6)) == sizeof(icmp6));
+	ATF_REQUIRE(send6(s, &in6addr_loopback, 0));
 	pfd.fd = s;
 	pfd.events = POLLIN;
 	ATF_REQUIRE(poll(&pfd, 1, 3000) == 1);
@@ -288,12 +377,113 @@ ATF_TC_BODY(echo6, tc)
 	ATF_CHECK(rp->icmp6_id != 0);
 }
 
+ATF_TC(rules6);
+ATF_TC_HEAD(rules6, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(rules6, tc)
+{
+	struct sockaddr_in6 sin6;
+	socklen_t len;
+	int s, t;
+
+	s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6);
+	ATF_REQUIRE(s >= 0);
+	t = socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6);
+	ATF_REQUIRE(t >= 0);
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_len = sizeof(sin6);
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_port = htons(4322);
+	sin6.sin6_addr = in6addr_loopback;
+	ATF_REQUIRE(bind(s, (struct sockaddr *)&sin6, sizeof(sin6)) == 0);
+	ATF_CHECK_ERRNO(EADDRINUSE, bind(t, (struct sockaddr *)&sin6,
+	    sizeof(sin6)) == -1);
+
+	/* The failed call leaves the address as it was. */
+	len = sizeof(sin6);
+	ATF_REQUIRE(getsockname(t, (struct sockaddr *)&sin6, &len) == 0);
+	ATF_CHECK(IN6_IS_ADDR_UNSPECIFIED(&sin6.sin6_addr));
+}
+
+ATF_TC(jail6);
+ATF_TC_HEAD(jail6, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "A socket in a jail gets the replies "
+	    "to the addresses of the jail");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(jail6, tc)
+{
+	struct in6_addr addr;
+	struct iovec iov[] = {
+		{ __DECONST(char *, "path"), sizeof("path") },
+		{ __DECONST(char *, "/"), sizeof("/") },
+		{ __DECONST(char *, "allow.raw_sockets"),
+		    sizeof("allow.raw_sockets") },
+		{ NULL, 0 },
+		{ __DECONST(char *, "ip6.addr"), sizeof("ip6.addr") },
+		{ &addr, sizeof(addr) },
+	};
+	struct icmp6_hdr *rp;
+	struct pollfd pfd;
+	char buf[128];
+	pid_t pid;
+	uint16_t id;
+	int fds[2];
+
+	ATF_REQUIRE(inet_pton(AF_INET6, "2001:db8::1", &addr) == 1);
+	ATF_REQUIRE(pipe(fds) == 0);
+	pfd.events = POLLIN;
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		struct sockaddr_in6 sin6;
+		socklen_t len;
+
+		if (jail_set(iov, nitems(iov), JAIL_CREATE | JAIL_ATTACH) < 0)
+			_exit(1);
+		pfd.fd = socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6);
+		if (pfd.fd < 0)
+			_exit(2);
+		/* A send gives the identifier, also if it fails. */
+		(void)send6(pfd.fd, &addr, 0);
+		len = sizeof(sin6);
+		if (getsockname(pfd.fd, (struct sockaddr *)&sin6, &len) != 0 ||
+		    sin6.sin6_port == 0)
+			_exit(3);
+		if (write(fds[1], &sin6.sin6_port, sizeof(id)) != sizeof(id))
+			_exit(4);
+		_exit(poll(&pfd, 1, 2000) == 0 ? 0 : 5);
+	}
+	close(fds[1]);
+	if (read(fds[0], &id, sizeof(id)) != sizeof(id)) {
+		wait_child(pid);
+		atf_tc_fail("no identifier");
+	}
+
+	pfd.fd = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+	ATF_REQUIRE(pfd.fd >= 0);
+	ATF_REQUIRE(send6(pfd.fd, &in6addr_loopback, id));
+	rp = (struct icmp6_hdr *)buf;
+	do {
+		ATF_REQUIRE(poll(&pfd, 1, 1000) == 1);
+		ATF_REQUIRE(recv(pfd.fd, buf, sizeof(buf), 0) >=
+		    (ssize_t)sizeof(*rp));
+	} while (rp->icmp6_type != ICMP6_ECHO_REPLY || rp->icmp6_id != id);
+	wait_child(pid);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, echo_as_user);
 	ATF_TP_ADD_TC(tp, range_egid);
 	ATF_TP_ADD_TC(tp, outside_range);
 	ATF_TP_ADD_TC(tp, rules);
+	ATF_TP_ADD_TC(tp, identifiers);
 	ATF_TP_ADD_TC(tp, echo6);
+	ATF_TP_ADD_TC(tp, rules6);
+	ATF_TP_ADD_TC(tp, jail6);
 	return (atf_no_error());
 }
