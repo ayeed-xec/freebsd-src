@@ -89,6 +89,7 @@
 #include <netinet/in_pcb.h>
 #include <netinet/in_pcb_var.h>
 #include <netinet/tcp.h>
+#include <netinet/tcp_var.h>
 #ifdef INET
 #include <netinet/in_var.h>
 #include <netinet/in_fib.h>
@@ -99,6 +100,7 @@
 #include <netinet6/in6_pcb.h>
 #include <netinet6/in6_var.h>
 #include <netinet6/ip6_var.h>
+#include <netinet6/nd6.h>
 #endif /* INET6 */
 #include <net/route/nhop.h>
 #endif
@@ -737,6 +739,25 @@ in_pcbbindif_ifp(uint32_t bindif)
 	return (ifp);
 }
 
+/* The MTU of the interface of a bound socket, or 0 without a binding. */
+uint32_t
+in_pcbbindif_mtu(const struct inpcb *inp)
+{
+	struct ifnet *ifp;
+
+	if (inp->inp_bindif == 0)
+		return (0);
+	ifp = in_pcbbindif_ifp(inp->inp_bindif);
+	if (ifp == NULL)
+		return (0);
+#ifdef INET6
+	if ((inp->inp_vflag & INP_IPV6) != 0 &&
+	    ifp->if_afdata[AF_INET6] != NULL)
+		return (IN6_LINKMTU(ifp));
+#endif
+	return (if_getmtu(ifp));
+}
+
 /*
  * SO_BINDTODEVICE of IPv4 and IPv6 sockets: bind the socket to the
  * interface of a name, or remove the binding with an empty name.
@@ -784,10 +805,18 @@ in_pcbbindif_ctl(struct inpcb *inp, struct sockopt *sopt)
 		ifp = ifunit_ref(name);
 		if (ifp == NULL)
 			return (ENODEV);
+		/* An interface such as usbus0 cannot send. */
+		if (if_getmtu(ifp) == 0) {
+			if_rele(ifp);
+			return (ENODEV);
+		}
 		bindif = in_pcbbindif_id(ifp);
 		if_rele(ifp);
 	}
 	INP_WLOCK(inp);
+	/* The TSO limits of a TCP connection are of the old interface. */
+	if (inp->inp_bindif != bindif && inp->inp_pcbinfo == &V_tcbinfo)
+		intotcpcb(inp)->t_flags &= ~TF_TSO;
 	inp->inp_bindif = bindif;
 	/* The cached neighbor can be on the old interface. */
 	RO_INVALIDATE_CACHE(&inp->inp_route);
@@ -1215,7 +1244,7 @@ in_pcbconnect(struct inpcb *inp, struct sockaddr_in *sin, struct ucred *cred)
 		if (error)
 			return (error);
 		/* Only an unconnected send can have no local address. */
-		if (in_nullhost(laddr))
+		if (inp->inp_bindif != 0 && in_nullhost(laddr))
 			return (EADDRNOTAVAIL);
 	} else
 		laddr = inp->inp_laddr;

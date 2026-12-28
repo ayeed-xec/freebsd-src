@@ -772,7 +772,8 @@ again:
 			if (nh == NULL ||
 			    in_pcbbindif_id(nh->nh_aifp) != inp->inp_bindif) {
 				ifp = in_pcbbindif_ifp(inp->inp_bindif);
-				if (ifp == NULL) {
+				if (ifp == NULL ||
+				    ifp->if_afdata[AF_INET6] == NULL) {
 					error = ENXIO;
 					goto bad;
 				}
@@ -973,6 +974,9 @@ nonh6lookup:
 	/* Determine path MTU. */
 	ip6_getpmtu(ro_pmtu, ro != ro_pmtu, ifp, &ip6->ip6_dst, &mtu, fibnum,
 	    *nexthdrp);
+	/* The route of a bound socket can be on another interface. */
+	if (inp != NULL && inp->inp_bindif != 0)
+		mtu = min(mtu, IN6_LINKMTU(ifp));
 	KASSERT(mtu > 0, ("%s:%d: mtu %ld, ro_pmtu %p ro %p ifp %p fibnum %u",
 	    __func__, __LINE__, mtu, ro_pmtu, ro, ifp, fibnum));
 

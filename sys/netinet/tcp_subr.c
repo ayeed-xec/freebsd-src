@@ -3669,6 +3669,7 @@ tcp_maxmtu(struct in_conninfo *inc, struct tcp_ifcap *cap)
 
 		/* Report additional interface capabilities. */
 		if (cap != NULL) {
+			cap->ifp = ifp;
 			if (ifp->if_capenable & IFCAP_TSO4 &&
 			    ifp->if_hwassist & CSUM_TSO) {
 				cap->ifcap |= CSUM_TSO;
@@ -3711,6 +3712,7 @@ tcp_maxmtu6(struct in_conninfo *inc, struct tcp_ifcap *cap)
 
 		/* Report additional interface capabilities. */
 		if (cap != NULL) {
+			cap->ifp = ifp;
 			if (ifp->if_capenable & IFCAP_TSO6 &&
 			    ifp->if_hwassist & CSUM_TSO) {
 				cap->ifcap |= CSUM_TSO;

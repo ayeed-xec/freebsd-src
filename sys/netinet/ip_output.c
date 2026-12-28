@@ -436,6 +436,13 @@ again:
 			error = ENETUNREACH;
 			goto bad;
 		}
+		/* A bound socket sends only on its interface. */
+		if (inp != NULL && !in_pcbbindif_match(inp,
+		    in_pcbbindif_id(ia->ia_ifp))) {
+			IPSTAT_INC(ips_noroute);
+			error = ENETUNREACH;
+			goto bad;
+		}
 		ip->ip_dst.s_addr = INADDR_BROADCAST;
 		dst->sin_addr = ip->ip_dst;
 		ifp = ia->ia_ifp;

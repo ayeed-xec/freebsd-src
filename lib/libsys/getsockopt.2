@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 26, 2026
+.Dd December 28, 2026
 .Dt GETSOCKOPT 2
 .Os
 .Sh NAME
@@ -380,6 +380,11 @@ has the interface of the listening socket.
 A set needs the privilege to open a raw socket.
 A get returns the name, terminated by a NUL, or an empty string.
 The option has the name and the behavior of the Linux option.
+The interface of
+.Dv IP_MULTICAST_IF
+or
+.Dv IPV6_MULTICAST_IF
+has priority for a multicast packet.
 .Pp
 .Dv SO_USER_COOKIE
 can be used to set the uint32_t so_user_cookie field in the socket.
@@ -655,7 +660,7 @@ The option is unknown at the level indicated.
 .It Bq Er ENODEV
 The interface of
 .Dv SO_BINDTODEVICE
-does not exist.
+does not exist or cannot send.
 .It Bq Er EFAULT
 The address pointed to by
 .Fa optval
@@ -715,3 +720,7 @@ The
 implementation aims to be source-compatible.
 .Sh BUGS
 Several of the socket options should be handled at lower levels of the system.
+.Pp
+The SYN and ACK reply of a listening socket with
+.Dv SO_BINDTODEVICE
+goes by the route, also if the route is on another interface.

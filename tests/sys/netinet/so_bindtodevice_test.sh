@@ -84,6 +84,19 @@ options_cleanup()
 	vnet_cleanup
 }
 
+atf_test_case no_mtu
+no_mtu_head()
+{
+	atf_set descr "The option refuses an interface that cannot send"
+	atf_set require.user root
+}
+no_mtu_body()
+{
+	ifconfig usbus0 >/dev/null 2>&1 || atf_skip "the test needs usbus0"
+	atf_check -s exit:1 -e match:"not supported by device" \
+	    $(atf_get_srcdir)/so_bindtodevice recv usbus0 4444 0 0
+}
+
 atf_test_case udp_input cleanup
 udp_input_head()
 {
@@ -115,6 +128,11 @@ udp_input_body()
 	jexec p $H send - 198.51.100.1 4446
 	wait
 	atf_check -o inline:"ready\nfrom 198.51.100.2\n" cat lb
+	start h lb6 recv ${X}a 4447 2 3 lb6
+	jexec p $H send6 - 2001:db8:2::1 4447
+	jexec p $H send6 - 2001:db8:1::1 4447
+	wait
+	atf_check -o inline:"ready\nfrom 2001:db8:1::2\n" cat lb6
 }
 udp_input_cleanup()
 {
@@ -163,6 +181,11 @@ broadcast_body()
 	wait
 	atf_check -o inline:"ready\nfrom 203.0.113.1\n" cat bp
 
+	# IP_ONESBCAST takes the interface from the address, which is on X.
+	atf_check jexec h $H send ${X}a 198.51.100.255 6668 ones
+	atf_check -s exit:1 -e match:"Network is unreachable" \
+	    jexec h $H send ${Y}a 198.51.100.255 6668 ones
+
 	# A DHCP client has no address yet.
 	jexec h ifconfig ${Y}a inet 203.0.113.1 delete
 	start p bn recv - 6667 1 3
@@ -194,14 +217,27 @@ output6_cleanup()
 	vnet_cleanup
 }
 
+atf_test_case no_ipv6 cleanup
+no_ipv6_head()
+{
+	atf_set descr "An interface without IPv6 sends no IPv6 packet"
+	atf_set require.user root
+}
+no_ipv6_body()
+{
+	kldstat -q -m pflog || atf_skip "the test needs pflog(4)"
+	setup
+	atf_check -s exit:1 -e match:"Device not configured" \
+	    jexec h $H send6 pflog0 2001:db8:1::2 5555
+}
+no_ipv6_cleanup()
+{
+	vnet_cleanup
+}
+
 udp_received()
 {
 	jexec $1 netstat -s -p udp | awk '/datagrams? received/ { print $1 }'
-}
-
-packets_in()
-{
-	jexec $1 netstat -I $2 -n -f link | awk 'NR == 2 { print $5 }'
 }
 
 atf_test_case no_address cleanup
@@ -258,12 +294,20 @@ onlink_body()
 	atf_check_equal $((n + 1)) $(udp_received p)
 	atf_check -o match:"2001:db8:3::9.*${Y}a" jexec h ndp -an
 
+	# A larger datagram than the MTU of the interface goes in fragments.
+	jexec h ifconfig ${Y}a mtu 1300
+	n=$(udp_received p)
+	atf_check jexec h $H send6 ${Y}a 2001:db8:3::9 5555 1400
+	sleep 1
+	atf_check_equal $((n + 1)) $(udp_received p)
+
 	# Without the binding, a connected socket goes back to the route on X.
-	n=$(packets_in p ${X}b)
+	# An error from the peer must not stop the sender.
+	atf_check -o ignore jexec p sysctl net.inet.udp.blackhole=1
+	n=$(udp_received p)
 	atf_check jexec h $H unbind6 ${Y}a 2001:db8:3::9 5555
 	sleep 1
-	[ $(($(packets_in p ${X}b) - n)) -ge 20 ] ||
-	    atf_fail "the datagrams did not go to ${X}a"
+	atf_check_equal $((n + 22)) $(udp_received p)
 }
 onlink_cleanup()
 {
@@ -330,16 +374,124 @@ tcp_listen_cleanup()
 	vnet_cleanup
 }
 
+atf_test_case tcp_mtu cleanup
+tcp_mtu_head()
+{
+	atf_set descr "A bound TCP socket uses the MTU of its interface"
+	atf_set require.user root
+	atf_set require.progs nc
+}
+tcp_mtu_body()
+{
+	setup
+	# The address is on Y of the peer; the route to it is on X.
+	jexec p ifconfig ${Y}b inet 192.0.2.9/32 alias
+	atf_check -o ignore jexec h route add -net 192.0.2.0/24 198.51.100.2
+	jexec h ifconfig ${Y}a mtu 1000
+	jexec p nc -l 192.0.2.9 7778 > /dev/null &
+	sleep 1
+	atf_check jexec h $H bulk ${Y}a 192.0.2.9 7778
+	wait
+
+	# The MTU of the interface becomes smaller on an open connection.
+	jexec p nc -l 192.0.2.9 7779 > /dev/null &
+	n=$!
+	sleep 1
+	mkfifo go
+	jexec h $H bulk ${Y}a 192.0.2.9 7779 pause < go > out 2>&1 &
+	b=$!
+	exec 3> go
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		grep -q ready out && break
+		sleep 0.5
+	done
+	jexec h ifconfig ${Y}a mtu 600
+	echo >&3
+	exec 3>&-
+	wait $b || atf_fail "bulk: $(cat out)"
+	wait $n
+}
+tcp_mtu_cleanup()
+{
+	vnet_cleanup
+}
+
+atf_test_case tcp_mss cleanup
+tcp_mss_head()
+{
+	atf_set descr "A bound TCP socket offers the MSS of its interface"
+	atf_set require.user root
+	atf_set require.progs nc
+}
+tcp_mss_body()
+{
+	kldstat -q -m if_gif || atf_skip "the test needs if_gif"
+	setup
+	# A tunnel over Y; its other end has a larger MTU.
+	g=$(jexec h ifconfig gif create)
+	atf_check jexec h ifconfig $g tunnel 203.0.113.1 203.0.113.2
+	atf_check jexec h ifconfig $g inet 192.0.2.1/32 192.0.2.2 mtu 1280 up
+	r=$(jexec p ifconfig gif create)
+	atf_check jexec p ifconfig $r tunnel 203.0.113.2 203.0.113.1
+	atf_check jexec p ifconfig $r inet 192.0.2.2/32 192.0.2.1 mtu 1500 up
+	atf_check -o ignore jexec h ping -c 1 192.0.2.2
+	# A larger packet needs fragments on Y, and h takes none.
+	atf_check -o ignore jexec h sysctl net.inet.ip.maxfragpackets=0
+	# The address is behind the tunnel; the route to it is on X.
+	jexec p ifconfig lo0 inet 192.0.2.129/32 up
+	atf_check -o ignore jexec h route add -net 192.0.2.128/25 198.51.100.2
+	truncate -s 65536 data
+	jexec p nc -N -l 192.0.2.129 7780 < data > /dev/null &
+	sleep 1
+	atf_check jexec h $H bulk $g 192.0.2.129 7780 recv
+	wait
+}
+tcp_mss_cleanup()
+{
+	vnet_cleanup
+}
+
+atf_test_case tcp_mtu6 cleanup
+tcp_mtu6_head()
+{
+	atf_set descr "A bound IPv6 TCP socket uses the MTU of its interface"
+	atf_set require.user root
+	atf_set require.progs nc
+}
+tcp_mtu6_body()
+{
+	setup
+	jexec p ifconfig ${Y}b inet6 2001:db8:3::9/128 no_dad alias
+	atf_check -o ignore jexec h route -6 add -net 2001:db8:3::/64 \
+	    2001:db8:1::2
+	jexec h ifconfig ${Y}a mtu 1300
+	# Fragments cannot hide a segment size that is too large.
+	atf_check -o ignore jexec p sysctl net.inet6.ip6.maxfragpackets=0
+	jexec p nc -6 -l 2001:db8:3::9 7778 > /dev/null &
+	sleep 1
+	atf_check jexec h $H bulk ${Y}a 2001:db8:3::9 7778
+	wait
+}
+tcp_mtu6_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case options
+	atf_add_test_case no_mtu
 	atf_add_test_case udp_input
 	atf_add_test_case output
 	atf_add_test_case broadcast
 	atf_add_test_case output6
+	atf_add_test_case no_ipv6
 	atf_add_test_case no_address
 	atf_add_test_case onlink
 	atf_add_test_case gateway6
 	atf_add_test_case reuse
 	atf_add_test_case tcp_listen
+	atf_add_test_case tcp_mtu
+	atf_add_test_case tcp_mss
+	atf_add_test_case tcp_mtu6
 }

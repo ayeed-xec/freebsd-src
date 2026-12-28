@@ -202,7 +202,8 @@ tcp_default_output(struct tcpcb *tp)
 	int idle, sendalot, curticks;
 	int sack_bytes_rxmt;
 	struct sackhole *p;
-	int tso, mtu;
+	int maxseg, tso, mtu;
+	uint32_t bindmtu;
 	struct tcpopt to;
 	struct udphdr *udp = NULL;
 	struct tcp_log_buffer *lgb;
@@ -796,6 +797,10 @@ send:
 		/* Maximum segment size. */
 		if (flags & TH_SYN) {
 			to.to_mss = tcp_mssopt(&inp->inp_inc);
+			/* The route can be on another interface. */
+			bindmtu = in_pcbbindif_mtu(inp);
+			if (bindmtu != 0)
+				to.to_mss = min(to.to_mss, bindmtu - hdrlen);
 			if (tp->t_port)
 				to.to_mss -= V_tcp_udp_tunneling_overhead;
 			to.to_flags |= TOF_MSS;
@@ -1703,6 +1708,19 @@ timer:
 			 */
 			if (tso)
 				tp->t_flags &= ~TF_TSO;
+			if (inp->inp_bindif != 0) {
+				/*
+				 * The route can be on another interface, so
+				 * its MTU does not help.
+				 */
+				maxseg = tp->t_maxseg;
+				tcp_mss_update(tp, -1, in_pcbbindif_mtu(inp),
+				    NULL, NULL);
+				tp->t_maxseg = min(tp->t_maxseg, maxseg);
+				if (tso || tp->t_maxseg < maxseg)
+					goto again;
+				return (error);
+			}
 			if (mtu != 0) {
 				tcp_mss_update(tp, -1, mtu, NULL, NULL);
 				goto again;

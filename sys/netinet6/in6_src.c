@@ -744,7 +744,7 @@ selectroute(struct sockaddr_in6 *dstsock, struct ip6_pktopts *opts,
 		struct nhop_object *bnh;
 
 		ifp = in_pcbbindif_ifp(bindif);
-		if (ifp == NULL) {
+		if (ifp == NULL || ifp->if_afdata[AF_INET6] == NULL) {
 			*retifp = NULL;
 			*retnh = NULL;
 			return (ENXIO);
