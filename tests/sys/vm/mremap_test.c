@@ -554,6 +554,34 @@ ATF_TC_BODY(dontunmap_shared, tc)
 	ATF_CHECK(p[0] == 7);
 }
 
+/* The mapping that stays can join the one that moved. */
+ATF_TC_WITHOUT_HEAD(dontunmap_joined);
+ATF_TC_BODY(dontunmap_joined, tc)
+{
+	char *p, *q;
+	size_t i, pg;
+
+	pg = pagesize();
+	p = map_anon(2 * pg, PROT_READ | PROT_WRITE, MAP_SHARED);
+	fill(p, 2 * pg, 60);
+	q = map_anon(5 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+	fill(q, 5 * pg, 70);
+
+	/* The second page of the object, and then the first one. */
+	ATF_REQUIRE(mremap(p + pg, 0, pg, FIXED, q + 2 * pg) == q + 2 * pg);
+	ATF_REQUIRE(mremap(p, 0, pg, FIXED, q + 3 * pg) == q + 3 * pg);
+	ATF_REQUIRE(mremap(q + 2 * pg, 2 * pg, 2 * pg,
+	    DONTUNMAP | MREMAP_FIXED, q) == q);
+	for (i = 0; i < 5; i++)
+		ATF_REQUIRE_EQ_MSG(0, touch_signal(q + i * pg), "page %zu", i);
+	fill(p, 2 * pg, 60);
+	ATF_CHECK(check(q, pg, 61));
+	ATF_CHECK(check(q + pg, pg, 60));
+	ATF_CHECK(check(q + 2 * pg, pg, 61));
+	ATF_CHECK(check(q + 3 * pg, pg, 60));
+	ATF_CHECK(check(q + 4 * pg, pg, 74));
+}
+
 ATF_TC_WITHOUT_HEAD(copy_shared_anon);
 ATF_TC_BODY(copy_shared_anon, tc)
 {
@@ -1486,6 +1514,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fixed);
 	ATF_TP_ADD_TC(tp, dontunmap_private);
 	ATF_TP_ADD_TC(tp, dontunmap_shared);
+	ATF_TP_ADD_TC(tp, dontunmap_joined);
 	ATF_TP_ADD_TC(tp, copy_shared_anon);
 	ATF_TP_ADD_TC(tp, copy_neighbor);
 	ATF_TP_ADD_TC(tp, copy_private_neighbor);

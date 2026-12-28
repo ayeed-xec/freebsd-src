@@ -5214,8 +5214,8 @@ vm_map_mremap_range(vm_map_t map, vm_offset_t old_start, vm_size_t old_size,
 	vm_map_entry_t entry, first, last;
 	vm_object_t object, orig;
 	vm_ooffset_t offset;
-	vm_offset_t addr, mask, new_end, old_end, run_end, start;
-	vm_size_t added, charge, grow, run_size, split;
+	vm_offset_t addr, mask, new_end, old_end, run_end, start, va;
+	vm_size_t added, charge, grow, run_size, size, split;
 	u_int bidx;
 	int cow, error, find_space, rv;
 	bool move, update_anon, wired;
@@ -5407,23 +5407,25 @@ vm_map_mremap_range(vm_map_t map, vm_offset_t old_start, vm_size_t old_size,
 		map->anon_loc = addr;
 
 	if ((flags & MREMAP_DONTUNMAP) != 0) {
-		if (!vm_map_lookup_entry(map, addr, &entry))
-			panic("%s: map %p has no entry at %#jx", __func__, map,
-			    (uintmax_t)addr);
-		for (; entry->start < addr + old_size;
-		    entry = vm_map_entry_succ(entry)) {
+		/* An insert can merge the entries at both ends of its range. */
+		for (va = addr; va < addr + old_size; va += size) {
+			if (!vm_map_lookup_entry(map, va, &entry))
+				panic("%s: map %p has no entry at %#jx",
+				    __func__, map, (uintmax_t)va);
 			tmpl = *entry;
-			start = entry->start - addr + old_start;
+			size = MIN(entry->end, addr + old_size) - va;
+			start = va - addr + old_start;
 			if (vm_map_entry_shared(entry)) {
 				vm_object_reference(entry->object.vm_object);
 				rv = vm_map_mremap_insert(map, &tmpl,
-				    entry->object.vm_object, entry->offset,
-				    start, start + (entry->end - entry->start));
+				    entry->object.vm_object,
+				    entry->offset + (va - entry->start),
+				    start, start + size);
 				KASSERT(rv == KERN_SUCCESS,
 				    ("%s: insert failed %d", __func__, rv));
 			} else {
 				vm_map_mremap_zero(map, &tmpl, start,
-				    start + (entry->end - entry->start));
+				    start + size);
 			}
 		}
 	}
