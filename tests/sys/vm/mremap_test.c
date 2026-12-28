@@ -60,6 +60,8 @@
 
 #include <atf-c.h>
 
+#include "../kern/extra_syscalls.h"
+
 /* A user that no other process of the test system has. */
 #define	TEST_UID	61239
 #define	MAYMOVE		MREMAP_MAYMOVE

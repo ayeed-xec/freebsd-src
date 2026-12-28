@@ -31,6 +31,7 @@
 #include "opt_hwpmc_hooks.h"
 #include "opt_hwt_hooks.h"
 #include <sys/systm.h>
+#include <sys/extra_syscall.h>
 #include <sys/kernel.h>
 #ifdef KTRACE
 #include <sys/ktrace.h>

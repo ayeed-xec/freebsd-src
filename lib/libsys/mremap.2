@@ -31,9 +31,11 @@
 .Nm mremap
 .Nd resize or move a memory mapping
 .Sh LIBRARY
-.Lb libc
+None.
+The C library of the program must supply this function; see
+.Xr extra_syscall 2 .
 .Sh SYNOPSIS
-.In sys/mman.h
+.In sys/extra_syscall.h
 .Ft "void *"
 .Fn mremap "void *old_address" "size_t old_size" "size_t new_size" "int flags" "..."
 .Sh DESCRIPTION

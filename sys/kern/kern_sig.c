@@ -49,6 +49,7 @@
 #include <sys/devctl.h>
 #include <sys/event.h>
 #include <sys/exec.h>
+#include <sys/extra_syscall.h>
 #include <sys/fcntl.h>
 #include <sys/imgact.h>
 #include <sys/jail.h>

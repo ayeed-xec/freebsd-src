@@ -48,6 +48,8 @@
 
 #include <atf-c.h>
 
+#include "../kern/extra_syscalls.h"
+
 /*
  * Find the kern.proc.vmmap entry that holds addr.  Returns false when no
  * entry holds it.  The kve_path of the entry is "" when it has no name.

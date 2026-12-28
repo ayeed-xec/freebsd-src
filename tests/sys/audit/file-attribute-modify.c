@@ -37,6 +37,7 @@
 #include <unistd.h>
 
 #include "utils.h"
+#include "../kern/extra_syscalls.h"
 
 static pid_t pid;
 static uid_t uid = -1;

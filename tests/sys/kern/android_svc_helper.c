@@ -32,6 +32,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/extra_syscall.h>
 #include <sys/signal.h>
 #include <sys/fcntl.h>
 #include <sys/time.h>
@@ -525,9 +526,13 @@ mode_routing(void)
 	check_native_ok("marked_native_thr_self", t1);
 	t2 = a6(ANDROID_SYS_gettid, 0, 0, 0, 0, 0, 0);
 	check_android("android_gettid", t2, t1.v);
+	check_native_ok("marked_native_ioprio_get",
+	    n6(SYS_ioprio_get, 1, 0, 0, 0, 0, 0));
 
 	check_android("android_native_number_20",
 	    a6(20, 0, 0, 0, 0, 0, 0), -A_ENOSYS);
+	check_android("android_native_number_1000",
+	    a6(SYS_syncfs, -1, 0, 0, 0, 0, 0), -A_ENOSYS);
 	check_android("android_unknown_9999",
 	    a6(9999, 0, 0, 0, 0, 0, 0), -A_ENOSYS);
 	check_android("android_number_0",

@@ -37,6 +37,7 @@
 #include <unistd.h>
 
 #include "utils.h"
+#include "../kern/extra_syscalls.h"
 
 static struct pollfd fds[1];
 static mode_t mode = 0777;

@@ -41,6 +41,8 @@
 
 #include <atf-c.h>
 
+#include "extra_syscalls.h"
+
 static void
 write_file(const char *path, const char *data)
 {

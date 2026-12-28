@@ -51,6 +51,7 @@
 #include <sys/asan.h>
 #include <sys/bus.h>
 #include <sys/systm.h>
+#include <sys/extra_syscall.h>
 #include <sys/proc.h>
 #include <sys/ptrace.h>
 #include <sys/kdb.h>
@@ -1106,7 +1107,7 @@ cpu_fetch_syscall_args_fallback(struct thread *td, struct syscall_args *sa)
 	}
 
 	if (sa->code >= p->p_sysent->sv_size)
-		sa->callp = &nosys_sysent;
+		sa->callp = extra_sysent_lookup(sa->code);
 	else
 		sa->callp = &p->p_sysent->sv_table[sa->code];
 

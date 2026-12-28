@@ -48,6 +48,7 @@
 #include <sys/disk.h>
 #include <sys/dirent.h>
 #include <sys/exterrvar.h>
+#include <sys/extra_syscall.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>

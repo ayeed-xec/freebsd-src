@@ -51,6 +51,7 @@
 #include "utils.h"
 
 #include "freebsd_test_suite/macros.h"
+#include "../kern/extra_syscalls.h"
 
 static pid_t pid;
 static int filedesc, status;

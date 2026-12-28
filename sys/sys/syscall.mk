@@ -443,19 +443,4 @@ MIASM =  \
 	jail_remove_jd.o \
 	pdrfork.o \
 	pdwait.o \
-	renameat2.o \
-	syncfs.o \
-	thr_sigqueueinfo.o \
-	thr_get_name.o \
-	mremap.o \
-	rfork_ids.o \
-	mname.o \
-	epoll_ctl.o \
-	epoll_pwait2.o \
-	extattr_get_at.o \
-	extattr_set_at.o \
-	extattr_list_at.o \
-	ioprio_get.o \
-	ioprio_set.o \
-	sched_setattr.o \
-	sched_getattr.o
+	renameat2.o

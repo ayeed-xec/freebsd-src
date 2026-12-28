@@ -207,6 +207,7 @@ MAN+=	abort2.2 \
 	execve.2 \
 	_exit.2 \
 	extattr_get_file.2 \
+	extra_syscall.2 \
 	fcntl.2 \
 	ffclock.2 \
 	fhlink.2 \
@@ -443,17 +444,21 @@ MLINKS+=extattr_get_file.2 extattr.2 \
 	extattr_get_file.2 extattr_delete_fd.2 \
 	extattr_get_file.2 extattr_delete_file.2 \
 	extattr_get_file.2 extattr_delete_link.2 \
-	extattr_get_file.2 extattr_get_at.2 \
 	extattr_get_file.2 extattr_get_fd.2 \
 	extattr_get_file.2 extattr_get_link.2 \
-	extattr_get_file.2 extattr_list_at.2 \
 	extattr_get_file.2 extattr_list_fd.2 \
 	extattr_get_file.2 extattr_list_file.2 \
 	extattr_get_file.2 extattr_list_link.2 \
-	extattr_get_file.2 extattr_set_at.2 \
 	extattr_get_file.2 extattr_set_fd.2 \
 	extattr_get_file.2 extattr_set_file.2 \
 	extattr_get_file.2 extattr_set_link.2
+MLINKS+=extra_syscall.2 extattr_get_at.2 \
+	extra_syscall.2 extattr_list_at.2 \
+	extra_syscall.2 extattr_set_at.2 \
+	extra_syscall.2 rfork_ids.2 \
+	extra_syscall.2 syncfs.2 \
+	extra_syscall.2 thr_get_name.2 \
+	extra_syscall.2 thr_sigqueueinfo.2
 MLINKS+=ffclock.2 ffclock_getcounter.2 \
 	ffclock.2 ffclock_getestimate.2 \
 	ffclock.2 ffclock_setestimate.2
@@ -529,7 +534,6 @@ MLINKS+=recv.2 recvfrom.2 \
 	recv.2 recvmsg.2
 MLINKS+=rename.2 renameat.2 \
 	rename.2 renameat2.2
-MLINKS+=rfork.2 rfork_ids.2
 MLINKS+=rtprio.2 rtprio_thread.2
 MLINKS+=sched_get_priority_max.2 sched_get_priority_min.2 \
 	sched_get_priority_max.2 sched_rr_get_interval.2
@@ -562,7 +566,6 @@ MLINKS+=stat.2 fstat.2 \
 	stat.2 lstat.2
 MLINKS+=statfs.2 fstatfs.2
 MLINKS+=swapon.2 swapoff.2
-MLINKS+=sync.2 syncfs.2
 MLINKS+=symlink.2 symlinkat.2
 MLINKS+=syscall.2 __syscall.2
 MLINKS+=timer_settime.2 timer_getoverrun.2 \
@@ -570,9 +573,7 @@ MLINKS+=timer_settime.2 timer_getoverrun.2 \
 MLINKS+=timerfd.2 timerfd_create.2 \
 	timerfd.2 timerfd_gettime.2 \
 	timerfd.2 timerfd_settime.2
-MLINKS+=thr_kill.2 thr_kill2.2 \
-	thr_kill.2 thr_sigqueueinfo.2
-MLINKS+=thr_set_name.2 thr_get_name.2
+MLINKS+=thr_kill.2 thr_kill2.2
 MLINKS+=truncate.2 ftruncate.2
 MLINKS+=unlink.2 unlinkat.2
 MLINKS+=unlink.2 funlinkat.2

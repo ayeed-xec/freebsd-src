@@ -48,6 +48,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "extra_syscalls.h"
+
 static void
 add_fd(int ep, int fd, uint32_t events, uint64_t data)
 {

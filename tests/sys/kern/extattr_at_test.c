@@ -35,6 +35,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "extra_syscalls.h"
+
 #define	FILE_NAME	"f"
 #define	VALUE		"0123456789"
 

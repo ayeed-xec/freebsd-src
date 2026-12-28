@@ -41,6 +41,8 @@
 
 #include <atf-c.h>
 
+#include "extra_syscalls.h"
+
 static siginfo_t received;
 static volatile sig_atomic_t received_count;
 

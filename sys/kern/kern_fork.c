@@ -43,6 +43,7 @@
 #include <sys/bitstring.h>
 #include <sys/eventhandler.h>
 #include <sys/exterrvar.h>
+#include <sys/extra_syscall.h>
 #include <sys/fcntl.h>
 #include <sys/filedesc.h>
 #include <sys/jail.h>

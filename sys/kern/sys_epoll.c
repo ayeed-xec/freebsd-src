@@ -36,6 +36,7 @@
 #include <sys/capsicum.h>
 #include <sys/epoll.h>
 #include <sys/event.h>
+#include <sys/extra_syscall.h>
 #include <sys/file.h>
 #include <sys/kernel.h>
 #include <sys/limits.h>
