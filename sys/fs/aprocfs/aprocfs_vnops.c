@@ -29,7 +29,8 @@
  * Vnode operations of aprocfs and asysfs.
  *
  * A vnode stands for a key (type, pid, tid, descriptor, flags, interface)
- * and holds nothing else.  Vnodes are found through vfs_hash and recycled
+ * and holds nothing else, except that a maps vnode also holds the place of
+ * the last read.  Vnodes are found through vfs_hash and recycled
  * when they become inactive, so a vnode lives only while someone uses it.
  * Lookups bypass the name cache: the names under the root and under task/
  * and fd/ come and go with the processes, and the names under class/net
@@ -1181,8 +1182,8 @@ aprocfs_read_maps(struct vnode *vp, struct uio *uio, struct ucred *cred)
 	key = an->an_key;
 	VI_LOCK(vp);
 	pos = an->an_mapspos;
-	if (pos != NULL && pos->mp_off == uio->uio_offset &&
-	    pos->mp_cred == cred)
+	if (pos != NULL && uio->uio_offset != 0 &&
+	    pos->mp_off == uio->uio_offset && pos->mp_cred == cred)
 		an->an_mapspos = NULL;
 	else
 		pos = NULL;

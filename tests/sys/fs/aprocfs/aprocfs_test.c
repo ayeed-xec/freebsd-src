@@ -1001,8 +1001,12 @@ ATF_TC_BODY(maps_parts, tc)
 	low = (char *)strtoul(buf, NULL, 16);
 	fd = open(MNT "/self/maps", O_RDONLY);
 	ATF_REQUIRE(fd >= 0);
-	/* Stop in a line, also with an error, then put new lines before it. */
+	/* A read from the start is new, also after one that failed. */
+	ATF_REQUIRE_ERRNO(EFAULT, read(fd, NULL, 100) == -1);
+	low = map_below(low);
 	ATF_REQUIRE_EQ(100, read(fd, buf, 100));
+	ATF_CHECK_EQ((unsigned long)low, strtoul(buf, NULL, 16));
+	/* Stop in a line, also with an error, then put new lines before it. */
 	iov[0].iov_base = buf + 100;
 	iov[0].iov_len = 100;
 	iov[1].iov_base = NULL;
