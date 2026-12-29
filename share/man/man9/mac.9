@@ -31,7 +31,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd May 20, 2021
+.Dd December 29, 2026
 .Dt MAC 9
 .Os
 .Sh NAME
@@ -144,6 +144,98 @@ policies.
 System service and module authors should reference the
 .%T "FreeBSD Architecture Handbook"
 for information on the MAC Framework APIs.
+.Pp
+The handbook does not describe the entry points below, except for an older
+form of
+.Fn vnode_check_mprotect
+without the last two arguments.
+The names are those of the members of
+.Vt "struct mac_policy_ops"
+without the
+.Dq mpo_
+prefix; the arguments are in
+.In security/mac/mac_policy.h .
+Only
+.Fn vnode_check_mprotect
+may sleep.
+A check returns 0 or an
+.Xr errno 2
+value that refuses the operation.
+.Bl -tag -width indent
+.It Fn cred_set
+Called when a process gets a new credential, before the credential is
+visible to other threads.
+The caller holds the process lock.
+A policy can adjust its label to the user ids of the credential.
+.It Fn posixshm_check_mprotect
+Checks
+.Xr mprotect 2
+of a mapping of a POSIX shared memory object that gains write or execute
+access.
+The arguments are those of
+.Fn vnode_check_mprotect .
+The caller holds a reference to the object and no lock.
+.It Fn proc_check_exec_anon
+Checks execute access to memory that has neither a file nor a POSIX shared
+memory object.
+The type is
+.Dv MAC_EXECMEM_ANON
+for each
+.Xr mmap 2 ,
+and for
+.Xr mprotect 2
+also
+.Dv MAC_EXECMEM_HEAP
+or
+.Dv MAC_EXECMEM_STACK .
+The caller holds no map, object or vnode lock.
+.It Fn socket_check_connectto
+Checks
+.Xr connect 2
+on a
+.Xr unix 4
+socket against the listening socket or the datagram receiver.
+The caller holds the vnode lock of the socket file, its pool mutex and no
+socket lock.
+.It Fn socket_check_sendto
+Checks each datagram send on a
+.Xr unix 4
+socket against the receiver.
+The caller holds the send I/O lock of the sender, the PCB locks of both
+sockets and no socket lock.
+.It Fn vnode_check_mprotect
+Checks
+.Xr mprotect 2
+of a file mapping that gains write or execute access.
+The flags are
+.Dv MAP_SHARED
+or
+.Dv MAP_PRIVATE .
+If
+.Fa changed
+is true, the mapping is private and can have pages that differ from the
+file.
+The caller holds a shared lock of the vnode.
+.It Fn vnode_execve_will_transition_flags
+Replaces
+.Fn vnode_execve_will_transition
+for a policy that also gives flags with its answer.
+.Xr execve 2
+calls it before it activates the image, with the vnode of the image locked
+and without the process lock.
+The flags are:
+.Bl -tag -width MAC_EXEC_NOSECURE
+.It Dv MAC_EXEC_ANYWAY
+Do the transition also where the kernel ignores the set-id bits of the file.
+The policy must check the mount flags, the tracer, no-new-privileges and
+capability mode itself.
+.It Dv MAC_EXEC_NOSECURE
+Do not mark the process set-id because of the transition.
+.El
+.Pp
+The framework calls only this entry point if a policy has both.
+A flag has an effect only if each policy that asks for a transition gives it.
+.El
 .Sh SEE ALSO
 .Xr acl 3 ,
 .Xr mac 3 ,
