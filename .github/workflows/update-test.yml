@@ -26,8 +26,8 @@
 name: Update test
 
 # Apply the Android branch to the newest releng branch of FreeBSD each week.
-# Without a conflict, build a GENERIC kernel with all modules for amd64 and
-# arm64.  The job pushes nothing.
+# A conflict is a failure.  Without one, build a GENERIC kernel with all
+# modules for amd64 and arm64.  The job pushes nothing.
 # A schedule only runs from the default branch of the repository.
 
 on:
@@ -80,7 +80,9 @@ jobs:
           if [ -e "$RUNNER_TEMP/src/Makefile" ]; then
               echo clean=true >> "$GITHUB_OUTPUT"
           else
-              echo "::warning::$(grep 'with a conflict' "$RUNNER_TEMP/report")"
+              echo "::error::$(grep 'with a conflict' "$RUNNER_TEMP/report")"
+              # A pull request tests this job, not the update.
+              [ "$GITHUB_EVENT_NAME" = pull_request ] || exit 1
           fi
       - name: Install packages
         if: steps.apply.outputs.clean == 'true'
