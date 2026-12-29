@@ -1946,7 +1946,9 @@ icmp6_rip6_input(struct mbuf **mp, int off)
 		/* An ICMPv6 datagram socket gets its echo replies only. */
 		if (inp->inp_socket->so_type == SOCK_DGRAM &&
 		    (icmp6->icmp6_type != ICMP6_ECHO_REPLY ||
-		    inp->inp_lport == 0 || icmp6->icmp6_id != inp->inp_lport))
+		    inp->inp_lport == 0 || icmp6->icmp6_id != inp->inp_lport ||
+		    (jailed_without_vnet(inp->inp_cred) &&
+		    prison_check_ip6(inp->inp_cred, &ip6->ip6_dst) != 0)))
 			continue;
 		/*
 		 * Recent network drivers tend to allocate a single

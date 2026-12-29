@@ -233,6 +233,7 @@ void	ip_savecontrol(struct inpcb *, struct mbuf **, struct ip *,
 	    struct mbuf *);
 void	ip_fillid(struct ip *, bool);
 int	icmp_dgram_attach_check(struct thread *);
+void	icmp_dgram_freeid(struct inpcb *);
 int	icmp_dgram_setid(struct inpcb *, uint16_t);
 int	rip_ctloutput(struct socket *, struct sockopt *);
 int	ipip_input(struct mbuf **, int *, int);

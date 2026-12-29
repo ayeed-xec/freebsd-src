@@ -36,12 +36,14 @@
 #include "opt_route.h"
 
 #include <sys/param.h>
+#include <sys/bitstring.h>
 #include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/eventhandler.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mbuf.h>
+#include <sys/mutex.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/protosw.h>
@@ -50,7 +52,6 @@
 #include <sys/socket.h>
 #include <sys/socketvar.h>
 #include <sys/stdarg.h>
-#include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 
@@ -907,6 +908,7 @@ rip_detach(struct socket *so)
 	if (ip_mrouter_done != NULL)
 		ip_mrouter_done(so);
 
+	icmp_dgram_freeid(inp);
 	INP_WLOCK(inp);
 	INP_HASH_WLOCK(&V_ripcbinfo);
 	rip_delhash(inp);
@@ -1164,8 +1166,12 @@ VNET_DEFINE_STATIC(gid_t, ping_group_max) = 0;
 #define	V_ping_group_min	VNET(ping_group_min)
 #define	V_ping_group_max	VNET(ping_group_max)
 
-static struct sx icmp_dgram_id_lock;
-SX_SYSINIT(icmp_dgram_id_lock, &icmp_dgram_id_lock, "icmp dgram ids");
+VNET_DEFINE_STATIC(bitstr_t,
+    icmp_dgram_ids[bitstr_size(UINT16_MAX + 1) / sizeof(bitstr_t)]);
+#define	V_icmp_dgram_ids	VNET(icmp_dgram_ids)
+
+static struct mtx icmp_dgram_id_mtx;
+MTX_SYSINIT(icmp_dgram_id_mtx, &icmp_dgram_id_mtx, "icmp dgram ids", MTX_DEF);
 
 #ifdef INET
 static int
@@ -1212,28 +1218,6 @@ icmp_dgram_attach_check(struct thread *td)
 	return (priv_check(td, PRIV_NETINET_RAW) == 0 ? 0 : EACCES);
 }
 
-static bool
-icmp_dgram_match(const struct inpcb *inp, void *arg)
-{
-	return (inp->inp_socket != NULL &&
-	    inp->inp_socket->so_type == SOCK_DGRAM &&
-	    inp->inp_lport == *(const uint16_t *)arg);
-}
-
-static bool
-icmp_dgram_id_used(uint16_t id)
-{
-	struct inpcb_iterator inpi = INP_ITERATOR(&V_ripcbinfo,
-	    INPLOOKUP_RLOCKPCB, icmp_dgram_match, &id);
-	struct inpcb *inp;
-
-	inp = inp_next(&inpi);
-	if (inp == NULL)
-		return (false);
-	INP_RUNLOCK(inp);
-	return (true);
-}
-
 /*
  * Give the socket the identifier "id" (network order), or a free one for 0.
  * A socket keeps its first identifier.
@@ -1241,38 +1225,50 @@ icmp_dgram_id_used(uint16_t id)
 int
 icmp_dgram_setid(struct inpcb *inp, uint16_t id)
 {
-	uint16_t cand;
-	u_int i;
+	ssize_t n;
+	u_int start;
 	int error;
 
 	error = 0;
-	cand = 0;
-	sx_xlock(&icmp_dgram_id_lock);
+	mtx_lock(&icmp_dgram_id_mtx);
 	if (inp->inp_lport != 0) {
 		if (id != 0 && id != inp->inp_lport)
 			error = EINVAL;
-	} else if (id != 0) {
-		if (icmp_dgram_id_used(id))
-			error = EADDRINUSE;
-		else
-			cand = id;
 	} else {
-		error = EADDRINUSE;
-		cand = arc4random();
-		for (i = 0; i <= UINT16_MAX; i++, cand++) {
-			if (cand != 0 && !icmp_dgram_id_used(cand)) {
-				error = 0;
-				break;
-			}
+		if (id != 0)
+			n = bit_test(V_icmp_dgram_ids, id) ? -1 : id;
+		else {
+			start = 1 + arc4random_uniform(UINT16_MAX);
+			bit_ffc_at(V_icmp_dgram_ids, start, UINT16_MAX + 1,
+			    &n);
+			if (n == -1)
+				bit_ffc_at(V_icmp_dgram_ids, 1, start, &n);
+		}
+		if (n == -1)
+			error = EADDRINUSE;
+		else {
+			bit_set(V_icmp_dgram_ids, n);
+			INP_WLOCK(inp);
+			inp->inp_lport = n;
+			INP_WUNLOCK(inp);
 		}
 	}
-	if (error == 0 && inp->inp_lport == 0) {
-		INP_WLOCK(inp);
-		inp->inp_lport = cand;
-		INP_WUNLOCK(inp);
-	}
-	sx_xunlock(&icmp_dgram_id_lock);
+	mtx_unlock(&icmp_dgram_id_mtx);
 	return (error);
+}
+
+/*
+ * Free the identifier of a socket that closes.  A raw socket has none.
+ */
+void
+icmp_dgram_freeid(struct inpcb *inp)
+{
+
+	if (inp->inp_lport == 0)
+		return;
+	mtx_lock(&icmp_dgram_id_mtx);
+	bit_clear(V_icmp_dgram_ids, inp->inp_lport);
+	mtx_unlock(&icmp_dgram_id_mtx);
 }
 
 #ifdef INET
@@ -1291,7 +1287,9 @@ static int
 icmp_dgram_bind(struct socket *so, struct sockaddr *nam, struct thread *td)
 {
 	struct sockaddr_in *addr = (struct sockaddr_in *)nam;
+	struct inpcb *inp = sotoinpcb(so);
 	struct sockaddr_in sin;
+	struct in_addr laddr = inp->inp_laddr;
 	int error;
 
 	if (nam->sa_len != sizeof(sin))
@@ -1299,8 +1297,18 @@ icmp_dgram_bind(struct socket *so, struct sockaddr *nam, struct thread *td)
 	sin = *addr;
 	sin.sin_port = 0;
 	error = rip_bind(so, (struct sockaddr *)&sin, td);
-	if (error == 0)
-		error = icmp_dgram_setid(sotoinpcb(so), addr->sin_port);
+	if (error == 0) {
+		error = icmp_dgram_setid(inp, addr->sin_port);
+		if (error != 0) {
+			INP_WLOCK(inp);
+			INP_HASH_WLOCK(&V_ripcbinfo);
+			rip_delhash(inp);
+			inp->inp_laddr = laddr;
+			rip_inshash(inp);
+			INP_HASH_WUNLOCK(&V_ripcbinfo);
+			INP_WUNLOCK(inp);
+		}
+	}
 	return (error);
 }
 
