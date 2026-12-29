@@ -190,6 +190,8 @@ efirtc_getalarm(device_t dev, struct clocktime *ct, bool *enabled,
 	uint8_t en, pend;
 	int error;
 
+	bzero(&tm, sizeof(tm));
+	en = pend = 0;
 	error = efi_get_waketime(&en, &pend, &tm);
 	if (error != 0)
 		return (error == ENOSYS ? EOPNOTSUPP : error);
