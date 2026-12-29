@@ -1467,6 +1467,7 @@ extern uint32_t tcp_ack_war_cnt;
  * and limits at the time of connection setup.
  */
 struct tcp_ifcap {
+	struct ifnet *ifp;
 	int	ifcap;
 	u_int	tsomax;
 	u_int	tsomaxsegcount;

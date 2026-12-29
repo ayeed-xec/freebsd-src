@@ -690,6 +690,7 @@ int	in_pcbbindif_ctl(struct inpcb *, struct sockopt *);
 uint32_t in_pcbbindif_id(struct ifnet *);
 struct ifnet *
 	in_pcbbindif_ifp(uint32_t);
+uint32_t in_pcbbindif_mtu(const struct inpcb *);
 int	in_pcbconnect(struct inpcb *, struct sockaddr_in *, struct ucred *);
 void	in_pcbdisconnect(struct inpcb *);
 void	in_pcbdrop(struct inpcb *);

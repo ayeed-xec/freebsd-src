@@ -3765,7 +3765,7 @@ tcp_mss_update(struct tcpcb *tp, int offer, int mtuoffer,
     struct hc_metrics_lite *metricptr, struct tcp_ifcap *cap)
 {
 	int mss = 0;
-	uint32_t maxmtu = 0;
+	uint32_t bindmtu, maxmtu = 0;
 	struct inpcb *inp = tptoinpcb(tp);
 	struct hc_metrics_lite metrics;
 #ifdef INET6
@@ -3802,6 +3802,19 @@ tcp_mss_update(struct tcpcb *tp, int offer, int mtuoffer,
 		tp->t_maxseg = V_tcp_mssdflt;
 	}
 #endif
+
+	/*
+	 * The route of a socket bound to an interface (SO_BINDTODEVICE) can be
+	 * on another interface, which says nothing about TSO of this one.
+	 */
+	bindmtu = in_pcbbindif_mtu(inp);
+	if (bindmtu != 0) {
+		if (maxmtu == 0 || maxmtu > bindmtu)
+			maxmtu = bindmtu;
+		if (cap != NULL &&
+		    cap->ifp != in_pcbbindif_ifp(inp->inp_bindif))
+			bzero(cap, sizeof(*cap));
+	}
 
 	/*
 	 * No route to sender, stay with default mss and return.

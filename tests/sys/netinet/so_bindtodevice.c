@@ -31,12 +31,21 @@
  *
  *	so_bindtodevice options IFNAME
  *		the set, get and error rules of the option
- *	so_bindtodevice recv IFNAME PORT COUNT TIMEOUT
- *		print the source of each UDP datagram, at most COUNT
- *	so_bindtodevice send IFNAME ADDR PORT [broadcast | dontroute]
+ *	so_bindtodevice recv IFNAME PORT COUNT TIMEOUT [lb | lb6]
+ *		print the source of each UDP datagram, at most COUNT; "lb"
+ *		uses SO_REUSEPORT_LB, "lb6" also IPv6
+ *	so_bindtodevice send IFNAME ADDR PORT [broadcast | dontroute | ones]
  *		send one UDP datagram
- *	so_bindtodevice send6 IFNAME ADDR PORT
+ *	so_bindtodevice send6 IFNAME ADDR PORT [SIZE]
  *		send one UDP datagram over IPv6
+ *	so_bindtodevice unbind6 IFNAME ADDR PORT
+ *		send on IFNAME, remove the binding and send 20 datagrams
+ *	so_bindtodevice connect IFNAME ADDR PORT
+ *		connect a UDP socket
+ *	so_bindtodevice bulk IFNAME ADDR PORT [pause | recv]
+ *		send 64 KB on a TCP connection and wait for the peer to close
+ *		it; "pause" waits for a line on the standard input first;
+ *		"recv" gets 64 KB from the peer
  *	so_bindtodevice reuse IFNAME ADDR
  *		make the interface again and check that the binding is gone
  *	so_bindtodevice ping IFNAME ADDR
@@ -58,6 +67,7 @@
 
 #include <err.h>
 #include <errno.h>
+#include <netdb.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,34 +172,43 @@ do_options(const char *ifname)
 }
 
 static int
-do_recv(const char *ifname, int port, int count, int timeout)
+do_recv(const char *ifname, int port, int count, int timeout, int family,
+    int opt)
 {
-	struct sockaddr_in sin;
+	struct sockaddr_storage ss;
 	struct pollfd pfd;
 	socklen_t len;
-	char buf[64];
+	char buf[64], host[NI_MAXHOST];
 	int on, s;
 
-	s = socket(AF_INET, SOCK_DGRAM, 0);
+	s = socket(family, SOCK_DGRAM, 0);
 	if (s < 0)
 		err(1, "socket");
 	on = 1;
-	if (setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) != 0)
-		err(1, "SO_REUSEPORT");
+	if (setsockopt(s, SOL_SOCKET, opt, &on, sizeof(on)) != 0)
+		err(1, "option %#x", opt);
 	bind_dev(s, ifname);
-	sin_init(&sin, NULL, port);
-	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) != 0)
+	/* The port has the same place in both address structures. */
+	memset(&ss, 0, sizeof(ss));
+	ss.ss_len = family == AF_INET6 ? sizeof(struct sockaddr_in6) :
+	    sizeof(struct sockaddr_in);
+	ss.ss_family = family;
+	((struct sockaddr_in *)&ss)->sin_port = htons(port);
+	if (bind(s, (struct sockaddr *)&ss, ss.ss_len) != 0)
 		err(1, "bind");
 	printf("ready\n");
 	fflush(stdout);
 	pfd.fd = s;
 	pfd.events = POLLIN;
 	while (count-- > 0 && poll(&pfd, 1, timeout * 1000) == 1) {
-		len = sizeof(sin);
-		if (recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *)&sin,
+		len = sizeof(ss);
+		if (recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *)&ss,
 		    &len) < 0)
 			err(1, "recvfrom");
-		printf("from %s\n", inet_ntoa(sin.sin_addr));
+		if (getnameinfo((struct sockaddr *)&ss, len, host,
+		    sizeof(host), NULL, 0, NI_NUMERICHOST) != 0)
+			errx(1, "getnameinfo");
+		printf("from %s\n", host);
 		fflush(stdout);
 	}
 	return (0);
@@ -204,11 +223,16 @@ do_send(const char *ifname, const char *addr, int port, int opt)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s < 0)
 		err(1, "socket");
-	if (opt != 0) {
-		on = 1;
-		if (setsockopt(s, SOL_SOCKET, opt, &on, sizeof(on)) != 0)
-			err(1, "option %#x", opt);
+	on = 1;
+	if (opt == -IP_ONESBCAST) {
+		if (setsockopt(s, IPPROTO_IP, IP_ONESBCAST, &on,
+		    sizeof(on)) != 0)
+			err(1, "IP_ONESBCAST");
+		opt = SO_BROADCAST;
 	}
+	if (opt != 0 &&
+	    setsockopt(s, SOL_SOCKET, opt, &on, sizeof(on)) != 0)
+		err(1, "option %#x", opt);
 	bind_dev(s, ifname);
 	sin_init(&sin, addr, port);
 	if (sendto(s, "x", 1, 0, (struct sockaddr *)&sin, sizeof(sin)) != 1)
@@ -217,8 +241,9 @@ do_send(const char *ifname, const char *addr, int port, int opt)
 }
 
 static int
-do_send6(const char *ifname, const char *addr, int port)
+do_send6(const char *ifname, const char *addr, int port, int size)
 {
+	static char buf[2048];
 	struct sockaddr_in6 sin6;
 	int s;
 
@@ -232,9 +257,116 @@ do_send6(const char *ifname, const char *addr, int port)
 	sin6.sin6_port = htons(port);
 	if (inet_pton(AF_INET6, addr, &sin6.sin6_addr) != 1)
 		errx(1, "bad address %s", addr);
-	if (sendto(s, "x", 1, 0, (struct sockaddr *)&sin6,
-	    sizeof(sin6)) != 1)
+	if (size < 0 || size > (int)sizeof(buf))
+		errx(1, "bad size %d", size);
+	if (sendto(s, buf, size, 0, (struct sockaddr *)&sin6,
+	    sizeof(sin6)) != size)
 		err(1, "sendto");
+	return (0);
+}
+
+static int
+do_unbind6(const char *ifname, const char *addr, int port)
+{
+	struct sockaddr_in6 sin6;
+	int i, s;
+
+	s = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (s < 0)
+		err(1, "socket");
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_len = sizeof(sin6);
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_port = htons(port);
+	if (inet_pton(AF_INET6, addr, &sin6.sin6_addr) != 1)
+		errx(1, "bad address %s", addr);
+	if (connect(s, (struct sockaddr *)&sin6, sizeof(sin6)) != 0)
+		err(1, "connect");
+	bind_dev(s, ifname);
+	/* The address resolution must end before the second datagram. */
+	for (i = 0; i < 2; i++) {
+		if (send(s, "x", 1, 0) != 1)
+			err(1, "send");
+		usleep(300000);
+	}
+	if (setsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, "", 0) != 0)
+		err(1, "remove");
+	for (i = 0; i < 20; i++) {
+		if (send(s, "y", 1, 0) != 1)
+			err(1, "send");
+	}
+	return (0);
+}
+
+static int
+do_connect(const char *ifname, const char *addr, int port)
+{
+	struct sockaddr_in sin;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		err(1, "socket");
+	bind_dev(s, ifname);
+	sin_init(&sin, addr, port);
+	if (connect(s, (struct sockaddr *)&sin, sizeof(sin)) != 0)
+		err(1, "connect");
+	return (0);
+}
+
+static int
+do_bulk(const char *ifname, const char *addr, const char *port,
+    const char *mode)
+{
+	static char buf[65536];
+	struct addrinfo hints, *ai;
+	struct timeval tv;
+	ssize_t n;
+	size_t done;
+	int error, s;
+
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+	hints.ai_socktype = SOCK_STREAM;
+	error = getaddrinfo(addr, port, &hints, &ai);
+	if (error != 0)
+		errx(1, "%s: %s", addr, gai_strerror(error));
+	s = socket(ai->ai_family, SOCK_STREAM, 0);
+	if (s < 0)
+		err(1, "socket");
+	bind_dev(s, ifname);
+	tv.tv_sec = 10;
+	tv.tv_usec = 0;
+	if (setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0 ||
+	    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0)
+		err(1, "timeout");
+	if (connect(s, ai->ai_addr, ai->ai_addrlen) != 0)
+		err(1, "connect");
+	freeaddrinfo(ai);
+	if (strcmp(mode, "recv") == 0) {
+		for (done = 0; (n = recv(s, buf, sizeof(buf), 0)) > 0;
+		    done += n)
+			;
+		if (n < 0)
+			err(1, "recv after %zu bytes", done);
+		if (done != sizeof(buf))
+			errx(1, "got %zu bytes", done);
+		return (0);
+	}
+	if (strcmp(mode, "pause") == 0) {
+		printf("ready\n");
+		fflush(stdout);
+		(void)getchar();
+	}
+	for (done = 0; done < sizeof(buf); done += n) {
+		n = send(s, buf + done, sizeof(buf) - done, 0);
+		if (n < 0)
+			err(1, "send");
+	}
+	if (shutdown(s, SHUT_WR) != 0)
+		err(1, "shutdown");
+	if (recv(s, buf, 1, 0) != 0)
+		errx(1, "the peer did not get the data");
 	return (0);
 }
 
@@ -333,15 +465,26 @@ main(int argc, char **argv)
 {
 	if (argc == 3 && strcmp(argv[1], "options") == 0)
 		return (do_options(argv[2]));
-	if (argc == 6 && strcmp(argv[1], "recv") == 0)
+	if ((argc == 6 || argc == 7) && strcmp(argv[1], "recv") == 0)
 		return (do_recv(argv[2], atoi(argv[3]), atoi(argv[4]),
-		    atoi(argv[5])));
+		    atoi(argv[5]), argc == 7 && strcmp(argv[6], "lb6") == 0 ?
+		    AF_INET6 : AF_INET, argc == 6 ? SO_REUSEPORT :
+		    SO_REUSEPORT_LB));
 	if ((argc == 5 || argc == 6) && strcmp(argv[1], "send") == 0)
 		return (do_send(argv[2], argv[3], atoi(argv[4]),
 		    argc == 5 ? 0 : strcmp(argv[5], "broadcast") == 0 ?
-		    SO_BROADCAST : SO_DONTROUTE));
-	if (argc == 5 && strcmp(argv[1], "send6") == 0)
-		return (do_send6(argv[2], argv[3], atoi(argv[4])));
+		    SO_BROADCAST : strcmp(argv[5], "dontroute") == 0 ?
+		    SO_DONTROUTE : -IP_ONESBCAST));
+	if ((argc == 5 || argc == 6) && strcmp(argv[1], "send6") == 0)
+		return (do_send6(argv[2], argv[3], atoi(argv[4]),
+		    argc == 5 ? 1 : atoi(argv[5])));
+	if (argc == 5 && strcmp(argv[1], "unbind6") == 0)
+		return (do_unbind6(argv[2], argv[3], atoi(argv[4])));
+	if (argc == 5 && strcmp(argv[1], "connect") == 0)
+		return (do_connect(argv[2], argv[3], atoi(argv[4])));
+	if ((argc == 5 || argc == 6) && strcmp(argv[1], "bulk") == 0)
+		return (do_bulk(argv[2], argv[3], argv[4],
+		    argc == 6 ? argv[5] : ""));
 	if (argc == 4 && strcmp(argv[1], "reuse") == 0)
 		return (do_reuse(argv[2], argv[3]));
 	if (argc == 4 && strcmp(argv[1], "ping") == 0)
@@ -350,5 +493,5 @@ main(int argc, char **argv)
 		return (do_listen(argv[2], atoi(argv[3]), atoi(argv[4])));
 	errx(1,
 	    "usage: so_bindtodevice "
-	    "options|recv|send|send6|reuse|ping|listen ...");
+	    "options|recv|send|send6|unbind6|connect|bulk|reuse|ping|listen ...");
 }
