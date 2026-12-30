@@ -58,7 +58,8 @@ jobs:
         run: |
           sudo apt-get update --quiet
           sudo apt-get -yq --no-install-recommends install \
-              bmake libarchive-dev clang-18 lld-18 ovmf qemu-system-x86
+              bmake build-essential libarchive-dev libbz2-dev libssl-dev flex \
+              clang-18 lld-18 ovmf qemu-system-x86
           mkdir -p ../build ../root
           echo "MAKEOBJDIRPREFIX=${PWD%/*}/build" >> "$GITHUB_ENV"
       - name: Bootstrap bmake
