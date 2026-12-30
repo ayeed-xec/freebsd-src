@@ -55,7 +55,11 @@ export LC_ALL=C
 # The directories of /usr/tests to run.
 tests="sys/kern sys/vm sys/posixshm sys/aio sys/file sys/fs sys/netinet
     sys/mac sys/audit sys/kqueue"
-modules="aprocfs mac_sebsd mac_privsets"
+# The kernel has MAC_MAX_SLOTS (4) per-policy label slots: mac_sebsd,
+# mac_privsets, mac_test and mac_partition use all four.  The other MAC
+# policies do not need a slot.
+modules="aprocfs nullfs mac_sebsd mac_privsets mac_test mac_partition mac_do
+    mac_ipacl mac_bsdextended mac_portacl ioprio_bio_test"
 OVMF=${OVMF:-/usr/share/OVMF/OVMF_CODE_4M.fd}
 QEMU=${QEMU:-qemu-system-x86_64}
 known=$(cd "$(dirname "$0")" && pwd)/fork-tests.known
@@ -69,7 +73,7 @@ fi
 rootdir=$1
 obj=$2
 tmp=$(mktemp -d) || exit 2
-trap 'sudo rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"' EXIT
 console=$tmp/console
 makefs=$(find "$obj" -path "*/legacy/*" -type f -name makefs)
 mkimg=$(find "$obj" -path "*/legacy/*" -type f -name mkimg)
@@ -84,6 +88,8 @@ fail()
 {
 	tr -d '\r' < "$console" | awk -v fault="$fault" '
 		tolower($0) ~ fault {
+			print "A kernel fault or a test result:"
+			print
 			print "The rest is not shown: it can be a kernel fault."
 			exit
 		}
@@ -115,6 +121,11 @@ debug.debugger_on_panic="0"
 hw.efi.poweroff="0"
 kern.panic_reboot_wait_time="0"
 EOF
+# MAC policies refuse to load after boot; kyua does not load modules itself,
+# so every module the tests need goes into loader.conf.
+for m in $modules; do
+	echo "${m}_load=\"YES\"" >> "$tmp/loader.conf"
+done
 cat > "$tmp/fstab" <<EOF
 /dev/gpt/rootfs	/	ufs	rw	1	1
 tmpfs	/tmp	tmpfs	rw,mode=1777	0	0
@@ -129,13 +140,8 @@ uname -a
 echo "FreeBSD fork-tests \$(uname -r)" > /dev/console
 mkdir /tmp/results
 ifconfig lo0 inet 127.0.0.1 netmask 255.0.0.0 up
-for m in $modules; do
-	echo "kldload \$m" >> /tmp/results/kldload.txt
-	kldload \$m >> /tmp/results/kldload.txt 2>&1
-	rc=\$?
-	echo "kldload \$m rc=\$rc" >> /tmp/results/kldload.txt
-	echo "kldload \$m rc=\$rc" > /dev/console
-done
+kldstat > /tmp/results/kldstat.txt 2>&1
+cat /tmp/results/kldstat.txt > /dev/console
 cd /usr/tests
 kyua test $tests > /tmp/results/kyua.txt 2>&1
 tar -cf /dev/vtbd1 -C /tmp/results .
@@ -144,8 +150,26 @@ EOF
 cp "$tmp/loader.conf" "$root/boot/loader.conf"
 cp "$tmp/fstab" "$tmp/rc.conf" "$tmp/rc.local" "$root/etc/"
 
-"$makefs" -t ffs -B little -s 6g -f 20000 -o version=2 \
-    "$tmp/root.img" "$root"
+# A cross-build installs with NO_ROOT: owners and modes are in METALOG.
+# makefs takes them from there; the files added here are not in it yet.
+metal=
+if [ -f "$root/METALOG" ]; then
+	metal=$tmp/METALOG
+	cp "$root/METALOG" "$metal"
+	for f in boot/loader.conf etc/fstab etc/rc.conf etc/rc.local; do
+		echo "./$f type=file uname=root gname=wheel mode=0644" \
+		    >> "$metal"
+	done
+fi
+if [ -n "$metal" ]; then
+	# installworld, installkernel and distribution each append to METALOG,
+	# so paths they share appear more than once: -DD accepts that quietly.
+	( cd "$root" && "$makefs" -DD -N "$root/etc" -t ffs -B little -s 7g \
+	    -f 200000 -o version=2 "$tmp/root.img" "$metal" )
+else
+	"$makefs" -t ffs -B little -s 7g -f 200000 -o version=2 \
+	    "$tmp/root.img" "$root"
+fi
 rm -rf "$root"
 "$makefs" -t msdos -s 40m -o fat_type=16 "$tmp/esp.img" "$tmp/esp"
 "$mkimg" -s gpt -p "efi:=$tmp/esp.img" \
@@ -185,9 +209,14 @@ fi
 
 echo "== Results"
 grep -a -m 1 '^FreeBSD fork-tests' "$console" || true
-cat "$tmp/results/kldload.txt" 2> /dev/null || true
-if grep -aE '^kldload .* rc=[1-9]' "$tmp/results/kldload.txt" > /dev/null 2>&1; then
-	echo "A kernel module did not load."
+for m in $modules; do
+	if ! grep -aq " $m\.ko" "$tmp/results/kldstat.txt" 2> /dev/null; then
+		echo "A kernel module did not load: $m"
+		exit 1
+	fi
+done
+if grep -aq 'module_register_init: MOD_LOAD' "$console"; then
+	echo "A kernel module failed to initialize."
 	exit 1
 fi
 awk '
