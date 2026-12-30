@@ -52,14 +52,13 @@
 set -eu
 export LC_ALL=C
 
-# The directories of /usr/tests to run.
-tests="sys/kern sys/vm sys/posixshm sys/aio sys/file sys/fs sys/netinet
-    sys/mac sys/audit sys/kqueue"
+# The directories of /usr/tests to run.  Keep each list on one line: it is
+# expanded into the rc.local heredoc below, where a newline ends the command.
+tests="sys/kern sys/vm sys/posixshm sys/aio sys/file sys/fs sys/netinet sys/mac sys/audit sys/kqueue"
 # The kernel has MAC_MAX_SLOTS (4) per-policy label slots: mac_sebsd,
 # mac_privsets, mac_test and mac_partition use all four.  The other MAC
 # policies do not need a slot.
-modules="aprocfs nullfs mac_sebsd mac_privsets mac_test mac_partition mac_do
-    mac_ipacl mac_bsdextended mac_portacl ioprio_bio_test"
+modules="aprocfs nullfs mac_sebsd mac_privsets mac_test mac_partition mac_do mac_ipacl mac_bsdextended mac_portacl ioprio_bio_test"
 OVMF=${OVMF:-/usr/share/OVMF/OVMF_CODE_4M.fd}
 QEMU=${QEMU:-qemu-system-x86_64}
 known=$(cd "$(dirname "$0")" && pwd)/fork-tests.known
@@ -120,6 +119,11 @@ console="comconsole"
 debug.debugger_on_panic="0"
 hw.efi.poweroff="0"
 kern.panic_reboot_wait_time="0"
+# mac_ipacl enforces by default with an empty rule list, which refuses every
+# address on an interface inside a jail; the tests/sys/mac/ipacl tests set
+# their own rules and turn enforcement back on.
+security.mac.ipacl.ipv4="0"
+security.mac.ipacl.ipv6="0"
 EOF
 # MAC policies refuse to load after boot; kyua does not load modules itself,
 # so every module the tests need goes into loader.conf.
