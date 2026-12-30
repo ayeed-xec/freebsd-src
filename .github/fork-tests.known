@@ -2,4 +2,3 @@
 # and why, one per line.  A test listed here is shown as "known" and does not
 # fail the check.  Remove a line when its test is fixed.
 sys/vm/mremap_test:writecount_text  execve(2) does not return ETXTBSY for a file with a shared writable mapping (Linux does); defect in report/agent6-10.md finding 4
-sys/fs/aprocfs/aprocfs_test:mappings_file_cow  stale test, line 2698: an untouched MAP_PRIVATE file mapping has no pmap translation, and since 4d7e720b032 a file page shows in pagemap only while the pmap maps it; defect in report/agent6-10.md finding 7
