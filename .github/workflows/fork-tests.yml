@@ -1,0 +1,76 @@
+# Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+
+name: Fork tests
+
+# Runs the tests that this branch adds or changes.  The "Fork checks" workflow
+# builds the kernel and runs the release tests on a release user land; it
+# cannot see the tests of the branch or the side of a new system call that
+# lives in libsys.  This workflow builds the user land, the tests and the
+# kernel of this branch, installs them into a disk image, starts the kernel
+# in QEMU and runs the test directories the branch touches with kyua(1).
+
+on:
+  pull_request:
+    branches: [ android-native-15.1 ]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: fork-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fork-tests:
+    name: Build world and kernel, run the branch tests (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      MAKEPY: >-
+        ./tools/build/make.py --cross-bindir=/usr/lib/llvm-18/bin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get -yq --no-install-recommends install \
+              bmake libarchive-dev clang-18 lld-18 ovmf qemu-system-x86
+          mkdir -p ../build ../root
+          echo "MAKEOBJDIRPREFIX=${PWD%/*}/build" >> "$GITHUB_ENV"
+      - name: Bootstrap bmake
+        run: $MAKEPY -n
+      - name: kernel-toolchain
+        run: $MAKEPY kernel-toolchain -s -j$(nproc) -DWITH_DISK_IMAGE_TOOLS_BOOTSTRAP
+      - name: buildworld and buildkernel
+        run: $MAKEPY KERNCONF=GENERIC buildworld buildkernel -s -j$(nproc)
+      - name: Install world, kernel and tests
+        run: |
+          # MAKEOBJDIRPREFIX must reach make through sudo.
+          sudo -E $MAKEPY KERNCONF=GENERIC DESTDIR="${PWD%/*}/root" \
+              installworld installkernel distribution -s -j$(nproc)
+      - name: Start the kernel and run the branch tests
+        run: sh .github/boot-fork-tests.sh ../root ../build

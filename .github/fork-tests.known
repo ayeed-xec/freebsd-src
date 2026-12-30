@@ -1,0 +1,3 @@
+# Tests of boot-fork-tests.sh that fail for a known reason: the name of the test
+# and why, one per line.  A test listed here is shown as "known" and does not
+# fail the check.  Remove a line when its test is fixed.

@@ -1,0 +1,220 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+#
+# usage: .github/boot-fork-tests.sh root-dir obj-dir
+#
+# Start the amd64 kernel and the tests of this branch in QEMU and run the
+# tests that the branch adds or changes with kyua(1).
+#
+# root-dir	DESTDIR of "make installworld installkernel distribution"
+# obj-dir	object directory with the makefs(8) and mkimg(1) of the toolchain
+#
+# Unlike boot-test.sh, which runs the release tests on a release user land,
+# this runs the tests built from this tree on the user land built from this
+# tree, so the tests of new system calls and subsystems are present.  The
+# fork's kernel modules are loaded before the tests start; tests that need a
+# module that does not load fail and are reported.
+#
+# The guest writes its results to a second disk and powers off.  A panic
+# restarts the guest, which stops QEMU.  The result is a failure after a
+# panic, without a complete report, or if a test fails that is not in
+# fork-tests.known.
+#
+# The log is public.  It has no console text from the first sign of a kernel
+# fault or from the start of the tests on, and only the names of failed tests.
+#
+# Exit 0 without a new failure, 1 with one, 2 for an error.
+
+set -eu
+export LC_ALL=C
+
+# The directories of /usr/tests to run.
+tests="sys/kern sys/vm sys/posixshm sys/aio sys/file sys/fs sys/netinet
+    sys/mac sys/audit sys/kqueue"
+modules="aprocfs mac_sebsd mac_privsets"
+OVMF=${OVMF:-/usr/share/OVMF/OVMF_CODE_4M.fd}
+QEMU=${QEMU:-qemu-system-x86_64}
+known=$(cd "$(dirname "$0")" && pwd)/fork-tests.known
+fault="panic|fatal|[^e]fault|kernel trap|kassert|assertion|kdb: |lock order"
+fault="$fault|modified after free|stopped at"
+
+if [ $# -ne 2 ]; then
+	echo "usage: boot-fork-tests.sh root-dir obj-dir" >&2
+	exit 2
+fi
+rootdir=$1
+obj=$2
+tmp=$(mktemp -d) || exit 2
+trap 'sudo rm -rf "$tmp"' EXIT
+console=$tmp/console
+makefs=$(find "$obj" -path "*/legacy/*" -type f -name makefs)
+mkimg=$(find "$obj" -path "*/legacy/*" -type f -name mkimg)
+if [ ! -x "$makefs" ] || [ ! -x "$mkimg" ]; then
+	echo "no makefs or mkimg in $obj" >&2
+	exit 2
+fi
+
+# Show the end of the boot messages.  Stop at the first sign of a kernel fault
+# and at the start of the tests, because a test can cause a fault.
+fail()
+{
+	tr -d '\r' < "$console" | awk -v fault="$fault" '
+		tolower($0) ~ fault {
+			print "The rest is not shown: it can be a kernel fault."
+			exit
+		}
+		/^FreeBSD fork-tests/ {
+			print "The tests started."
+			exit
+		}
+		{ print }' | tail -60
+	echo "$*"
+	exit 1
+}
+
+echo "== Make the disk image"
+cp -a "$rootdir" "$tmp/root"
+root=$tmp/root
+mkdir -p "$tmp/esp/EFI/BOOT"
+for d in $tests; do
+	if ! test -e "$root/usr/tests/$d/Kyuafile"; then
+		echo "no tests in $d" >&2
+		exit 2
+	fi
+done
+cp "$root/boot/loader.efi" "$tmp/esp/EFI/BOOT/BOOTX64.EFI"
+
+cat > "$tmp/loader.conf" <<EOF
+autoboot_delay="-1"
+console="comconsole"
+debug.debugger_on_panic="0"
+hw.efi.poweroff="0"
+kern.panic_reboot_wait_time="0"
+EOF
+cat > "$tmp/fstab" <<EOF
+/dev/gpt/rootfs	/	ufs	rw	1	1
+tmpfs	/tmp	tmpfs	rw,mode=1777	0	0
+EOF
+cat > "$tmp/rc.conf" <<EOF
+hostname="fork-tests"
+sendmail_enable="NONE"
+dumpdev="NO"
+EOF
+cat > "$tmp/rc.local" <<EOF
+uname -a
+echo "FreeBSD fork-tests \$(uname -r)" > /dev/console
+mkdir /tmp/results
+ifconfig lo0 inet 127.0.0.1 netmask 255.0.0.0 up
+for m in $modules; do
+	echo "kldload \$m" >> /tmp/results/kldload.txt
+	kldload \$m >> /tmp/results/kldload.txt 2>&1
+	rc=\$?
+	echo "kldload \$m rc=\$rc" >> /tmp/results/kldload.txt
+	echo "kldload \$m rc=\$rc" > /dev/console
+done
+cd /usr/tests
+kyua test $tests > /tmp/results/kyua.txt 2>&1
+tar -cf /dev/vtbd1 -C /tmp/results .
+shutdown -p now
+EOF
+cp "$tmp/loader.conf" "$root/boot/loader.conf"
+cp "$tmp/fstab" "$tmp/rc.conf" "$tmp/rc.local" "$root/etc/"
+
+"$makefs" -t ffs -B little -s 6g -f 20000 -o version=2 \
+    "$tmp/root.img" "$root"
+rm -rf "$root"
+"$makefs" -t msdos -s 40m -o fat_type=16 "$tmp/esp.img" "$tmp/esp"
+"$mkimg" -s gpt -p "efi:=$tmp/esp.img" \
+    -p "freebsd-ufs/rootfs:=$tmp/root.img" -o "$tmp/disk.img"
+rm "$tmp/root.img"
+truncate -s 64m "$tmp/results.img"
+
+if [ -e /dev/kvm ]; then
+	echo "== Start the kernel with KVM"
+	accel=kvm
+	limit=2400
+else
+	echo "== Start the kernel WITHOUT KVM, in slow emulation"
+	accel=tcg
+	limit=7200
+fi
+rc=0
+timeout "$limit" "$QEMU" -machine q35 -accel "$accel" \
+    -cpu max -smp 4 -m 4g -nodefaults -display none -serial stdio -no-reboot \
+    -drive "if=pflash,format=raw,readonly=on,file=$OVMF" \
+    -drive "if=virtio,format=raw,file=$tmp/disk.img" \
+    -drive "if=virtio,format=raw,file=$tmp/results.img" \
+    < /dev/null > "$console" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+	fail "QEMU ended with $rc (124 is the time limit)."
+fi
+# ACPI prints this line at the end of a clean power off.
+if grep -aqE 'panic: |Fatal (trap|double fault)' "$console" ||
+    ! grep -aq 'Powering system off' "$console"; then
+	fail "The kernel did not power off cleanly."
+fi
+mkdir "$tmp/results"
+tar -xf "$tmp/results.img" -C "$tmp/results" 2> /dev/null || true
+if [ ! -s "$tmp/results/kyua.txt" ]; then
+	fail "The guest gave no report."
+fi
+
+echo "== Results"
+grep -a -m 1 '^FreeBSD fork-tests' "$console" || true
+cat "$tmp/results/kldload.txt" 2> /dev/null || true
+if grep -aE '^kldload .* rc=[1-9]' "$tmp/results/kldload.txt" > /dev/null 2>&1; then
+	echo "A kernel module did not load."
+	exit 1
+fi
+awk '
+	FILENAME == ARGV[1] {
+		if (!/^#/ && NF > 0)
+			known[$1] = 1
+		next
+	}
+	/^[0-9]+\/[0-9]+ passed \(/ { done = 1 }
+	$2 == "->" {
+		sub(/:$/, "", $3)
+		n[$3]++
+		if ($3 != "failed" && $3 != "broken")
+			next
+		if ($1 in known) {
+			print "known: " $1
+			next
+		}
+		print "NEW: " $1 " " $3
+		bad = 1
+	}
+	END {
+		for (r in n)
+			print n[r], r
+		if (!done || n["passed"] == 0) {
+			print "The run is not complete."
+			bad = 1
+		}
+		exit bad
+	}' "$known" "$tmp/results/kyua.txt"
