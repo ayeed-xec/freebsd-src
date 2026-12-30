@@ -479,6 +479,7 @@ static int
 traced_disable(bool setuid)
 {
 	struct ptrace_lwpinfo pl;
+	ssize_t n;
 	pid_t dbg, target;
 	int code, go[2], ready[2], status;
 	char c;
@@ -493,7 +494,12 @@ traced_disable(bool setuid)
 		if (setuid && (become_nobody() != 0 ||
 		    ctl(0, PROC_DUMPABLE_ENABLE) != 0))
 			_exit(1);
-		if (write(ready[1], "r", 1) != 1 || read(go[0], &c, 1) != 1)
+		if (write(ready[1], "r", 1) != 1)
+			_exit(2);
+		/* The attach of the debugger can interrupt the read. */
+		while ((n = read(go[0], &c, 1)) == -1 && errno == EINTR)
+			;
+		if (n != 1)
 			_exit(2);
 		if (ctl(0, PROC_DUMPABLE_DISABLE) != 0 ||
 		    self_status() != PROC_DUMPABLE_DISABLE)
