@@ -26,3 +26,4 @@
 #
 # Tests of boot-test.sh that fail for a known reason: the name of the test
 # and the reason.
+sys/kern/unix_dgram:one2many stock 15.1-RELEASE test expects the datagrams of a closed sender to be discarded; ada842635 keeps them and this branch's test was updated
