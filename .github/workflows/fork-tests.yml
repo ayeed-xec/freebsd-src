@@ -35,6 +35,7 @@ name: Fork tests
 on:
   pull_request:
     branches: [ android-native-15.1 ]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -52,6 +53,7 @@ jobs:
     env:
       MAKEPY: >-
         ./tools/build/make.py --cross-bindir=/usr/lib/llvm-18/bin
+        TARGET=amd64 TARGET_ARCH=amd64
     steps:
       - uses: actions/checkout@v4
       - name: Install packages
