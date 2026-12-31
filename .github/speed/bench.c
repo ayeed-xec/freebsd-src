@@ -345,7 +345,8 @@ main(void)
 					BENCH("syncfs_syscall", 1000, {}, {
 						if (tfd2 >= 0) {
 							write(tfd2, buf, 1);
-							syscall(SYS_syncfs, tfd2);
+							(void)syscall(
+							    SYS_syncfs, tfd2);
 						}
 					}, {
 						if (tfd2 >= 0)
@@ -354,17 +355,20 @@ main(void)
 					});
 				} else if (i == 1) {
 					BENCH("thr_getname_syscall", 5000, {}, {
-						x = syscall(SYS_thr_get_name, 0, name,
+						x = syscall(SYS_thr_get_name,
+						    0, name,
 						    sizeof(name));
 					}, {});
 				} else if (i == 2) {
 					BENCH("mname_syscall", 5000, {}, {
-						x = syscall(SYS_mname, mm, 4096,
+						x = syscall(SYS_mname, mm,
+						    4096,
 						    "benchname");
 					}, {});
 				} else {
 					BENCH("sched_getattr_syscall", 5000, {},
-					    syscall(SYS_sched_getattr, getpid(), &sattr,
+					    syscall(SYS_sched_getattr,
+					    getpid(), &sattr,
 					    sizeof(sattr), 0), {});
 				}
 				fflush(stdout);
