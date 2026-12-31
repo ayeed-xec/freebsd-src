@@ -74,8 +74,8 @@ obj=$2
 tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT
 console=$tmp/console
-makefs=$(find "$obj" -path "*/legacy/*" -type f -name makefs)
-mkimg=$(find "$obj" -path "*/legacy/*" -type f -name mkimg)
+makefs=$(find "$obj" -path "*/legacy/*" -type f -name makefs | head -n 1)
+mkimg=$(find "$obj" -path "*/legacy/*" -type f -name mkimg | head -n 1)
 if [ ! -x "$makefs" ] || [ ! -x "$mkimg" ]; then
 	echo "no makefs or mkimg in $obj" >&2
 	exit 2
