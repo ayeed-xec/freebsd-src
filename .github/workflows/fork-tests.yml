@@ -72,9 +72,9 @@ jobs:
         run: $MAKEPY KERNCONF=GENERIC buildworld buildkernel -s -j$(nproc)
       - name: Install world, kernel and tests
         run: |
-          # MAKEOBJDIRPREFIX must reach make through sudo.
-          sudo -E $MAKEPY KERNCONF=GENERIC DESTDIR="${PWD%/*}/root" \
-              installworld installkernel distribution -s -j$(nproc)
+          $MAKEPY KERNCONF=GENERIC DESTDIR="${PWD%/*}/root" \
+              -DNO_ROOT installworld installkernel distribution \
+              -s -j$(nproc)
       - name: Start the kernel and run the branch tests
         # installworld ran as root: reading the installed tree needs root too.
         run: sudo -E sh .github/boot-fork-tests.sh ../root ../build

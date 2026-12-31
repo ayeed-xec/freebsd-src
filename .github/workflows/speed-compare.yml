@@ -11,7 +11,7 @@
 # runs 26 micro benchmarks and prints one "name ns/op" line per test and a
 # final DONE.  10 paired rounds; each round boots STOCK and FORK once, in
 # alternating order first, because a runner can be a slower computer than the
-# one before.  speed-analyze.py prints the medians, the paired median ratio,
+# one before.  analyze.awk prints the medians, the paired median ratio,
 # the sign test and the unpaired Welch test per benchmark.
 name: Speed compare
 
@@ -152,7 +152,7 @@ jobs:
         env:
           BENCH_DIR: ${{ github.workspace }}
         run: |
-          python3 .github/speed/analyze.py | tee speed.md
+          LC_ALL=C awk -f .github/speed/analyze.awk | tee speed.md
           cat speed.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

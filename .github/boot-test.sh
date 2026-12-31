@@ -31,7 +31,7 @@
 #
 # kernel-dir	DESTDIR of "make installkernel"
 # dist-dir	base.txz and tests.txz of the FreeBSD release
-# obj-dir	object directory with the makefs(8) and mkimg(1) of the toolchain
+# obj-dir	object directory with makefs(8) and mkimg(1)
 #
 # The tests are those of the release, so a test that only this branch has
 # does not run.  The guest writes its results to a second disk and powers
