@@ -26,6 +26,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/extra_syscall.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -302,25 +303,18 @@ main(void)
 	}
 	tfd = open("/tmp/bench_sync", O_CREAT | O_RDWR, 0600);
 	BENCH("syncfs_tmpfs", 500, {}, {
-		if (tfd >= 0) {
-			write(tfd, buf, 1);
-			fsync(tfd);
-		}
-	}, {
 		if (tfd >= 0)
-			close(tfd);
-		unlink("/tmp/bench_sync");
-	});
+			syncfs(tfd);
+	}, {});
 	BENCH("fsync_tmpfs", 500, {}, {
 		if (tfd >= 0) {
 			write(tfd, buf, 1);
 			fsync(tfd);
 		}
-	}, {
-		if (tfd >= 0)
-			close(tfd);
-		unlink("/tmp/bench_sync");
-	});
+	}, {});
+	if (tfd >= 0)
+		close(tfd);
+	unlink("/tmp/bench_sync");
 	mm = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
 	    MAP_PRIVATE | MAP_ANON, -1, 0);
 	BENCH("madvise_normal", 5000, {}, {
@@ -351,7 +345,7 @@ main(void)
 					BENCH("syncfs_syscall", 1000, {}, {
 						if (tfd2 >= 0) {
 							write(tfd2, buf, 1);
-							syscall(1000, tfd2);
+							syscall(SYS_syncfs, tfd2);
 						}
 					}, {
 						if (tfd2 >= 0)
@@ -360,17 +354,17 @@ main(void)
 					});
 				} else if (i == 1) {
 					BENCH("thr_getname_syscall", 5000, {}, {
-						x = syscall(1002, 0, name,
+						x = syscall(SYS_thr_get_name, 0, name,
 						    sizeof(name));
 					}, {});
 				} else if (i == 2) {
 					BENCH("mname_syscall", 5000, {}, {
-						x = syscall(1005, mm, 4096,
+						x = syscall(SYS_mname, mm, 4096,
 						    "benchname");
 					}, {});
 				} else {
 					BENCH("sched_getattr_syscall", 5000, {},
-					    syscall(1014, getpid(), &sattr,
+					    syscall(SYS_sched_getattr, getpid(), &sattr,
 					    sizeof(sattr), 0), {});
 				}
 				fflush(stdout);
