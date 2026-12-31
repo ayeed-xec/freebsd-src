@@ -124,6 +124,10 @@ kern.panic_reboot_wait_time="0"
 # their own rules and turn enforcement back on.
 security.mac.ipacl.ipv4="0"
 security.mac.ipacl.ipv6="0"
+# mac_portacl refuses a bind to an address of a family other than AF_INET
+# and AF_INET6 with EINVAL, and tests/sys/netinet/socket_afinet binds
+# family 0; the tests/sys/mac/portacl tests turn enforcement on themselves.
+security.mac.portacl.enabled="0"
 EOF
 # MAC policies refuse to load after boot; kyua does not load modules itself,
 # so every module the tests need goes into loader.conf.
