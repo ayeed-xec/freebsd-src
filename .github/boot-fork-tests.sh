@@ -31,7 +31,7 @@
 # tests that the branch adds or changes with kyua(1).
 #
 # root-dir	DESTDIR of "make installworld installkernel distribution"
-# obj-dir	object directory with makefs(8) and mkimg(1)
+# obj-dir	object directory with the makefs(8) and mkimg(1) of the toolchain
 #
 # Unlike boot-test.sh, which runs the release tests on a release user land,
 # this runs the tests built from this tree on the user land built from this
@@ -52,17 +52,13 @@
 set -eu
 export LC_ALL=C
 
-# The directories of /usr/tests to run.  Keep each value free of newlines:
-# it is expanded into the rc.local heredoc below, where a newline ends the
-# command.  Wrap the assignment after a space; the backslash continues it
-# without adding a character to the value.
-tests="sys/kern sys/vm sys/posixshm sys/aio sys/file sys/fs sys/netinet \
-sys/mac sys/audit sys/kqueue"
+# The directories of /usr/tests to run.  Keep each list on one line: it is
+# expanded into the rc.local heredoc below, where a newline ends the command.
+tests="sys/kern sys/vm sys/posixshm sys/aio sys/file sys/fs sys/netinet sys/mac sys/audit sys/kqueue"
 # The kernel has MAC_MAX_SLOTS (4) per-policy label slots: mac_sebsd,
 # mac_privsets, mac_test and mac_partition use all four.  The other MAC
 # policies do not need a slot.
-modules="aprocfs nullfs mac_sebsd mac_privsets mac_test mac_partition \
-mac_do mac_ipacl mac_bsdextended mac_portacl ioprio_bio_test"
+modules="aprocfs nullfs mac_sebsd mac_privsets mac_test mac_partition mac_do mac_ipacl mac_bsdextended mac_portacl ioprio_bio_test"
 OVMF=${OVMF:-/usr/share/OVMF/OVMF_CODE_4M.fd}
 QEMU=${QEMU:-qemu-system-x86_64}
 known=$(cd "$(dirname "$0")" && pwd)/fork-tests.known
@@ -74,7 +70,7 @@ if [ $# -ne 2 ]; then
 	exit 2
 fi
 rootdir=$1
-obj=$2
+obj=$(cd "$2" && pwd)
 tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT
 console=$tmp/console
