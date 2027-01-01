@@ -1,0 +1,165 @@
+# Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Speed comparison of the STOCK 15.1-RELEASE kernel and this branch's GENERIC
+# kernel, on a GitHub runner, which has KVM.  Started by hand only: this
+# workflow has no push or pull_request trigger.
+#
+# The method is the one of the local comparison of 2026-12-30: one bench
+# program (speed-bench.c, compiled for FreeBSD and put in /boot/kernel/bench)
+# runs 26 micro benchmarks and prints one "name ns/op" line per test and a
+# final DONE.  10 paired rounds; each round boots STOCK and FORK once, in
+# alternating order first, because a runner can be a slower computer than the
+# one before.  analyze.awk prints the medians, the paired median ratio,
+# the sign test and the unpaired Welch test per benchmark.
+name: Speed compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit of the FORK kernel
+        default: android-native-15.1
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-compare-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MAKEPY: >-
+    ./tools/build/make.py --cross-bindir=/usr/lib/llvm-19/bin
+    TARGET=amd64 TARGET_ARCH=amd64
+  MAKEOBJDIRPREFIX: ${{ github.workspace }}/obj
+  RELURL: https://download.freebsd.org/ftp/releases/amd64/amd64/15.1-RELEASE
+
+jobs:
+  speed:
+    name: STOCK vs FORK, 10 paired rounds in KVM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout the fork at the chosen ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'android-native-15.1' }}
+          fetch-depth: 1
+
+      - name: Install qemu and the FreeBSD release sets
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy qemu-system-x86 ovmf curl xz-utils python3
+          mkdir rel && cd rel
+          for f in base.txz tests.txz kernel.txz; do
+            curl -sSfLo $f $RELURL/$f
+          done
+          sha256sum -c CHECKSUM.SHA256 2>/dev/null || true
+          ls -la
+
+      - name: Build the FORK GENERIC kernel and the makefs tools
+        run: |
+          set -e
+          eval "$MAKEPY" kernel-toolchain -j4 -DNO_CLEAN
+          eval "$MAKEPY" buildkernel KERNCONF=GENERIC -j4 -s
+          mkdir kern_fork
+          eval "$MAKEPY" installkernel KERNCONF=GENERIC DESTDIR=$PWD/kern_fork NO_ROOT -s
+          ls kern_fork/boot/kernel | head
+
+      - name: Make the user land root and compile bench
+        run: |
+          set -e
+          mkdir root rootstock
+          for f in base tests; do
+            sudo tar -C root -xpf rel/$f.txz
+          done
+          # The loader and the stock kernel come from the release sets.
+          sudo tar -C rootstock -xpf rel/kernel.txz
+          CC=$MAKEOBJDIRPREFIX/$PWD/amd64.amd64/tmp/usr/bin/cc
+          $CC --target=x86_64-unknown-freebsd15.1 --sysroot=$PWD/root \
+            -fuse-ld=lld -O2 -static -o bench .github/speed/bench.c
+          file bench
+
+      - name: Run 10 paired rounds, alternating the order
+        run: |
+          set -e
+          export OVMF=/usr/share/OVMF/OVMF_CODE_4M.fd
+          mkdir -p esp/EFI/BOOT
+          cp root/boot/loader.efi esp/EFI/BOOT/BOOTX64.EFI
+          cat > loader.conf <<'EOF'
+          autoboot_delay="-1"
+          console="comconsole"
+          debug.debugger_on_panic="0"
+          hw.efi.poweroff="0"
+          kern.panic_reboot_wait_time="0"
+          EOF
+          cat > fstab <<'EOF'
+          /dev/gpt/rootfs	/	ufs	rw	1	1
+          tmpfs	/tmp	tmpfs	rw,mode=1777	0	0
+          EOF
+          cat > rc.conf <<'EOF'
+          hostname="speed"
+          sendmail_enable="NONE"
+          dumpdev="NO"
+          EOF
+          cat > rc.local <<'EOF'
+          mkdir /tmp/results
+          /boot/kernel/bench > /tmp/results/bench.txt 2>&1
+          tar -cf /dev/vtbd1 -C /tmp/results .
+          echo BENCH-BOOT-DONE > /dev/console
+          shutdown -p now
+          EOF
+          MF=$MAKEOBJDIRPREFIX/$PWD/amd64.amd64/tmp/legacy/bin
+          boot () { # boot <kind> <round>
+            kind=$1; r=$2
+            sudo rm -rf root/boot/kernel
+            if [ "$kind" = stock ]; then
+              sudo cp -a rootstock/boot/kernel root/boot/kernel
+            else
+              sudo cp -a kern_fork/boot/kernel root/boot/kernel
+            fi
+            sudo cp loader.conf root/boot/loader.conf
+            sudo cp fstab rc.conf rc.local root/etc/
+            sudo $MF/makefs -t ffs -B little -s 5g -o version=2 root.img root
+            $MF/makefs -t msdos -s 40m -o fat_type=16 esp.img esp
+            $MF/mkimg -s gpt -p efi:=esp.img -p freebsd-ufs/rootfs:=root.img -o disk.img
+            truncate -s 64m results.img
+            mkdir -p run_bench_${kind}_${r}
+            timeout 900 qemu-system-x86_64 -machine q35 -enable-kvm -cpu host \
+              -smp 2 -m 4g -nodefaults -display none -serial stdio -no-reboot \
+              -drive if=pflash,format=raw,readonly=on,file=$OVMF \
+              -drive if=virtio,format=raw,file=disk.img \
+              -drive if=virtio,format=raw,file=results.img \
+              </dev/null >run_bench_${kind}_${r}/console.txt 2>&1 || true
+            tar -xf results.img -C run_bench_${kind}_${r} || true
+            test -f run_bench_${kind}_${r}/bench.txt || echo "NO-RESULT $kind $r"
+          }
+          r=1
+          while [ $r -le 10 ]; do
+            if [ $((r % 2)) -eq 1 ]; then
+              boot stock $r; boot fork $r
+            else
+              boot fork $r; boot stock $r
+            fi
+            r=$((r+1))
+          done
+          ls -d run_bench_* | wc -l
+
+      - name: Analyze and publish the table
+        env:
+          BENCH_DIR: ${{ github.workspace }}
+        run: |
+          LC_ALL=C awk -f .github/speed/analyze.awk | tee speed.md
+          cat speed.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed-raw
+          path: |
+            run_bench_*/bench.txt
+            run_bench_*/console.txt
+            speed.md

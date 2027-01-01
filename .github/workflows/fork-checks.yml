@@ -27,7 +27,7 @@ name: Fork checks
 
 # Checks for each pull request to the Android branch: style(9), the licenses
 # and the commit messages, then a GENERIC kernel with all modules for amd64
-# and arm64.
+# and arm64.  The amd64 kernel then starts in QEMU and runs a set of tests.
 # The upstream workflows only run for pull requests to main.
 
 on:
@@ -104,15 +104,19 @@ jobs:
             target_arch: aarch64
     env:
       MAKEPY: >-
-        ./tools/build/make.py --cross-bindir=/usr/lib/llvm-18/bin
+        ./tools/build/make.py --cross-bindir=/usr/lib/llvm-19/bin
         TARGET=${{ matrix.target }} TARGET_ARCH=${{ matrix.target_arch }}
+      # The user land and the tests for the amd64 kernel.
+      DIST_URL: https://download.freebsd.org/releases/amd64/amd64/15.1-RELEASE
+      BASE_SHA256: 3768988b151c20f965679062b065c63a977d6bbb9f47fd83695ec2c40790c18f
+      TESTS_SHA256: 4ea87202ffe0847cb53feaedac824278b5696d907ed4485678a9a86fb41a5531
     steps:
       - uses: actions/checkout@v4
       - name: Install packages
         run: |
           sudo apt-get update --quiet
           sudo apt-get -yq --no-install-recommends install \
-              bmake libarchive-dev clang-18 lld-18
+              bmake libarchive-dev clang-19 lld-19
           mkdir -p ../build
           echo "MAKEOBJDIRPREFIX=${PWD%/*}/build" >> "$GITHUB_ENV"
       - name: Bootstrap bmake
@@ -121,3 +125,30 @@ jobs:
         run: $MAKEPY kernel-toolchain -s -j$(nproc) -DWITH_DISK_IMAGE_TOOLS_BOOTSTRAP
       - name: buildkernel
         run: $MAKEPY KERNCONF=GENERIC buildkernel -s -j$(nproc)
+      - name: Get the FreeBSD release
+        if: matrix.target == 'amd64'
+        run: |
+          mkdir ../dist
+          for f in base tests; do
+              curl -fsS --retry 3 -o "../dist/$f.txz" "$DIST_URL/$f.txz"
+          done
+          cd ../dist
+          sha256sum -c <<EOF
+          $BASE_SHA256  base.txz
+          $TESTS_SHA256  tests.txz
+          EOF
+      - name: Start the kernel and run tests
+        if: matrix.target == 'amd64'
+        run: |
+          $MAKEPY KERNCONF=GENERIC DESTDIR="${PWD%/*}/kernel" -DNO_ROOT \
+              -DDB_FROM_SRC -DWITHOUT_KERNEL_SYMBOLS installkernel -s
+          sudo apt-get -yq --no-install-recommends install \
+              ovmf qemu-system-x86
+          sh .github/boot-test.sh ../kernel ../dist ../build
+      - name: Keep the console and kyua results
+        if: always() && matrix.target == 'amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-checks-amd64
+          path: fork-checks-artifacts
+          if-no-files-found: ignore

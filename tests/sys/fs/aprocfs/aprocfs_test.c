@@ -2695,6 +2695,7 @@ ATF_TC_BODY(mappings_file_cow, tc)
 	pme1 = pagemap_entry(getpid(), s + pg);
 	ATF_REQUIRE(PM_PFN(pme0) != 0 && PM_PFN(pme1) != 0);
 	/* The private mappings see the file pages until they write. */
+	(void)p[0];
 	ATF_CHECK_EQ(PM_PFN(pme0), PM_PFN(pagemap_entry(getpid(), p)));
 	ATF_CHECK_EQ(4, kpagecount(PM_PFN(pme0)));
 	ATF_CHECK_EQ(4, kpagecount(PM_PFN(pme1)));
