@@ -104,7 +104,7 @@ jobs:
             target_arch: aarch64
     env:
       MAKEPY: >-
-        ./tools/build/make.py --cross-bindir=/usr/lib/llvm-18/bin
+        ./tools/build/make.py --cross-bindir=/usr/lib/llvm-19/bin
         TARGET=${{ matrix.target }} TARGET_ARCH=${{ matrix.target_arch }}
       # The user land and the tests for the amd64 kernel.
       DIST_URL: https://download.freebsd.org/releases/amd64/amd64/15.1-RELEASE
@@ -116,7 +116,7 @@ jobs:
         run: |
           sudo apt-get update --quiet
           sudo apt-get -yq --no-install-recommends install \
-              bmake libarchive-dev clang-18 lld-18
+              bmake libarchive-dev clang-19 lld-19
           mkdir -p ../build
           echo "MAKEOBJDIRPREFIX=${PWD%/*}/build" >> "$GITHUB_ENV"
       - name: Bootstrap bmake

@@ -143,8 +143,9 @@ for m in $modules; do
 done
 cat > "$tmp/fstab" <<EOF
 /dev/gpt/rootfs	/	ufs	rw	1	1
-tmpfs	/tmp	tmpfs	rw,mode=1777	0	0
 EOF
+# No tmpfs on /tmp: the kyua work directory is /tmp, and the VM runs it on
+# the root UFS image, where the tests pass.
 cat > "$tmp/rc.conf" <<EOF
 hostname="fork-tests"
 sendmail_enable="NONE"

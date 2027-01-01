@@ -32,7 +32,7 @@ concurrency:
 
 env:
   MAKEPY: >-
-    ./tools/build/make.py --cross-bindir=/usr/lib/llvm-18/bin
+    ./tools/build/make.py --cross-bindir=/usr/lib/llvm-19/bin
     TARGET=amd64 TARGET_ARCH=amd64
   MAKEOBJDIRPREFIX: ${{ github.workspace }}/obj
   RELURL: https://download.freebsd.org/ftp/releases/amd64/amd64/15.1-RELEASE
