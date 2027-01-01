@@ -145,3 +145,10 @@ jobs:
           sudo apt-get -yq --no-install-recommends install \
               ovmf qemu-system-x86
           sh .github/boot-test.sh ../kernel ../dist ../build
+      - name: Keep the console and kyua results
+        if: always() && matrix.target == 'amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-checks-amd64
+          path: fork-checks-artifacts
+          if-no-files-found: ignore

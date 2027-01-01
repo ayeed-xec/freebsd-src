@@ -71,9 +71,16 @@ if [ $# -ne 2 ]; then
 fi
 rootdir=$1
 obj=$(cd "$2" && pwd)
+artifacts=${FORK_TESTS_ARTIFACTS:-$PWD/fork-tests-artifacts}
 tmp=$(mktemp -d) || exit 2
-trap 'rm -rf "$tmp"' EXIT
 console=$tmp/console
+trap '
+	mkdir -p "$artifacts"
+	cp "$console" "$artifacts/console.txt" 2> /dev/null || true
+	cp "$tmp/results/kldstat.txt" "$artifacts/kldstat.txt" 2> /dev/null || true
+	cp "$tmp/results/kyua.txt" "$artifacts/kyua.txt" 2> /dev/null || true
+	cp "$tmp/results/kyua-failed.txt" "$artifacts/kyua-failed.txt" 2> /dev/null || true
+	rm -rf "$tmp"' EXIT
 makefs=$(find "$obj" -path "*/legacy/*" -type f -name makefs | head -n 1)
 mkimg=$(find "$obj" -path "*/legacy/*" -type f -name mkimg | head -n 1)
 if [ ! -x "$makefs" ] || [ ! -x "$mkimg" ]; then
@@ -152,6 +159,7 @@ kldstat > /tmp/results/kldstat.txt 2>&1
 cat /tmp/results/kldstat.txt > /dev/console
 cd /usr/tests
 kyua test $tests > /tmp/results/kyua.txt 2>&1
+kyua report --verbose --results-filter=failed > /tmp/results/kyua-failed.txt 2>&1
 tar -cf /dev/vtbd1 -C /tmp/results .
 shutdown -p now
 EOF

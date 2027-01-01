@@ -78,3 +78,10 @@ jobs:
       - name: Start the kernel and run the branch tests
         # installworld ran as root: reading the installed tree needs root too.
         run: sudo -E sh .github/boot-fork-tests.sh ../root ../build
+      - name: Keep the console and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-tests-amd64
+          path: fork-tests-artifacts
+          if-no-files-found: ignore
